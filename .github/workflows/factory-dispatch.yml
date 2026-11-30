@@ -1,0 +1,100 @@
+name: Factory Dispatch
+
+on:
+  issues:
+    types:
+      - labeled
+  pull_request:
+    types:
+      - labeled
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+
+jobs:
+  dispatch:
+    name: Autonomous Agent Dispatch
+    if: >-
+      (
+        github.event.label.name == 'agent:spec' ||
+        github.event.label.name == 'agent:build' ||
+        github.event.label.name == 'agent:fix'
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify maintainer permission for triggering actor
+        id: authz
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              username: context.actor
+            });
+            const allowed = ["admin", "maintain", "write"].includes(data.permission);
+            if (!allowed) {
+              core.setFailed(`Actor ${context.actor} does not have write/maintain/admin permission (${data.permission}).`);
+            }
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Run Claude Code (Stage 1 - Spec and Acceptance Tests)
+        if: github.event.label.name == 'agent:spec'
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          label_trigger: "agent:spec"
+          allow_fork_prs: "false"
+          restrict_untrusted_prs: "true"
+          prompt: |
+            Read and follow AGENTS.md strictly.
+            You are executing Stage 1 (Specification and Acceptance Tests) for this issue:
+            1. Create a specification document at specs/issue-${{ github.event.issue.number }}.md covering problem statement, architecture boundaries, non-goals, and concrete acceptance criteria.
+            2. Add acceptance test cases in tests/ covering the specification requirements while keeping pnpm run check passing.
+            3. Open a pull request containing the specification and tests for human review before Stage 2 implementation. Do not include any AI attribution trailers in commits or the PR description.
+
+      - name: Run Claude Code (Stage 2 - Build Implementation)
+        if: github.event.label.name == 'agent:build'
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          label_trigger: "agent:build"
+          allow_fork_prs: "false"
+          restrict_untrusted_prs: "true"
+          prompt: |
+            Read and follow AGENTS.md strictly.
+            You are executing Stage 2 (Implementation):
+            1. Locate the approved specification under specs/ (or create one if building directly from the issue requirements) and write failing acceptance tests in tests/ first.
+            2. Implement the feature in src/ until pnpm run check (oxlint, tsc --noEmit, vitest run --coverage, and scripts/factory-guardrails.mjs) passes completely.
+            3. Never delete existing tests, never add .skip or @ts-ignore, and never add AI attribution trailers to commits or the PR body.
+
+      - name: Run Claude Code (Bug Reproduction and Fix)
+        if: github.event.label.name == 'agent:fix'
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          label_trigger: "agent:fix"
+          allow_fork_prs: "false"
+          restrict_untrusted_prs: "true"
+          prompt: |
+            Read and follow AGENTS.md strictly.
+            You are executing an automated Bug Fix workflow:
+            1. First write a failing regression test in tests/ that reproduces the reported bug.
+            2. Implement the minimal fix in src/ so that the new regression test and the entire pnpm run check suite pass.
+            3. Open a pull request linking the issue. Do not include any AI attribution trailers in commits or the PR body.

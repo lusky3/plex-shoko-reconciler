@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "renovate/**"
+      - "dependabot/**"
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - unlabeled
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (Lint, Typecheck, Tests, Guardrails)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run linter (oxlint)
+        run: pnpm run lint
+
+      - name: Run typecheck (tsc)
+        run: pnpm run typecheck
+
+      - name: Run test suite with coverage (vitest)
+        run: pnpm run test
+
+      - name: Run anti-cheating diff guardrails from trusted base branch when available
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: "origin/${{ github.base_ref }}"
+          ALLOW_TEST_REMOVAL: ${{ contains(github.event.pull_request.labels.*.name, 'human:allow-test-removal') && 'true' || 'false' }}
+          ACTOR_IS_AGENT: >-
+            ${{
+              (
+                startsWith(github.head_ref, 'claude/') ||
+                startsWith(github.head_ref, 'renovate/') ||
+                startsWith(github.head_ref, 'dependabot/')
+              ) && 'true' || 'false'
+            }}
+        run: |
+          if git cat-file -e "${BASE_REF}:scripts/factory-guardrails.mjs" 2>/dev/null; then
+            git show "${BASE_REF}:scripts/factory-guardrails.mjs" > /tmp/trusted-factory-guardrails.mjs
+            node /tmp/trusted-factory-guardrails.mjs
+            rm -f /tmp/trusted-factory-guardrails.mjs
+          else
+            node scripts/factory-guardrails.mjs
+          fi

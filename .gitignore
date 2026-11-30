@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+.playwright-mcp/
+.superpowers/
+.omg/
+*.db
+*.db-wal
+*.db-shm

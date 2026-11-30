@@ -1,0 +1,15 @@
+---
+engines:
+  biome:
+    enabled: false
+  eslint:
+    enabled: false
+  lizard:
+    exclude_paths:
+      - "tests/**"
+  semgrep:
+    enabled: true
+exclude_paths:
+  - "coverage/**"
+  - "dist/**"
+  - "node_modules/**"

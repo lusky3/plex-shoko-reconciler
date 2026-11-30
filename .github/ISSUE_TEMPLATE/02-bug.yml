@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report a defect for automated reproduction and fixing
+title: "[Bug]: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report a bug. A maintainer will apply the `agent:fix` label to dispatch an agent to reproduce the failure with a regression test and open a fix pull request.
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed Behavior
+      description: What actually happened? Include error messages or stack traces.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What should have happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Exact commands, inputs, or steps that trigger the bug.
+    validations:
+      required: true

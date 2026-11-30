@@ -1,0 +1,34 @@
+name: Feature Idea / Specification Request
+description: Propose a new feature or product idea for the AI Software Factory pipeline
+title: "[Idea]: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Submit an idea or feature request. When ready for the factory to draft a specification and acceptance tests, a maintainer will apply the `agent:spec` label.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Goal
+      description: What problem does this solve, or what capability should exist?
+      placeholder: Describe the desired capability...
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Initial Acceptance Criteria
+      description: How will we verify that this feature works as expected?
+      placeholder: |
+        - Criterion 1
+        - Criterion 2
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints and Non-Goals
+      description: Any architectural boundaries, performance limits, or explicit non-goals.
+    validations:
+      required: false

@@ -1,0 +1,56 @@
+name: Factory Adversarial Review
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - ready_for_review
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  adversarial-review:
+    name: Cross-Model Adversarial Review (Gemini)
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check Gemini API key configuration
+        id: check_key
+        env:
+          GEMINI_KEY_PRESENT: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [[ -n "${GEMINI_KEY_PRESENT:-}" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Cross-Model Adversarial Review Skipped"
+              echo "Repository secret \`GEMINI_API_KEY\` is not set. Adversarial reviews for this repository can be run via Antigravity (\`agy\`) inside T3 Code / Paperclip on \`agent-factory\`, or enabled here by adding \`GEMINI_API_KEY\` in Repository Settings -> Secrets and variables -> Actions."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Run Gemini CLI Adversarial Review
+        if: steps.check_key.outputs.enabled == 'true'
+        continue-on-error: true
+        uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
+        with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          github_pr_number: ${{ github.event.pull_request.number }}
+          prompt: |
+            You are an independent adversarial code reviewer evaluating this pull request against AGENTS.md and any specs/ files.
+            Inspect the git diff against origin/${{ github.base_ref }} and check for:
+            1. Missing or weakened acceptance/regression tests, or mock-boundary blind spots.
+            2. Security vulnerabilities (command injection, SSRF, path traversal, unvalidated inputs, leaked secrets).
+            3. Violations of AGENTS.md (caret version ranges, linter suppressions, skipped tests, or AI attribution trailers).
+            Classify findings strictly as CRITICAL, HIGH, or ADVISORY. Keep the review concise and actionable so it serves as an advisory gate for the human reviewer.
