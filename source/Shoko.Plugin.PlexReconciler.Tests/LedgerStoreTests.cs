@@ -1,0 +1,241 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Shoko.Plugin.PlexReconciler.Domain;
+using Shoko.Plugin.PlexReconciler.Storage;
+
+namespace Shoko.Plugin.PlexReconciler.Tests;
+
+public sealed class LedgerStoreTests : IDisposable
+{
+    private static readonly DateTimeOffset T = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private static ReconcileAction Act(ActionKind kind, Rule rule, string ratingKey, int? fileId = null, int? fid = null, int[]? eids = null, DateTimeOffset? when = null) =>
+        new(kind, rule, ratingKey, fileId, fid, eids ?? [], when, "r");
+
+    private static readonly ReconcileAction R1 = Act(ActionKind.MarkPlexPlayed, Rule.R1, "rk1", eids: [50]);
+    private static readonly ReconcileAction Set = Act(ActionKind.SetFileWatched, Rule.R2, "rk2", fileId: 7, fid: 12345, eids: [50], when: T);
+
+    private readonly TempDirectory _tmp = new();
+    private readonly List<LedgerStore> _opened = [];
+
+    /// <summary>Open ledgers through this so every connection is closed at teardown.</summary>
+    private LedgerStore Open(string path)
+    {
+        var ledger = new LedgerStore(path);
+        _opened.Add(ledger);
+        return ledger;
+    }
+
+    public void Dispose()
+    {
+        foreach (var ledger in _opened)
+            ledger.Dispose();
+        _tmp.Dispose();
+    }
+
+    /// <summary>Raw rows straight from the SQLite file (the Python tests read <c>led._db</c>).</summary>
+    private static List<object?[]> Query(string path, string sql)
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = sql;
+        using var reader = command.ExecuteReader();
+        var rows = new List<object?[]>();
+        while (reader.Read())
+        {
+            var row = new object?[reader.FieldCount];
+            for (var i = 0; i < reader.FieldCount; i++)
+                row[i] = reader.IsDBNull(i) ? null : reader.GetValue(i);
+            rows.Add(row);
+        }
+        return rows;
+    }
+
+    private static void Exec(string path, string sql) => Query(path, sql);
+
+    private static Dictionary<string, object?> D(params (string Key, object? Value)[] items) => items.ToDictionary(i => i.Key, i => i.Value);
+
+    [Fact]
+    public void OnlyAppliedCountsAsSeen()
+    {
+        var led = Open(_tmp.File("l.sqlite"));
+        led.Record("run", R1, Status.Failed);
+        Assert.False(led.SeenSuccess(ActionKind.MarkPlexPlayed, "rk1"));
+        led.Record("run", R1, Status.Applied);
+        led.Record("run", Set, Status.Applied);
+        Assert.True(led.SeenSuccess(ActionKind.MarkPlexPlayed, "rk1"));
+        Assert.True(led.SeenSuccess(ActionKind.SetFileWatched, 7));
+        Assert.False(led.SeenSuccess(ActionKind.SetFileWatched, 8));
+        Assert.False(led.SeenSuccess(ActionKind.MarkPlexPlayed, "rk2"));
+        Assert.False(led.SeenSuccess(ActionKind.Report, "rk1"));
+    }
+
+    [Fact]
+    public void PersistsAcrossInstancesAndRejectsBadStatus()
+    {
+        var p = _tmp.File("sub", "l.sqlite");
+        Open(p).Record("run", Set, Status.Applied);
+        var led = Open(p);
+        Assert.True(led.SeenSuccess(ActionKind.SetFileWatched, 7));
+        Assert.Throws<ArgumentException>(() => led.Record("run", Set, (Status)999));
+    }
+
+    [Fact]
+    public void LedgerStoresOnlyAppliedAndFailed()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        foreach (var status in new[] { Status.DryRun, Status.Capped, Status.SkippedLedger, Status.Reported })
+            Assert.Throws<ArgumentException>(() => led.Record("run", R1, status));
+        led.Record("run", R1, Status.Failed, "x");
+        led.Record("run", Set, Status.Applied);
+        Assert.Equal(["failed", "applied"], Query(p, "SELECT status FROM actions ORDER BY id").Select(r => (string)r[0]!));
+        var indexes = Query(p, "SELECT name FROM sqlite_master WHERE type = 'index'").Select(r => (string)r[0]!).ToHashSet();
+        Assert.Superset(indexes, new HashSet<string> { "ix_actions_kind_status_rk", "ix_actions_kind_status_file" });
+    }
+
+    [Fact]
+    public void OldNonAuditRowsAreDroppedOnOpen()
+    {
+        var p = _tmp.File("l.sqlite");
+        Open(p).Dispose();
+        Exec(p, "INSERT INTO actions (status, kind) VALUES ('reported', 'report'), ('dry_run', 'report')");
+        Open(p);
+        Assert.Equal(0L, Query(p, "SELECT COUNT(*) FROM actions")[0][0]);
+    }
+
+    [Fact]
+    public void AppliedR1KeysAndPendingSets()
+    {
+        var led = Open(_tmp.File("l.sqlite"));
+        led.Record("run", R1, Status.Applied);
+        led.Record("run", Act(ActionKind.MarkPlexPlayed, Rule.R1, "rk9"), Status.Failed);
+        led.Record("run", Set, Status.Applied);
+        led.Record("run", Act(ActionKind.SetFileWatched, Rule.R2, "rk3", fileId: 8, fid: 99, eids: [60, 61], when: Set.When), Status.Failed);
+        Assert.True(led.R1MarkedKeys().SetEquals(["rk1", "rk9"])); // a failed scrobble may still have landed in Plex
+        Assert.Equal([new PendingWatch(7, 12345, new[] { 50 }, T)], led.AppliedSets());
+    }
+
+    [Fact]
+    public void RecordStoresBeforeAndAfterAsJson()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Record("run", Set, Status.Applied, before: D(("b", 1), ("when", null)), after: D(("a", "x")));
+        led.Record("run", R1, Status.Failed, "boom");
+        var rows = Query(p, "SELECT before, after FROM actions ORDER BY id");
+        Assert.Equal(["{\"b\": 1, \"when\": null}", "{\"a\": \"x\"}"], rows[0].Cast<string>());
+        Assert.Equal([null, null], rows[1]);
+        using var before = JsonDocument.Parse((string)rows[0][0]!);
+        Assert.Equal(1, before.RootElement.GetProperty("b").GetInt32());
+    }
+
+    private const string OldSchema = """
+        CREATE TABLE actions (
+            id INTEGER PRIMARY KEY, run_id TEXT, rule TEXT, kind TEXT, rating_key TEXT, file_id INT, fid INT,
+            eids TEXT, when_ts TEXT, status TEXT, detail TEXT, created_at TEXT
+        );
+        INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+        VALUES ('old', 'R2', 'set_file_watched', 'rk2', 7, 12345, '50', '2026-01-01T00:00:00+00:00', 'applied', '', 'x');
+        """;
+
+    [Fact]
+    public void ExistingLedgerWithoutBeforeAfterIsMigrated()
+    {
+        var p = _tmp.File("l.sqlite");
+        Exec(p, OldSchema);
+        var led = Open(p);
+        var columns = Query(p, "PRAGMA table_info(actions)").Select(r => (string)r[1]!).ToList();
+        Assert.Equal(["before", "after"], columns[^2..]);
+        Assert.Equal([new PendingWatch(7, 12345, new[] { 50 }, T)], led.AppliedSets());
+        Assert.True(led.SeenSuccess(ActionKind.SetFileWatched, 7));
+        led.Record("run", R1, Status.Applied, before: D(("plex_view_count", 0)), after: D(("plex_played", true)));
+        led.Dispose();
+        Open(p); // opening a migrated ledger again is a no-op
+        Assert.Equal([2L, 1L], Query(p, "SELECT COUNT(*), COUNT(before) FROM actions")[0]);
+    }
+
+    // --- pending R1 rows: written before the scrobble, finished after it ---
+
+    [Fact]
+    public void PendingR1CountsAsMarkedButNotAsSeen()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        var row = led.Start("run", R1);
+        Assert.True(led.R1MarkedKeys().SetEquals(["rk1"]));
+        Assert.False(led.SeenSuccess(ActionKind.MarkPlexPlayed, "rk1")); // a crash before the scrobble: R1 may run again
+        led.Finish(row, Status.Applied, before: D(("plex_view_count", 0)), after: D(("plex_played", true)));
+        Assert.True(led.SeenSuccess(ActionKind.MarkPlexPlayed, "rk1"));
+        Assert.Equal(["applied", "{\"plex_view_count\": 0}", "{\"plex_played\": true}"], Query(p, "SELECT status, before, after FROM actions").Single());
+    }
+
+    [Fact]
+    public void FailedR1StillCountsAsMarked()
+    {
+        // A scrobble can time out after Plex applied it: its lastViewedAt must never become an AniDB date.
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Finish(led.Start("run", R1), Status.Failed, "Plex GET /:/scrobble returned HTTP 401");
+        Assert.True(led.R1MarkedKeys().SetEquals(["rk1"]));
+        Assert.False(led.SeenSuccess(ActionKind.MarkPlexPlayed, "rk1")); // a really failed scrobble may be retried
+        Assert.Equal(["failed", "Plex GET /:/scrobble returned HTTP 401"], Query(p, "SELECT status, detail FROM actions").Single());
+    }
+
+    [Fact]
+    public void PendingRowsSurviveReopen()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Start("run", R1);
+        led.Dispose();
+        var again = Open(p);
+        Assert.True(again.R1MarkedKeys().SetEquals(["rk1"]));
+        Assert.Equal(["pending"], Query(p, "SELECT status FROM actions").Select(r => (string)r[0]!));
+    }
+
+    [Fact]
+    public void PendingIsOnlyForR1AndFinishRejectsNonFinalStatus()
+    {
+        var led = Open(_tmp.File("l.sqlite"));
+        Assert.Throws<ArgumentException>(() => led.Start("run", Set));
+        Assert.Throws<ArgumentException>(() => led.Record("run", R1, Status.Pending));
+        var row = led.Start("run", R1);
+        Assert.Throws<ArgumentException>(() => led.Finish(row, Status.Pending));
+    }
+
+    [Fact]
+    public void OldLedgerGetsPendingSupportWithoutLosingRows()
+    {
+        var p = _tmp.File("l.sqlite");
+        Exec(p, OldSchema);
+        var led = Open(p);
+        led.Start("run", R1);
+        Assert.Equal([new PendingWatch(7, 12345, new[] { 50 }, T)], led.AppliedSets());
+        Assert.True(led.R1MarkedKeys().SetEquals(["rk1"]));
+    }
+
+    [Fact]
+    public void RowsMatchThePxarColumnFormats()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Record("run-1", Act(ActionKind.SetFileWatched, Rule.R2b, "rk", fileId: 3, fid: 33, eids: [5, 6], when: new DateTimeOffset(2026, 2, 1, 21, 0, 0, TimeSpan.FromHours(1))), Status.Applied);
+        var row = Query(p, "SELECT run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail FROM actions").Single();
+        Assert.Equal(["run-1", "R2b", "set_file_watched", "rk", 3L, 33L, "5,6", "2026-02-01T20:00:00+00:00", "applied", ""], row);
+    }
+
+    private sealed class NoRowIdLedger(string path) : LedgerStore(path)
+    {
+        protected internal override object? ExecuteInsert(SqliteCommand command) => null;
+    }
+
+    [Fact]
+    public void InsertWithoutRowIdRaises()
+    {
+        using var led = new NoRowIdLedger(_tmp.File("l.sqlite"));
+        var ex = Assert.Throws<InvalidOperationException>(() => led.Start("run", R1));
+        Assert.Contains("no row id", ex.Message);
+    }
+}

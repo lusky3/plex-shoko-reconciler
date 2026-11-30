@@ -1,0 +1,788 @@
+using System.Diagnostics;
+using Shoko.Plugin.PlexReconciler.Domain;
+
+namespace Shoko.Plugin.PlexReconciler.Tests;
+
+/// <summary>Shared builders for planner-level tests (port of the helpers in PXAR's test_rules.py).</summary>
+internal static class Plans
+{
+    public static readonly DateTimeOffset T1 = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    public static readonly DateTimeOffset T2 = new(2026, 2, 1, 0, 0, 0, TimeSpan.Zero);
+    public static readonly DateTimeOffset T3 = new(2026, 3, 1, 0, 0, 0, TimeSpan.Zero);
+    public static readonly DateTimeOffset T2025 = new(2025, 6, 1, 0, 0, 0, TimeSpan.Zero);
+
+    /// <summary>Default Shoko import time (before every playback).</summary>
+    public static readonly DateTimeOffset T0 = new(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    public static MyListSnapshotEntry Entry(int? fid, int? eid, DateTimeOffset? when) =>
+        new(fid, eid, 1, when, "HDD", when is not null);
+
+    public static ShokoVideoEntry Shoko(int fileId, int? fid, int[] eids, string path, bool manual = false, DateTimeOffset? created = null, bool noCreated = false) =>
+        new(fileId, fid, eids, manual, new[] { path }, noCreated ? null : created ?? T0);
+
+    public static PlexItem Item(string rk, string[] paths, int views = 1, DateTimeOffset? last = null, int section = 4) =>
+        new(rk, section, paths, views, last);
+
+    public static PlexItem Item(string rk, string path, int views = 1, DateTimeOffset? last = null, int section = 4) =>
+        Item(rk, [path], views, last, section);
+
+    public static Dictionary<string, IReadOnlyList<DateTimeOffset>> History(params (string Rk, DateTimeOffset[] Plays)[] rows) =>
+        rows.ToDictionary(r => r.Rk, r => (IReadOnlyList<DateTimeOffset>)r.Plays);
+
+    public static List<ReconcileAction> Sets(IEnumerable<ReconcileAction> actions) =>
+        actions.Where(a => a.Kind == ActionKind.SetFileWatched).ToList();
+
+    public static List<(Rule, string)> Reports(IEnumerable<ReconcileAction> actions) =>
+        actions.Where(a => a.Kind == ActionKind.Report).Select(a => (a.Rule, a.Reason)).ToList();
+}
+
+internal sealed class Scenario
+{
+    public required List<PlexItem> Items { get; init; }
+    public required List<ShokoVideoEntry> Files { get; init; }
+    public List<MyListSnapshotEntry> Entries { get; init; } = [];
+    public Dictionary<string, IReadOnlyList<DateTimeOffset>> History { get; set; } = [];
+    public R2bPolicy Policy { get; init; } = R2bPolicy.Record;
+    public bool Fresh { get; init; } = true;
+
+    public MyListIndex MyList() => new(Entries);
+
+    public IReadOnlyList<ReconcileAction> Run(
+        IEnumerable<PathMapEntry>? map = null, IReadOnlySet<string>? r1Marked = null, IEnumerable<PendingWatch>? pending = null) =>
+        ReconcilePlanner.Plan(Items, History, new PathMatcher(Files, map ?? []), MyList(), Policy, Fresh, r1Marked, pending);
+
+    /// <summary>One Plex item (rk 'a') backed by file 1 (fid 12345, eid 50), plus a snapshot row for that file.</summary>
+    public static Scenario Simple(
+        List<PlexItem>? items = null,
+        List<ShokoVideoEntry>? files = null,
+        List<MyListSnapshotEntry>? entries = null,
+        Dictionary<string, IReadOnlyList<DateTimeOffset>>? history = null,
+        R2bPolicy policy = R2bPolicy.Record,
+        bool fresh = true,
+        bool noSnapshotRow = false)
+    {
+        var allEntries = new List<MyListSnapshotEntry>();
+        if (!noSnapshotRow)
+            allEntries.Add(Plans.Entry(12345, 50, null));
+        allEntries.AddRange(entries ?? []);
+        return new Scenario
+        {
+            Items = items ?? [Plans.Item("a", "/p/x.mkv", last: Plans.T2)],
+            Files = files ?? [Plans.Shoko(1, 12345, [50], "/p/x.mkv")],
+            Entries = allEntries,
+            History = history ?? [],
+            Policy = policy,
+            Fresh = fresh,
+        };
+    }
+}
+
+public class ReconcilePlannerTests
+{
+    private static readonly DateTimeOffset T1 = Plans.T1, T2 = Plans.T2, T3 = Plans.T3, T2025 = Plans.T2025, T0 = Plans.T0;
+
+    private static MyListSnapshotEntry Entry(int? fid, int? eid, DateTimeOffset? when) => Plans.Entry(fid, eid, when);
+
+    private static ShokoVideoEntry Shoko(int fileId, int? fid, int[] eids, string path, bool manual = false, DateTimeOffset? created = null, bool noCreated = false) =>
+        Plans.Shoko(fileId, fid, eids, path, manual, created, noCreated);
+
+    private static PlexItem Item(string rk, string path, int views = 1, DateTimeOffset? last = null, int section = 4) =>
+        Plans.Item(rk, path, views, last, section);
+
+    private static PlexItem Item(string rk, string[] paths, int views = 1, DateTimeOffset? last = null, int section = 4) =>
+        Plans.Item(rk, paths, views, last, section);
+
+    private static Dictionary<string, IReadOnlyList<DateTimeOffset>> History(params (string, DateTimeOffset[])[] rows) => Plans.History(rows);
+
+    private static List<ReconcileAction> Sets(IEnumerable<ReconcileAction> actions) => Plans.Sets(actions);
+
+    private static List<(Rule, string)> Reports(IEnumerable<ReconcileAction> actions) => Plans.Reports(actions);
+
+    private static Scenario Simple(
+        List<PlexItem>? items = null,
+        List<ShokoVideoEntry>? files = null,
+        List<MyListSnapshotEntry>? entries = null,
+        Dictionary<string, IReadOnlyList<DateTimeOffset>>? history = null,
+        R2bPolicy policy = R2bPolicy.Record,
+        bool fresh = true,
+        bool noSnapshotRow = false) =>
+        Scenario.Simple(items, files, entries, history, policy, fresh, noSnapshotRow);
+
+    // ---- named scenarios ---------------------------------------------------------------------------------------
+
+    private static Scenario SWipedManualRemark() => Simple(entries: [Entry(12345, 50, T2025)]);
+
+    private static Scenario SReupload() => Simple(items: [Item("a", "/p/x.mkv", views: 0)], entries: [Entry(999, 50, T1)]);
+
+    private static Scenario SNewWatch() => Simple(history: History(("a", [T2, T1])));
+
+    private static Scenario SManualMark() => Simple(items: [Item("a", "/p/x.mkv", last: T3)]);
+
+    private static Scenario SR2bAfter() => Simple(entries: [Entry(999, 50, T1)], history: History(("a", [T3, T2])));
+
+    private static Scenario SR2bBefore() => Simple(entries: [Entry(999, 50, T2)], history: History(("a", [T1])));
+
+    private static Scenario SR2bManual() => Simple(entries: [Entry(999, 50, T1)]);
+
+    private static Scenario SR2bIgnore() =>
+        Simple(entries: [Entry(999, 50, T1)], history: History(("a", [T3])), policy: R2bPolicy.Ignore);
+
+    private static Scenario SStale() => Simple(
+        items: [Item("a", "/p/x.mkv", last: T2), Item("b", "/p/y.mkv", views: 0)],
+        files: [Shoko(1, 12345, [50], "/p/x.mkv"), Shoko(2, 777, [60], "/p/y.mkv")],
+        entries: [Entry(888, 60, T1)],
+        history: History(("a", [T2])),
+        fresh: false);
+
+    private static Scenario SStaleR2b() => Simple(entries: [Entry(999, 50, T1)], history: History(("a", [T3])), fresh: false);
+
+    private static Scenario SNoDate() => Simple(items: [Item("a", "/p/x.mkv", last: null)]);
+
+    private static Scenario SManualLink() => Simple(files: [Shoko(1, 12345, [50], "/p/x.mkv", manual: true)]);
+
+    private static Scenario SUnrecognised() => Simple(files: [Shoko(1, null, [50], "/p/x.mkv")]);
+
+    private static Scenario SNoMatch() => Simple(items: [Item("a", "/nowhere/z.mkv")]);
+
+    private static Scenario SAmbiguous() => Simple(
+        items: [Item("a", "/q/Season 01/x.mkv")],
+        files: [Shoko(1, 11, [50], "/r1/Season 01/x.mkv"), Shoko(2, 22, [51], "/r2/Season 01/x.mkv")]);
+
+    private static Scenario SMultiPartialWatched() => Simple(
+        files: [Shoko(1, 12345, [50, 51], "/p/x.mkv")],
+        entries: [Entry(12345, 51, null), Entry(999, 50, T1)], // AniDB links the fid to both eids too
+        history: History(("a", [T3])));
+
+    private static Scenario SMultiPartialUnwatched() => Simple(
+        items: [Item("a", "/p/x.mkv", views: 0)],
+        files: [Shoko(1, 12345, [50, 51], "/p/x.mkv")],
+        entries: [Entry(12345, 51, null), Entry(999, 50, T1)]); // AniDB links the fid to both eids too
+
+    private static Scenario STwoLibraries() => new()
+    {
+        Items = [Item("a", "/p/x.mkv", last: T2), Item("b", "/p2/x.mkv", section: 5, last: T3)],
+        Files = [new ShokoVideoEntry(1, 12345, new[] { 50 }, false, new[] { "/p/x.mkv", "/p2/x.mkv" }, T0)],
+        Entries = [Entry(12345, 50, null)],
+        History = History(("a", [T3]), ("b", [T1])),
+    };
+
+    private static Scenario SR1AlreadyFidWatched() => Simple(items: [Item("a", "/p/x.mkv", views: 0)], entries: [Entry(12345, 50, T1)]);
+
+    private static Scenario STwoPathsOneItem() => Simple(
+        items: [Item("a", ["/p/x.mkv", "/p/y.mkv"])],
+        files: [Shoko(1, 12345, [50], "/p/x.mkv"), Shoko(2, 777, [60], "/p/y.mkv")],
+        entries: [Entry(12345, 50, null), Entry(777, 60, null)],
+        history: History(("a", [T1])));
+
+    private static Scenario SSameFidReplayed() => Simple(entries: [Entry(12345, 50, T1)], history: History(("a", [T3])));
+
+    private static Scenario SMultiVersion() => Simple(
+        items: [Item("a", ["/p/x.mkv", "/p/x2.mkv"])],
+        files: [Shoko(1, 12345, [50], "/p/x.mkv"), Shoko(2, 777, [50], "/p/x2.mkv")],
+        entries: [Entry(12345, 50, null), Entry(777, 50, null)],
+        history: History(("a", [T2])));
+
+    private static Scenario SMultiVersionUnwatched() => Simple(
+        items: [Item("a", ["/p/x.mkv", "/p/x2.mkv"], views: 0)],
+        files: [Shoko(1, 12345, [50], "/p/x.mkv"), Shoko(2, 777, [50], "/p/x2.mkv")],
+        entries: [Entry(999, 50, T1)]);
+
+    private static Scenario SNotInSnapshot() => Simple(noSnapshotRow: true, entries: [Entry(999, 50, T1)], history: History(("a", [T3])));
+
+    private static Scenario SUnknownFileAge() => Simple(
+        files: [Shoko(1, 12345, [50], "/p/x.mkv", noCreated: true)], entries: [Entry(999, 50, T1)], history: History(("a", [T3])));
+
+    private static Scenario SR2bPlayBeforeCreated() => Simple(
+        files: [Shoko(1, 12345, [50], "/p/x.mkv", created: T3)], entries: [Entry(999, 50, T1)], history: History(("a", [T2])));
+
+    private static Scenario SR2bPlayEqualsCutoff() => Simple(entries: [Entry(999, 50, T2)], history: History(("a", [T2])));
+
+    private static readonly Dictionary<string, Func<Scenario>> AllScenarios = new()
+    {
+        [nameof(SWipedManualRemark)] = SWipedManualRemark,
+        [nameof(SReupload)] = SReupload,
+        [nameof(SNewWatch)] = SNewWatch,
+        [nameof(SManualMark)] = SManualMark,
+        [nameof(SR2bAfter)] = SR2bAfter,
+        [nameof(SR2bBefore)] = SR2bBefore,
+        [nameof(SR2bManual)] = SR2bManual,
+        [nameof(SR2bIgnore)] = SR2bIgnore,
+        [nameof(SStale)] = SStale,
+        [nameof(SStaleR2b)] = SStaleR2b,
+        [nameof(SNoDate)] = SNoDate,
+        [nameof(SManualLink)] = SManualLink,
+        [nameof(SUnrecognised)] = SUnrecognised,
+        [nameof(SNoMatch)] = SNoMatch,
+        [nameof(SAmbiguous)] = SAmbiguous,
+        [nameof(SMultiPartialWatched)] = SMultiPartialWatched,
+        [nameof(SMultiPartialUnwatched)] = SMultiPartialUnwatched,
+        [nameof(STwoLibraries)] = STwoLibraries,
+        [nameof(SR1AlreadyFidWatched)] = SR1AlreadyFidWatched,
+        [nameof(STwoPathsOneItem)] = STwoPathsOneItem,
+        [nameof(SSameFidReplayed)] = SSameFidReplayed,
+        [nameof(SMultiVersion)] = SMultiVersion,
+        [nameof(SMultiVersionUnwatched)] = SMultiVersionUnwatched,
+        [nameof(SNotInSnapshot)] = SNotInSnapshot,
+        [nameof(SUnknownFileAge)] = SUnknownFileAge,
+        [nameof(SR2bPlayBeforeCreated)] = SR2bPlayBeforeCreated,
+        [nameof(SR2bPlayEqualsCutoff)] = SR2bPlayEqualsCutoff,
+    };
+
+    public static TheoryData<string> ScenarioNames() => new(AllScenarios.Keys);
+
+    // ---- tests -------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void PlexWipedManualRemarkSameFileNoWrite() => Assert.Empty(SWipedManualRemark().Run());
+
+    [Fact]
+    public void ReuploadDifferentReleaseMarksPlexOnly()
+    {
+        var acts = SReupload().Run();
+        Assert.Equal([(ActionKind.MarkPlexPlayed, Rule.R1)], acts.Select(a => (a.Kind, a.Rule)));
+        var a = acts[0];
+        Assert.Equal(("a", (int?)null, (int?)null, (EquatableArray<int>)new[] { 50 }, (DateTimeOffset?)null, "anidb_episode_watched"),
+            (a.RatingKey, a.FileId, a.Fid, a.Eids, a.When, a.Reason));
+    }
+
+    [Fact]
+    public void NewWatchRecordsExactFidWithFirstPlayback()
+    {
+        var a = Assert.Single(SNewWatch().Run());
+        Assert.Equal((ActionKind.SetFileWatched, Rule.R2, (int?)12345, (int?)1, (DateTimeOffset?)T1, "a"), (a.Kind, a.Rule, a.Fid, a.FileId, a.When, a.RatingKey));
+        Assert.Equal(((EquatableArray<int>)new[] { 50 }, "new_watch"), (a.Eids, a.Reason));
+    }
+
+    [Fact]
+    public void ManualMarkNewEpisodeUsesLastViewedAt()
+    {
+        var a = Assert.Single(SManualMark().Run());
+        Assert.Equal((Rule.R2, (DateTimeOffset?)T3, (int?)12345), (a.Rule, a.When, a.Fid));
+    }
+
+    [Fact]
+    public void R2bRecordRequiresPlaybackAfterAnidbWatch()
+    {
+        var a = Assert.Single(SR2bAfter().Run());
+        Assert.Equal((ActionKind.SetFileWatched, Rule.R2b, (DateTimeOffset?)T2, (int?)12345, "rewatch_new_release"), (a.Kind, a.Rule, a.When, a.Fid, a.Reason));
+        var acts = SR2bBefore().Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+    }
+
+    [Fact]
+    public void R2bManualMarkNeverRecords()
+    {
+        var acts = SR2bManual().Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+    }
+
+    [Fact]
+    public void R2bIgnorePolicy()
+    {
+        var acts = SR2bIgnore().Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R2b, "ignore_policy")], Reports(acts));
+    }
+
+    [Fact]
+    public void StaleSnapshotDefersR2ButNotR1()
+    {
+        var acts = SStale().Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(ActionKind.Report, Rule.R4, "a"), (ActionKind.MarkPlexPlayed, Rule.R1, "b")], acts.Select(a => (a.Kind, a.Rule, a.RatingKey!)));
+        Assert.Equal("stale_snapshot", acts[0].Reason);
+        Assert.Equal(((int?)1, (int?)12345, (DateTimeOffset?)T2), (acts[0].FileId, acts[0].Fid, acts[0].When));
+    }
+
+    [Fact]
+    public void StaleSnapshotDefersR2b()
+    {
+        var acts = SStaleR2b().Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R2b, "stale_snapshot")], Reports(acts));
+    }
+
+    [Fact]
+    public void NoDateReports()
+    {
+        var acts = SNoDate().Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R4, "no_date")], Reports(acts));
+    }
+
+    [Fact]
+    public void ManualLinkAndUnrecognisedReportOnly()
+    {
+        Assert.Equal([(ActionKind.Report, Rule.R4, "manual_link")], SManualLink().Run().Select(a => (a.Kind, a.Rule, a.Reason)));
+        Assert.Equal([(ActionKind.Report, Rule.R4, "unrecognised")], SUnrecognised().Run().Select(a => (a.Kind, a.Rule, a.Reason)));
+    }
+
+    [Fact]
+    public void UnmatchedAndAmbiguousPathsReportOnly()
+    {
+        Assert.Equal([(Rule.R4, "no_shoko_match")], Reports(SNoMatch().Run()));
+        Assert.Equal([(Rule.R4, "ambiguous_path")], Reports(SAmbiguous().Run()));
+    }
+
+    [Fact]
+    public void MultiEpisodePartialReports()
+    {
+        Assert.Equal([(Rule.R4, "partial_episode")], Reports(SMultiPartialWatched().Run()));
+        Assert.Equal([(Rule.R4, "partial_episode")], Reports(SMultiPartialUnwatched().Run()));
+    }
+
+    [Fact]
+    public void FileWithNoEpisodesIsNeverMarkedPlayed()
+    {
+        var sc = Simple(items: [Item("a", "/p/x.mkv", views: 0)], files: [Shoko(1, 12345, [], "/p/x.mkv")]);
+        Assert.Equal([(Rule.R4, "no_episodes")], Reports(sc.Run()));
+    }
+
+    [Fact]
+    public void SameFileTwoLibrariesOneWriteEarliestDate()
+    {
+        var acts = STwoLibraries().Run();
+        var a = Assert.Single(Sets(acts));
+        Assert.Equal(((int?)1, (DateTimeOffset?)T1, "b"), (a.FileId, a.When, a.RatingKey)); // earliest item is not first in input
+        Assert.Single(acts);
+        Assert.Equal(new[] { "a", "b" }, a.SourceRatingKeys);
+    }
+
+    [Fact]
+    public void PlexUnwatchedWithFidWatchedOnAnidbMarksPlexPlayed()
+    {
+        Assert.Equal([(ActionKind.MarkPlexPlayed, Rule.R1)], SR1AlreadyFidWatched().Run().Select(a => (a.Kind, a.Rule)));
+    }
+
+    [Fact]
+    public void OutputSortedByRatingKeyThenFileId()
+    {
+        Assert.Equal([("a", (int?)1), ("a", (int?)2)], STwoPathsOneItem().Run().Select(a => (a.RatingKey!, a.FileId)));
+        var mixed = new Scenario
+        {
+            Items = [Item("b", "/p/y.mkv", views: 0), Item("a", "/p/x.mkv", last: T2)],
+            Files = [Shoko(1, 12345, [50], "/p/x.mkv"), Shoko(2, 777, [60], "/p/y.mkv")],
+            Entries = [Entry(12345, 50, null), Entry(1, 60, T1)],
+        };
+        Assert.Equal(["a", "b"], mixed.Run().Select(a => a.RatingKey!));
+    }
+
+    [Theory]
+    [MemberData(nameof(ScenarioNames))]
+    public void NeverEmitsUnwatch(string name)
+    {
+        var sc = AllScenarios[name]();
+        var ml = sc.MyList();
+        foreach (var a in sc.Run())
+        {
+            Assert.Contains(a.Kind, new[] { ActionKind.MarkPlexPlayed, ActionKind.SetFileWatched, ActionKind.Report });
+            if (a.Kind == ActionKind.SetFileWatched)
+                Assert.False(ml.FidWatched(a.Fid));
+        }
+    }
+
+    [Fact]
+    public void SameFidReplayedNoWrite() => Assert.Empty(SSameFidReplayed().Run());
+
+    [Fact]
+    public void MultiVersionReportsEachFileAndNeverSets()
+    {
+        var acts = SMultiVersion().Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R4, "multi_version", (int?)1), (Rule.R4, "multi_version", (int?)2)], acts.Select(a => (a.Rule, a.Reason, a.FileId)));
+    }
+
+    [Fact]
+    public void MultiVersionUnwatchedStillAllowsR1()
+    {
+        Assert.Equal([(ActionKind.MarkPlexPlayed, Rule.R1)], SMultiVersionUnwatched().Run().Select(a => (a.Kind, a.Rule)));
+    }
+
+    [Fact]
+    public void NotInSnapshotReportsNoWrite()
+    {
+        var acts = SNotInSnapshot().Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R4, "not_in_snapshot")], Reports(acts));
+    }
+
+    [Fact]
+    public void UnknownFileAgeBlocksR2b()
+    {
+        var acts = SUnknownFileAge().Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R2b, "unknown_file_age")], Reports(acts));
+    }
+
+    [Fact]
+    public void R2bPlayBeforeFileCreatedExcluded()
+    {
+        var acts = SR2bPlayBeforeCreated().Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+    }
+
+    [Fact]
+    public void R2bPlayEqualToCutoffExcluded()
+    {
+        var acts = SR2bPlayEqualsCutoff().Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+    }
+
+    [Fact]
+    public void ScenariosCoverAllActionKinds()
+    {
+        var kinds = AllScenarios.Values.SelectMany(b => b().Run()).Select(a => a.Kind).ToHashSet();
+        Assert.True(kinds.SetEquals(Enum.GetValues<ActionKind>()));
+    }
+
+    // --- items the reconciler marked played (R1) never use lastViewedAt as an AniDB date ---
+
+    [Fact]
+    public void R1MarkedItemWithoutHistoryReportsNotSets()
+    {
+        var sc = Simple(items: [Item("a", "/p/x.mkv", last: T3)]);
+        var acts = sc.Run(r1Marked: new HashSet<string> { "a" });
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R4, "plex_marked_by_reconciler")], Reports(acts));
+    }
+
+    [Fact]
+    public void R1MarkedItemWithHistoryUsesHistoryOnly()
+    {
+        var sc = Simple(items: [Item("a", "/p/x.mkv", last: T3)], history: History(("a", [T2])));
+        var a = Assert.Single(Sets(sc.Run(r1Marked: new HashSet<string> { "a" })));
+        Assert.Equal((Rule.R2, (DateTimeOffset?)T2), (a.Rule, a.When));
+    }
+
+    // --- applied SETs not yet in the snapshot count as watched ---
+
+    [Fact]
+    public void PendingFidIsTreatedAsWatched()
+    {
+        var pending = new[] { new PendingWatch(1, 12345, new[] { 50 }, T1) };
+        Assert.Empty(SNewWatch().Run(pending: pending));
+    }
+
+    [Fact]
+    public void PendingEidGatesNewFileThroughR2b()
+    {
+        // file 2 (fid 777) replaced file 1 for the same episode; file 1's SET (T1) is applied but not in the snapshot yet
+        var sc = Simple(
+            items: [Item("a", "/p/x2.mkv", last: T2)],
+            files: [Shoko(2, 777, [50], "/p/x2.mkv")],
+            entries: [Entry(777, 50, null)],
+            history: History(("a", [T1])));
+        var pending = new[] { new PendingWatch(1, 12345, new[] { 50 }, T1) };
+        var acts = sc.Run(pending: pending);
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+        // a real play after the pending date is a legitimate R2b
+        sc.History = History(("a", [T1, T3]));
+        var a = Assert.Single(Sets(sc.Run(pending: pending)));
+        Assert.Equal((Rule.R2b, (int?)2, (DateTimeOffset?)T3), (a.Rule, a.FileId, a.When));
+    }
+
+    [Fact]
+    public void TwoFidsSameEpisodeOneRunOnlyOneR2()
+    {
+        var sc = new Scenario
+        {
+            Items = [Item("a", "/p/x.mkv", last: T2), Item("b", "/p2/y.mkv", section: 5, last: T1)],
+            Files = [Shoko(1, 11, [50], "/p/x.mkv"), Shoko(2, 22, [50], "/p2/y.mkv")],
+            Entries = [Entry(11, 50, null), Entry(22, 50, null)],
+            History = History(("a", [T2]), ("b", [T1])),
+        };
+        Assert.Equal([(Rule.R2b, (int?)1, (DateTimeOffset?)T2), (Rule.R2, (int?)2, (DateTimeOffset?)T1)], Sets(sc.Run()).Select(a => (a.Rule, a.FileId, a.When)));
+        // without a real play after the first file's date, the second file is not written
+        sc.History = History(("b", [T1]));
+        var acts = sc.Run();
+        Assert.Equal([(Rule.R2, (int?)2)], Sets(acts).Select(a => (a.Rule, a.FileId)));
+        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+    }
+
+    // --- R4 eid_mismatch: AniDB (snapshot) and Shoko disagree about a file's episodes ---
+
+    [Fact]
+    public void EidMismatchBlocksR2()
+    {
+        var acts = Simple(noSnapshotRow: true, entries: [Entry(12345, 51, null)], history: History(("a", [T1]))).Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R4, "eid_mismatch")], Reports(acts));
+        Assert.Equal(((int?)1, (int?)12345), (acts[0].FileId, acts[0].Fid));
+    }
+
+    [Fact]
+    public void EidMismatchBlocksR2b()
+    {
+        var acts = Simple(noSnapshotRow: true, entries: [Entry(12345, 51, null), Entry(999, 50, T1)], history: History(("a", [T3]))).Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R4, "eid_mismatch")], Reports(acts));
+    }
+
+    [Fact]
+    public void EidSupersetInSnapshotIsMismatch()
+    {
+        var sc = Simple(entries: [Entry(12345, 51, null)], history: History(("a", [T1]))); // snapshot {50, 51}, Shoko {50}
+        Assert.Equal([(Rule.R4, "eid_mismatch")], Reports(sc.Run()));
+    }
+
+    [Fact]
+    public void SnapshotWithoutEidForFidIsNotAMismatch()
+    {
+        var a = Assert.Single(Simple(noSnapshotRow: true, entries: [Entry(12345, null, null)], history: History(("a", [T1]))).Run());
+        Assert.Equal((ActionKind.SetFileWatched, Rule.R2, (int?)1), (a.Kind, a.Rule, a.FileId));
+    }
+
+    [Fact]
+    public void MultiEpisodeFileWithMatchingEidsSets()
+    {
+        var a = Assert.Single(Simple(files: [Shoko(1, 12345, [50, 51], "/p/x.mkv")], entries: [Entry(12345, 51, null)], history: History(("a", [T1]))).Run());
+        Assert.Equal((Rule.R2, (EquatableArray<int>)new[] { 50, 51 }), (a.Rule, a.Eids));
+    }
+
+    [Fact]
+    public void SetDedupeTieBreaksOnSmallestRatingKeyRegardlessOfOrder()
+    {
+        var files = new List<ShokoVideoEntry> { new(1, 12345, new[] { 50 }, false, new[] { "/p/x.mkv", "/p2/x.mkv" }, T0) };
+        var a = Item("a", "/p/x.mkv", last: T2);
+        var b = Item("b", "/p2/x.mkv", section: 5, last: T2);
+        foreach (var items in new[] { new List<PlexItem> { a, b }, [b, a] })
+        {
+            var sc = new Scenario { Items = items, Files = files, Entries = [Entry(12345, 50, null)], History = History(("a", [T1]), ("b", [T1])) };
+            var s = Assert.Single(Sets(sc.Run()));
+            Assert.Equal(("a", (DateTimeOffset?)T1), (s.RatingKey, s.When));
+        }
+    }
+
+    [Fact]
+    public void PlanRejectsUnknownR2bPolicy()
+    {
+        var ex = Assert.Throws<ArgumentException>(() => Wire.ParseR2bPolicy("recrod"));
+        Assert.Contains("r2b_policy", ex.Message);
+        var sc = SNewWatch();
+        Assert.Throws<ArgumentException>(() =>
+            ReconcilePlanner.Plan(sc.Items, sc.History, new PathMatcher(sc.Files, []), sc.MyList(), (R2bPolicy)42, true));
+    }
+
+    [Fact]
+    public void ManyConflictsPlanQuickly()
+    {
+        // Replanning settles every independent same-episode conflict per pass (not one per pass).
+        const int n = 1500;
+        var items = new List<PlexItem>();
+        var files = new List<ShokoVideoEntry>();
+        var entries = new List<MyListSnapshotEntry>();
+        var history = new Dictionary<string, IReadOnlyList<DateTimeOffset>>();
+        for (var i = 0; i < n; i++)
+        {
+            var eid = 10_000 + i;
+            foreach (var (k, when) in new[] { (0, T1), (1, T2) })
+            {
+                var fid = 2 * i + k + 1;
+                var rk = $"r{i}-{k}";
+                var path = $"/p/{i}/{k}.mkv";
+                files.Add(Shoko(fid, fid, [eid], path));
+                entries.Add(Entry(fid, eid, null));
+                items.Add(Item(rk, path, last: when));
+                history[rk] = [when];
+            }
+        }
+        var sc = new Scenario { Items = items, Files = files, Entries = entries, History = history };
+        var stopwatch = Stopwatch.StartNew();
+        var acts = sc.Run();
+        stopwatch.Stop();
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(1), $"plan took {stopwatch.Elapsed.TotalSeconds:F2}s");
+        // per episode: the earlier file gets R2, the later one an R2b gated on the earlier date
+        var expected = Enumerable.Range(0, n).SelectMany(_ => new[] { (Rule.R2, (DateTimeOffset?)T1), (Rule.R2b, (DateTimeOffset?)T2) });
+        Assert.Equal(expected, Sets(acts).Select(a => (a.Rule, a.When)));
+        Assert.Empty(Reports(acts));
+    }
+
+    // --- R2b that relies on an R2 planned in the same run carries that dependency ---
+
+    [Fact]
+    public void R2bDependsOnR2PlannedInSameRun()
+    {
+        var sc = new Scenario
+        {
+            Items = [Item("a", "/p/x.mkv", last: T2), Item("b", "/p2/y.mkv", section: 5, last: T1)],
+            Files = [Shoko(1, 11, [50], "/p/x.mkv"), Shoko(2, 22, [50], "/p2/y.mkv")],
+            Entries = [Entry(11, 50, null), Entry(22, 50, null)],
+            History = History(("a", [T2]), ("b", [T1])),
+        };
+        var deps = Sets(sc.Run()).ToDictionary(a => (a.Rule, a.FileId), a => a.DependsOnFileId);
+        Assert.Equal(new Dictionary<(Rule, int?), int?> { [(Rule.R2b, 1)] = 2, [(Rule.R2, 2)] = null }, deps);
+    }
+
+    [Fact]
+    public void R2bWithSnapshotOrLedgerCutoffHasNoDependency()
+    {
+        var a = Assert.Single(SR2bAfter().Run());
+        Assert.Equal((Rule.R2b, (int?)null), (a.Rule, a.DependsOnFileId));
+        var sc = Simple(
+            items: [Item("a", "/p/x2.mkv", last: T2)],
+            files: [Shoko(2, 777, [50], "/p/x2.mkv")],
+            entries: [Entry(777, 50, null)],
+            history: History(("a", [T3])));
+        var b = Assert.Single(sc.Run(pending: [new PendingWatch(1, 12345, new[] { 50 }, T1)]));
+        Assert.Equal((Rule.R2b, (int?)null), (b.Rule, b.DependsOnFileId));
+    }
+
+    [Fact]
+    public void R2bNeedingTwoPlannedR2sIsReported()
+    {
+        // A{50} and C{60} both get R2 this run; X{50,60} would need both to land first
+        var sc = new Scenario
+        {
+            Items =
+            [
+                Item("a", "/p/a.mkv", last: T1),
+                Item("c", "/p/c.mkv", last: T1),
+                Item("d", "/p/d.mkv", last: T3),
+                Item("x", "/p/x.mkv", last: T2),
+            ],
+            Files =
+            [
+                Shoko(1, 1, [50], "/p/a.mkv"),
+                Shoko(3, 3, [60], "/p/c.mkv"),
+                Shoko(4, 4, [60], "/p/d.mkv"),
+                Shoko(9, 9, [50, 60], "/p/x.mkv"),
+            ],
+            Entries = [Entry(1, 50, null), Entry(3, 60, null), Entry(4, 60, null), Entry(9, 50, null), Entry(9, 60, null)],
+            History = History(("a", [T1]), ("c", [T1]), ("d", [T3]), ("x", [T2])),
+        };
+        var acts = sc.Run();
+        Assert.Equal(
+            [(Rule.R2, (int?)1, (int?)null), (Rule.R2, (int?)3, (int?)null), (Rule.R2b, (int?)4, (int?)3)],
+            Sets(acts).Select(a => (a.Rule, a.FileId, a.DependsOnFileId)));
+        Assert.Equal(
+            [(Rule.R2b, "multiple_prerequisites", (int?)9)],
+            acts.Where(a => a.Kind == ActionKind.Report).Select(a => (a.Rule, a.Reason, a.FileId)));
+    }
+
+    // --- a parent-dir+filename fallback never drives a write ---
+
+    /// <summary>Plex 'Show B' episode whose only Shoko hit is 'Show A' with the same parent dir and filename.</summary>
+    private static Scenario Fallback(int views = 1, List<MyListSnapshotEntry>? entries = null, Dictionary<string, IReadOnlyList<DateTimeOffset>>? history = null) => new()
+    {
+        Items = [Item("a", "/plex/Show B/Season 01/01.mkv", views: views, last: T2)],
+        Files = [Shoko(1, 12345, [50], "/shoko/Show A/Season 01/01.mkv")],
+        Entries = entries ?? [],
+        History = history ?? [],
+    };
+
+    [Fact]
+    public void FallbackMatchNeverSetsOnlyReportsCandidate()
+    {
+        var acts = Fallback(entries: [Entry(12345, 50, null)], history: History(("a", [T1]))).Run();
+        Assert.Equal([(ActionKind.Report, Rule.R4, "fallback_match", (int?)1)], acts.Select(a => (a.Kind, a.Rule, a.Reason, a.FileId)));
+    }
+
+    [Fact]
+    public void FallbackMatchNeverMarksPlexPlayed()
+    {
+        var acts = Fallback(views: 0, entries: [Entry(999, 50, T1)]).Run();
+        Assert.Equal([(ActionKind.Report, Rule.R4, "fallback_match", (int?)1)], acts.Select(a => (a.Kind, a.Rule, a.Reason, a.FileId)));
+    }
+
+    [Fact]
+    public void ExactMatchUnaffected()
+    {
+        var a = Assert.Single(SNewWatch().Run());
+        Assert.Equal((ActionKind.SetFileWatched, Rule.R2, (int?)1), (a.Kind, a.Rule, a.FileId));
+        var r1 = Assert.Single(SReupload().Run());
+        Assert.Equal(ActionKind.MarkPlexPlayed, r1.Kind);
+    }
+
+    // --- SETs carry the exact Shoko path they were matched on (re-checked before the write) ---
+
+    [Fact]
+    public void SetsCarryMatchedShokoPath()
+    {
+        var a = Assert.Single(SNewWatch().Run());
+        Assert.Equal((ActionKind.SetFileWatched, "/p/x.mkv"), (a.Kind, a.MatchedPath));
+        var b = Assert.Single(Sets(SR2bAfter().Run()));
+        Assert.Equal((Rule.R2b, "/p/x.mkv"), (b.Rule, b.MatchedPath));
+    }
+
+    [Fact]
+    public void MatchedPathIsTheRewrittenShokoPath()
+    {
+        var sc = Simple(items: [Item("a", "/plex/x.mkv", last: T2)], files: [Shoko(1, 12345, [50], "/shoko/x.mkv")]);
+        var a = Assert.Single(sc.Run(map: [new PathMapEntry("/plex", "/shoko")]));
+        Assert.Equal((Rule.R2, "/shoko/x.mkv"), (a.Rule, a.MatchedPath));
+    }
+
+    // --- the snapshot-vs-Shoko eid check runs before R1 ---
+
+    [Fact]
+    public void EidMismatchBlocksR1()
+    {
+        // Shoko links file 1 to eid 50 (watched via another file); AniDB links its fid to eid 51
+        var sc = Simple(items: [Item("a", "/p/x.mkv", views: 0)], noSnapshotRow: true, entries: [Entry(12345, 51, null), Entry(999, 50, T1)]);
+        Assert.Equal([(ActionKind.Report, Rule.R4, "eid_mismatch", (int?)1)], sc.Run().Select(a => (a.Kind, a.Rule, a.Reason, a.FileId)));
+    }
+
+    // --- R2 file-age gate: a lastViewedAt fallback date must not predate Shoko's import of the file ---
+
+    [Fact]
+    public void R2LastViewedAfterImportIsSet()
+    {
+        var acts = Simple(items: [Item("a", "/p/x.mkv", last: T2)], files: [Shoko(1, 12345, [50], "/p/x.mkv", created: T1)]).Run();
+        Assert.Equal([(Rule.R2, (DateTimeOffset?)T2)], Sets(acts).Select(a => (a.Rule, a.When)));
+    }
+
+    [Fact]
+    public void R2LastViewedEqualToImportIsSet()
+    {
+        var acts = Simple(items: [Item("a", "/p/x.mkv", last: T2)], files: [Shoko(1, 12345, [50], "/p/x.mkv", created: T2)]).Run();
+        Assert.Equal([(Rule.R2, (DateTimeOffset?)T2)], Sets(acts).Select(a => (a.Rule, a.When)));
+    }
+
+    [Fact]
+    public void R2LastViewedBeforeImportReportsPredatesFile()
+    {
+        var acts = Simple(items: [Item("a", "/p/x.mkv", last: T1)], files: [Shoko(1, 12345, [50], "/p/x.mkv", created: T2)]).Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R4, "predates_file")], Reports(acts));
+        Assert.Equal(T1, acts[0].When);
+    }
+
+    [Fact]
+    public void R2LastViewedWithoutImportTimeReportsUnknownFileAge()
+    {
+        var acts = Simple(items: [Item("a", "/p/x.mkv", last: T2)], files: [Shoko(1, 12345, [50], "/p/x.mkv", noCreated: true)]).Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R4, "unknown_file_age")], Reports(acts));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void R2HistoryPlaysIgnoreTheFileAgeGate(bool unknownAge)
+    {
+        var file = unknownAge ? Shoko(1, 12345, [50], "/p/x.mkv", noCreated: true) : Shoko(1, 12345, [50], "/p/x.mkv", created: T3);
+        var acts = Simple(history: History(("a", [T1])), files: [file]).Run();
+        Assert.Equal([(Rule.R2, (DateTimeOffset?)T1)], Sets(acts).Select(a => (a.Rule, a.When)));
+    }
+
+    [Fact]
+    public void R2bBlockedWhenAnyWatchedEpisodeLacksViewDate()
+    {
+        var acts = Simple(
+            entries:
+            [
+                Entry(998, 50, T1),
+                new MyListSnapshotEntry(999, 51, 1, null, "HDD", IsViewed: true),
+                Entry(12345, 51, null),
+            ],
+            files: [Shoko(1, 12345, [50, 51], "/p/x.mkv", created: T1)],
+            history: History(("a", [T2]))).Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+    }
+}

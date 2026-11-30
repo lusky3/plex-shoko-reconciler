@@ -1,0 +1,242 @@
+using System.Globalization;
+
+namespace Shoko.Plugin.PlexReconciler.Domain;
+
+/// <summary>One AniDB MyList entry as Shoko's MyList cache holds it.</summary>
+/// <param name="Fid">AniDB file id; <c>null</c> for a generic entry (AniDB FileID 0, no file).</param>
+/// <param name="State">Informational only (reports): never used for decisions.</param>
+public sealed record MyListSnapshotEntry(
+    int? Fid,
+    int? Eid,
+    int? AnimeId,
+    DateTimeOffset? ViewedAt,
+    string State,
+    bool IsViewed = false);
+
+/// <summary>What the MyList snapshot says about one AniDB file (report columns only, never decisions).</summary>
+/// <param name="ViewedAt">Latest ViewedAt over the file's entries.</param>
+public sealed record MyListFileState(string State, DateTimeOffset? ViewedAt, int? AnimeId);
+
+/// <summary>One Shoko video (file) with what the planner needs to know about it.</summary>
+/// <param name="VideoId">Shoko's internal file/video id (<c>file_id</c> in reports and the ledger).</param>
+/// <param name="AniDBFileId">AniDB file id (<c>fid</c>), <c>null</c> when AniDB does not know the file.</param>
+/// <param name="EpisodeIds">AniDB episode ids (<c>eids</c>) Shoko links the file to.</param>
+/// <param name="ManualLink">The file was linked by hand instead of by its hash.</param>
+/// <param name="CreatedAt">When Shoko imported the file.</param>
+/// <param name="AnimeId">AniDB anime id (report only).</param>
+/// <param name="ReleaseGroup">AniDB release group short name, else name (report only).</param>
+public sealed record ShokoVideoEntry(
+    int VideoId,
+    int? AniDBFileId,
+    EquatableArray<int> EpisodeIds,
+    bool ManualLink,
+    EquatableArray<string> AbsolutePaths,
+    DateTimeOffset? CreatedAt = null,
+    int? AnimeId = null,
+    string? ReleaseGroup = null);
+
+/// <summary>Shoko's current watched state of one file for the reconciled user.</summary>
+public sealed record ShokoUserStats(int WatchedCount, DateTimeOffset? LastWatchedAt)
+{
+    public bool Watched => LastWatchedAt is not null || WatchedCount > 0;
+}
+
+/// <summary>One Plex library item (an episode) with every file path of its media parts.</summary>
+public sealed record PlexItem(
+    string RatingKey,
+    int Section,
+    EquatableArray<string> Paths,
+    int ViewCount,
+    DateTimeOffset? LastViewedAt);
+
+public enum Rule
+{
+    /// <summary>AniDB episode watched: mark the Plex item played.</summary>
+    R1,
+
+    /// <summary>New watch: record it on that exact Shoko file.</summary>
+    R2,
+
+    /// <summary>Re-watch with a different release.</summary>
+    R2b,
+
+    /// <summary>Ambiguity: report only.</summary>
+    R4,
+}
+
+/// <summary>
+/// Outcome of one action in a run (CSV <c>status</c> column). The ledger holds Applied and Failed rows, plus
+/// Pending for an R1 whose scrobble was sent but whose result never got recorded (a crash in between).
+/// </summary>
+public enum Status
+{
+    Applied,
+    Failed,
+    DryRun,
+    Reported,
+    Capped,
+    Skipped,
+    SkippedLedger,
+
+    /// <summary>Ledger only: an R1 row written before its scrobble is sent, finished right after.</summary>
+    Pending,
+}
+
+public enum R2bPolicy
+{
+    Record,
+    Ignore,
+}
+
+public enum SnapshotState
+{
+    Ok,
+    Stale,
+    Unavailable,
+}
+
+public enum ActionKind
+{
+    MarkPlexPlayed,
+    SetFileWatched,
+    Report,
+}
+
+/// <summary>The string forms of the enums, as they appear in reports, run meta files and the ledger.</summary>
+public static class Wire
+{
+    public static string Value(this Rule rule) => rule switch
+    {
+        Rule.R1 => "R1",
+        Rule.R2 => "R2",
+        Rule.R2b => "R2b",
+        Rule.R4 => "R4",
+        _ => throw new ArgumentOutOfRangeException(nameof(rule), rule, null),
+    };
+
+    public static string Value(this Status status) => status switch
+    {
+        Status.Applied => "applied",
+        Status.Failed => "failed",
+        Status.DryRun => "dry_run",
+        Status.Reported => "reported",
+        Status.Capped => "capped",
+        Status.Skipped => "skipped",
+        Status.SkippedLedger => "skipped_ledger",
+        Status.Pending => "pending",
+        _ => throw new ArgumentOutOfRangeException(nameof(status), status, null),
+    };
+
+    public static string Value(this R2bPolicy policy) => policy switch
+    {
+        R2bPolicy.Record => "record",
+        R2bPolicy.Ignore => "ignore",
+        _ => throw new ArgumentOutOfRangeException(nameof(policy), policy, null),
+    };
+
+    public static string Value(this SnapshotState state) => state switch
+    {
+        SnapshotState.Ok => "ok",
+        SnapshotState.Stale => "stale",
+        SnapshotState.Unavailable => "unavailable",
+        _ => throw new ArgumentOutOfRangeException(nameof(state), state, null),
+    };
+
+    public static string Value(this ActionKind kind) => kind switch
+    {
+        ActionKind.MarkPlexPlayed => "mark_plex_played",
+        ActionKind.SetFileWatched => "set_file_watched",
+        ActionKind.Report => "report",
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
+    };
+
+    /// <summary>Parses <c>record</c> or <c>ignore</c>.</summary>
+    /// <exception cref="ArgumentException">Any other value.</exception>
+    public static R2bPolicy ParseR2bPolicy(string value) => value switch
+    {
+        "record" => R2bPolicy.Record,
+        "ignore" => R2bPolicy.Ignore,
+        _ => throw new ArgumentException("r2b_policy must be 'record' or 'ignore'", nameof(value)),
+    };
+}
+
+/// <summary>One planned action of a run.</summary>
+/// <param name="DependsOnFileId">
+/// An R2b whose episode counts as watched only because of an R2 planned in this same run: it may run only once this
+/// run has applied that R2 (this Shoko file id).
+/// </param>
+/// <param name="MatchedPath">
+/// SETs only: the Shoko absolute path the Plex path matched exactly. The pre-write re-check fails (shoko_changed) if
+/// the file no longer has it, e.g. another release replaced the file at that path.
+/// </param>
+/// <param name="AnimeId">Report only: AniDB anime id of the file, as Shoko knows it.</param>
+/// <param name="ReleaseGroup">Report only: release group of the file, as Shoko knows it.</param>
+/// <param name="PlexViewCount">Audit only: the Plex item's viewCount when the action was planned.</param>
+/// <param name="SourceRatingKeys">
+/// SETs only: every Plex item that planned a SET for this file, sorted. Several items can map to one file; the
+/// earliest date wins, so a run scoped to any of these items must act on this one merged SET.
+/// </param>
+public sealed record ReconcileAction(
+    ActionKind Kind,
+    Rule Rule,
+    string? RatingKey,
+    int? FileId,
+    int? Fid,
+    EquatableArray<int> Eids,
+    DateTimeOffset? When,
+    string Reason,
+    int? DependsOnFileId = null,
+    string? MatchedPath = null,
+    int? AnimeId = null,
+    string? ReleaseGroup = null,
+    int? PlexViewCount = null,
+    EquatableArray<string> SourceRatingKeys = default);
+
+/// <summary>A watch the reconciler wrote (or is about to write) that the MyList snapshot may not show yet.</summary>
+public sealed record PendingWatch(int FileId, int? Fid, EquatableArray<int> Eids, DateTimeOffset When);
+
+/// <summary>
+/// What happened to one planned action in a run (one CSV row). Writes also carry the audit state before the write
+/// and the state written (ledger <c>before</c>/<c>after</c>).
+/// </summary>
+public sealed record Outcome(
+    ReconcileAction Action,
+    Status Status,
+    string Detail = "",
+    IReadOnlyDictionary<string, object?>? Before = null,
+    IReadOnlyDictionary<string, object?>? After = null);
+
+/// <summary>
+/// <c>&lt;run_id&gt;.json</c> next to the CSV: what the CSV rows alone can't tell. The web UI reads it; nothing else
+/// depends on it. <see cref="Full"/> is false for a run scoped to some Plex items (a trigger), whose report lists
+/// only those items; <see cref="Rules"/>/<see cref="FileId"/> limit writes only, so their reports still list
+/// everything.
+/// </summary>
+/// <param name="Mode"><c>apply</c> or <c>plan</c>.</param>
+/// <param name="Snapshot">A <see cref="SnapshotState"/> wire value.</param>
+public sealed record RunMeta(
+    string RunId,
+    string Mode,
+    bool Full,
+    string Snapshot,
+    EquatableArray<string>? Rules = null,
+    int? FileId = null);
+
+/// <summary>Timestamps as the Python reference implementation writes them (<c>datetime.isoformat()</c> in UTC).</summary>
+public static class IsoTime
+{
+    /// <summary><c>2026-01-01T00:00:00+00:00</c>, with <c>.ffffff</c> only when there are sub-second digits; "" for null.</summary>
+    public static string Utc(DateTimeOffset? value)
+    {
+        if (value is not { } v)
+            return "";
+        var utc = v.UtcDateTime;
+        var micros = utc.Ticks % TimeSpan.TicksPerSecond / 10;
+        var fraction = micros == 0 ? "" : "." + micros.ToString("D6", CultureInfo.InvariantCulture);
+        return utc.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) + fraction + "+00:00";
+    }
+
+    /// <summary>Parses an ISO 8601 timestamp; one without an offset is taken as UTC.</summary>
+    public static DateTimeOffset Parse(string value) =>
+        DateTimeOffset.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
+}

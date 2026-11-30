@@ -1,0 +1,341 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Shoko.Plugin.PlexReconciler.Domain;
+
+namespace Shoko.Plugin.PlexReconciler.Storage;
+
+/// <summary>What the MyList snapshot says about an AniDB file id, for the report columns (null: nothing).</summary>
+public delegate MyListFileState? FileStateLookup(int? fid);
+
+/// <summary>
+/// Per-run reports in one directory: <c>&lt;run_id&gt;.csv</c>, its <c>.json</c> run meta and its <c>.html</c> twin,
+/// published atomically and pruned to the newest runs.
+/// </summary>
+public class ReportWriter
+{
+    /// <summary>Report columns. New columns are appended so existing CSV consumers keep working.</summary>
+    public static readonly IReadOnlyList<string> Columns =
+    [
+        "rule",
+        "kind",
+        "status",
+        "rating_key",
+        "file_id",
+        "fid",
+        "eids",
+        "when",
+        "reason",
+        "detail",
+        "aid",
+        "release_group",
+        "anidb_state",
+        "anidb_viewdate",
+    ];
+
+    /// <summary>A CSV being written; renamed to <c>&lt;run_id&gt;.csv</c> once the run's other files exist.</summary>
+    public const string PartialSuffix = ".partial";
+
+    public const int DefaultKeep = 200;
+
+    private static readonly string[] FormulaPrefixes = ["=", "+", "-", "@", "\t", "\r"];
+
+    /// <summary>Integer columns (file_id, fid, aid): numbers, never formulas, so the formula guard skips them.</summary>
+    private static readonly HashSet<int> NumericColumns = [4, 5, 10];
+
+    private const string HtmlStyle =
+        "body{font-family:system-ui,sans-serif;margin:1rem;color:#1a1a1a;background:#fff}"
+        + "table{border-collapse:collapse;font-size:.85rem}"
+        + "th,td{border:1px solid #ccc;padding:.2rem .4rem;text-align:left;white-space:nowrap}"
+        + "th{background:#f0f0f0;position:sticky;top:0}"
+        + "@media (prefers-color-scheme:dark){body{color:#e6e6e6;background:#161616}"
+        + "th{background:#2a2a2a}th,td{border-color:#444}}";
+
+    private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
+
+    private readonly ILogger _logger;
+
+    public ReportWriter(string directory, int keep = DefaultKeep, ILogger<ReportWriter>? logger = null)
+    {
+        Directory = directory;
+        Keep = keep;
+        _logger = logger ?? (ILogger)NullLogger.Instance;
+    }
+
+    public string Directory { get; }
+
+    /// <summary>How many runs of each report format <see cref="Prune"/> keeps.</summary>
+    public int Keep { get; }
+
+    /// <summary>FileStateLookup for when there is no snapshot: every snapshot column stays empty.</summary>
+    public static MyListFileState? NoFileState(int? fid) => null;
+
+    /// <summary>
+    /// Write the CSV, the run meta and the HTML twin of a run, then keep only the newest <see cref="Keep"/> of each.
+    /// The CSV goes to a temporary name and is renamed into place after the meta file exists, so a reader that lists
+    /// <c>*.csv</c> (the web UI) never sees a half-written report or one without its meta. The HTML comes last: if
+    /// it fails, the CSV is already there.
+    /// </summary>
+    /// <returns>The path of the published CSV.</returns>
+    public string Publish(RunMeta meta, IReadOnlyList<Outcome> outcomes, FileStateLookup? fileState = null)
+    {
+        fileState ??= NoFileState;
+        var reportPath = Path.Combine(Directory, meta.RunId + ".csv");
+        var partial = reportPath + PartialSuffix;
+        try
+        {
+            WriteCsv(outcomes, partial, fileState);
+            WriteMeta(meta, Path.ChangeExtension(reportPath, ".json"));
+            File.Move(partial, reportPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(partial))
+                RemoveFile(partial);
+        }
+        WriteHtml(outcomes, Path.ChangeExtension(reportPath, ".html"), fileState);
+        Prune();
+        return reportPath;
+    }
+
+    /// <summary>Writes the run meta file (overridable so tests can observe the publish order).</summary>
+    protected virtual void WriteMeta(RunMeta meta, string path) => WriteRunMeta(meta, path);
+
+    /// <summary>Writes the HTML twin of the CSV (overridable so tests can make it fail).</summary>
+    protected virtual void WriteHtml(IReadOnlyList<Outcome> outcomes, string path, FileStateLookup fileState) =>
+        WriteHtmlReport(outcomes, path, fileState);
+
+    /// <summary>Removes one file (overridable so tests can make it fail).</summary>
+    protected virtual void RemoveFile(string path) => File.Delete(path);
+
+    // ---- rows ------------------------------------------------------------------------------------------------
+
+    private static string Blank(int? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "";
+
+    /// <summary>
+    /// One report row in <see cref="Columns"/> order. State and view date come from the MyList snapshot for the
+    /// action's fid; aid from Shoko, else from the snapshot.
+    /// </summary>
+    public static IReadOnlyList<string> ReportRow(Outcome outcome, FileStateLookup fileState)
+    {
+        var action = outcome.Action;
+        var anidb = fileState(action.Fid);
+        var aid = action.AnimeId ?? anidb?.AnimeId;
+        return
+        [
+            action.Rule.Value(),
+            action.Kind.Value(),
+            outcome.Status.Value(),
+            action.RatingKey ?? "",
+            Blank(action.FileId),
+            Blank(action.Fid),
+            string.Join(';', action.Eids),
+            IsoTime.Utc(action.When),
+            action.Reason,
+            outcome.Detail,
+            Blank(aid),
+            action.ReleaseGroup ?? "",
+            anidb?.State ?? "",
+            IsoTime.Utc(anidb?.ViewedAt),
+        ];
+    }
+
+    /// <summary>Spreadsheet apps run cells starting with = + - @ (or tab/CR) as formulas: prefix them with '.</summary>
+    public static string CsvSafe(string value) =>
+        FormulaPrefixes.Any(p => value.StartsWith(p, StringComparison.Ordinal)) ? "'" + value : value;
+
+    /// <summary>The original value of a report cell: undoes the ' that <see cref="CsvSafe"/> put in front of formula-like text.</summary>
+    public static string CsvCellValue(string cell) =>
+        cell.StartsWith('\'') && FormulaPrefixes.Any(p => cell.AsSpan(1).StartsWith(p, StringComparison.Ordinal))
+            ? cell[1..]
+            : cell;
+
+    // ---- CSV -------------------------------------------------------------------------------------------------
+
+    /// <summary>A field as Python's <c>csv.writer</c> writes it (QUOTE_MINIMAL).</summary>
+    private static string CsvField(string value) =>
+        value.IndexOfAny([',', '"', '\r', '\n']) >= 0 ? "\"" + value.Replace("\"", "\"\"") + "\"" : value;
+
+    private static void AppendCsvRow(StringBuilder sb, IEnumerable<string> cells)
+    {
+        sb.AppendJoin(',', cells.Select(CsvField));
+        sb.Append("\r\n");
+    }
+
+    public static void WriteCsv(IReadOnlyList<Outcome> outcomes, string path, FileStateLookup? fileState = null)
+    {
+        fileState ??= NoFileState;
+        var sb = new StringBuilder();
+        AppendCsvRow(sb, Columns);
+        foreach (var outcome in outcomes)
+            AppendCsvRow(sb, ReportRow(outcome, fileState).Select((v, i) => NumericColumns.Contains(i) ? v : CsvSafe(v)));
+        CreateParent(path);
+        File.WriteAllText(path, sb.ToString(), Utf8);
+    }
+
+    // ---- HTML ------------------------------------------------------------------------------------------------
+
+    /// <summary>HTML escaping like Python's <c>html.escape(value, quote=True)</c>.</summary>
+    private static string Escape(string value) =>
+        value.Replace("&", "&amp;")
+            .Replace("<", "&lt;")
+            .Replace(">", "&gt;")
+            .Replace("\"", "&quot;")
+            .Replace("'", "&#x27;");
+
+    private static string Cell(string value, string tag = "td") => $"<{tag}>{Escape(value)}</{tag}>";
+
+    /// <summary>
+    /// Self-contained HTML version of the CSV (no scripts, no external resources): summary counts, then one table
+    /// row per action. Every cell, including the summary, is HTML-escaped.
+    /// </summary>
+    public static void WriteHtmlReport(IReadOnlyList<Outcome> outcomes, string path, FileStateLookup? fileState = null)
+    {
+        fileState ??= NoFileState;
+        var title = Escape(Path.GetFileNameWithoutExtension(path));
+        var summary = string.Concat(Summarize(outcomes).Split('\n').Select(line => $"<li>{Escape(line)}</li>"));
+        var header = string.Concat(Columns.Select(column => Cell(column, "th")));
+        var rows = string.Concat(
+            outcomes.Select(o => "<tr>" + string.Concat(ReportRow(o, fileState).Select(v => Cell(v))) + "</tr>"));
+        var page =
+            "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            + $"<title>pxar run {title}</title><style>{HtmlStyle}</style></head><body>"
+            + $"<h1>pxar run {title}</h1><ul>{summary}</ul>"
+            + $"<table><thead><tr>{header}</tr></thead><tbody>{rows}</tbody></table></body></html>\n";
+        CreateParent(path);
+        File.WriteAllText(path, page, Utf8);
+    }
+
+    // ---- summary ---------------------------------------------------------------------------------------------
+
+    /// <summary>Writes group by rule + status; reports also by reason (e.g. <c>R4 reported no_shoko_match</c>).</summary>
+    private static string SummaryKey(Outcome outcome)
+    {
+        var action = outcome.Action;
+        var key = $"{action.Rule.Value()} {outcome.Status.Value()}";
+        return action.Kind == ActionKind.Report ? $"{key} {action.Reason}" : key;
+    }
+
+    public static string Summarize(IReadOnlyList<Outcome> outcomes)
+    {
+        if (outcomes.Count == 0)
+            return "no actions";
+        return string.Join(
+            '\n',
+            outcomes
+                .GroupBy(SummaryKey)
+                .OrderBy(g => g.Key, StringComparer.Ordinal)
+                .Select(g => $"{g.Key}: {g.Count()}"));
+    }
+
+    // ---- run meta --------------------------------------------------------------------------------------------
+
+    public static void WriteRunMeta(RunMeta meta, string path)
+    {
+        var data = new Dictionary<string, object?>
+        {
+            ["run_id"] = meta.RunId,
+            ["mode"] = meta.Mode,
+            ["full"] = meta.Full,
+            ["snapshot"] = meta.Snapshot,
+            ["rules"] = meta.Rules is { } rules ? rules.ToList() : null,
+            ["file_id"] = meta.FileId,
+        };
+        CreateParent(path);
+        File.WriteAllText(path, PythonJson.Dumps(data) + "\n", Utf8);
+    }
+
+    /// <summary>The meta file at <paramref name="path"/>, or null if it is missing, unreadable or not a meta file.</summary>
+    public static RunMeta? LoadRunMeta(string path)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path, Utf8));
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return null;
+            var runId = root.TryGetProperty("run_id", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
+            var mode = root.TryGetProperty("mode", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+            bool? full = root.TryGetProperty("full", out var f) && f.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? f.GetBoolean()
+                : null;
+            if (runId is null || mode is not ("apply" or "plan") || full is null)
+                return null;
+            if (!root.TryGetProperty("snapshot", out var s) || s.ValueKind != JsonValueKind.String)
+                return null;
+            EquatableArray<string>? rules = null;
+            if (root.TryGetProperty("rules", out var rs) && rs.ValueKind != JsonValueKind.Null)
+            {
+                if (rs.ValueKind != JsonValueKind.Array || rs.EnumerateArray().Any(e => e.ValueKind != JsonValueKind.String))
+                    return null;
+                rules = rs.EnumerateArray().Select(e => e.GetString()!).ToArray();
+            }
+            int? fileId = null;
+            if (root.TryGetProperty("file_id", out var fi) && fi.ValueKind != JsonValueKind.Null)
+            {
+                if (fi.ValueKind != JsonValueKind.Number || !fi.TryGetInt32(out var id))
+                    return null;
+                fileId = id;
+            }
+            return new RunMeta(runId, mode, full.Value, s.GetString()!, rules, fileId);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    // ---- pruning ---------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Keep the newest <see cref="Keep"/> run reports of each format (CSV, HTML, meta JSON). Run ids start with a UTC
+    /// timestamp, so names sort by age. A CSV left half-written by a crash (<c>*.partial</c>) is removed too, unless
+    /// it is the newest one, which may still be in progress.
+    /// </summary>
+    public void Prune()
+    {
+        PruneMatching(PartialSuffix, 1);
+        foreach (var extension in new[] { ".csv", ".html", ".json" })
+            PruneMatching(extension, Keep);
+    }
+
+    private void PruneMatching(string suffix, int keep)
+    {
+        List<string> reports;
+        try
+        {
+            if (!System.IO.Directory.Exists(Directory))
+                return;
+            reports = System.IO.Directory.EnumerateFiles(Directory)
+                .Where(p => Path.GetFileName(p) is var name && !name.StartsWith('.') && name.EndsWith(suffix, StringComparison.Ordinal))
+                .Order(StringComparer.Ordinal)
+                .ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug("reports not pruned: cannot list them ({Error})", ex.GetType().Name);
+            return;
+        }
+        foreach (var old in reports.Take(Math.Max(reports.Count - keep, 0)))
+        {
+            try
+            {
+                RemoveFile(old);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogDebug("old report not removed ({Error})", ex.GetType().Name);
+            }
+        }
+    }
+
+    private static void CreateParent(string path)
+    {
+        var parent = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (!string.IsNullOrEmpty(parent))
+            System.IO.Directory.CreateDirectory(parent);
+    }
+}

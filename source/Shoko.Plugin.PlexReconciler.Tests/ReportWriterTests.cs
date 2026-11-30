@@ -1,0 +1,369 @@
+using Microsoft.Extensions.Logging;
+using Moq;
+using Shoko.Plugin.PlexReconciler.Domain;
+using Shoko.Plugin.PlexReconciler.Storage;
+
+namespace Shoko.Plugin.PlexReconciler.Tests;
+
+/// <summary>Reads a CSV report back the way Python's <c>csv.DictReader</c> does (RFC 4180 quoting).</summary>
+internal static class Csv
+{
+    public static List<Dictionary<string, string>> Read(string path)
+    {
+        var records = Parse(File.ReadAllText(path));
+        var header = records[0];
+        return records.Skip(1).Select(r => header.Zip(r).ToDictionary(p => p.First, p => p.Second)).ToList();
+    }
+
+    private static List<List<string>> Parse(string text)
+    {
+        var records = new List<List<string>>();
+        var record = new List<string>();
+        var field = new System.Text.StringBuilder();
+        var quoted = false;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (quoted)
+            {
+                if (c == '"' && i + 1 < text.Length && text[i + 1] == '"')
+                {
+                    field.Append('"');
+                    i++;
+                }
+                else if (c == '"')
+                {
+                    quoted = false;
+                }
+                else
+                {
+                    field.Append(c);
+                }
+            }
+            else if (c == '"')
+            {
+                quoted = true;
+            }
+            else if (c == ',')
+            {
+                record.Add(field.ToString());
+                field.Clear();
+            }
+            else if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+            {
+                record.Add(field.ToString());
+                field.Clear();
+                records.Add(record);
+                record = [];
+                i++;
+            }
+            else
+            {
+                field.Append(c);
+            }
+        }
+        if (field.Length > 0 || record.Count > 0)
+        {
+            record.Add(field.ToString());
+            records.Add(record);
+        }
+        return records;
+    }
+}
+
+public sealed class ReportWriterTests : IDisposable
+{
+    private readonly TempDirectory _tmp = new();
+
+    public void Dispose() => _tmp.Dispose();
+
+    private static ReconcileAction Act(ActionKind kind, Rule rule, string reason) =>
+        new(kind, rule, "rk", null, null, EquatableArray<int>.Empty, null, reason);
+
+    private List<string> Names() => Directory.EnumerateFiles(_tmp.Path).Select(p => Path.GetFileName(p)!).Order(StringComparer.Ordinal).ToList();
+
+    private void Touch(string name, string content = "x") => File.WriteAllText(_tmp.File(name), content);
+
+    // ---- pruning ---------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void PruneKeepsNewestByRunId()
+    {
+        var names = Enumerable.Range(1, 5).Select(d => $"2026010{d}T000000Z-abc{d}.csv").ToList();
+        names.ForEach(n => Touch(n));
+        Touch("notes.txt", "keep");
+        new ReportWriter(_tmp.Path, keep: 2).Prune();
+        Assert.Equal([.. names[^2..], "notes.txt"], Names());
+    }
+
+    [Fact]
+    public void PruneMissingDirIsNoop() => new ReportWriter(_tmp.File("nope"), keep: 2).Prune();
+
+    [Fact]
+    public void PruneKeepsNewestCsvAndHtmlSeparately()
+    {
+        var stems = Enumerable.Range(1, 4).Select(d => $"2026010{d}T000000Z-abc{d}").ToList();
+        foreach (var stem in stems)
+        {
+            Touch($"{stem}.csv");
+            Touch($"{stem}.html");
+        }
+        new ReportWriter(_tmp.Path, keep: 2).Prune();
+        Assert.Equal(stems[^2..].SelectMany(s => new[] { $"{s}.csv", $"{s}.html" }).Order(StringComparer.Ordinal), Names());
+    }
+
+    private sealed class UndeletableReportWriter(string directory, int keep, ILogger<ReportWriter> logger)
+        : ReportWriter(directory, keep, logger)
+    {
+        protected override void RemoveFile(string path) => throw new UnauthorizedAccessException($"secret path {path}");
+    }
+
+    [Fact]
+    public void PruneFailuresLoggedAtDebug()
+    {
+        for (var d = 1; d < 4; d++)
+            Touch($"2026010{d}T000000Z-a.csv");
+        var messages = new List<(LogLevel Level, string Message)>();
+        var logger = new Mock<ILogger<ReportWriter>>();
+        logger.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
+        logger
+            .Setup(l => l.Log(It.IsAny<LogLevel>(), It.IsAny<EventId>(), It.IsAny<It.IsAnyType>(), It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()))
+            .Callback(new InvocationAction(i => messages.Add(((LogLevel)i.Arguments[0]!, i.Arguments[2]!.ToString()!))));
+        new UndeletableReportWriter(_tmp.Path, 1, logger.Object).Prune();
+        Assert.Equal(2, messages.Count(m => m.Level == LogLevel.Debug && m.Message == "old report not removed (UnauthorizedAccessException)"));
+        Assert.DoesNotContain(messages, m => m.Message.Contains("secret path"));
+        Assert.Equal(3, Names().Count);
+    }
+
+    [Fact]
+    public void PruneRemovesCrashLeftoverPartialsButTheNewest()
+    {
+        Touch("20260101T000000Z-aaaaaa.csv.partial");
+        Touch("20260102T000000Z-bbbbbb.csv.partial");
+        new ReportWriter(_tmp.Path, keep: 5).Prune();
+        Assert.Equal(["20260102T000000Z-bbbbbb.csv.partial"], Names());
+    }
+
+    // ---- summary ---------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void SummarySplitsReportsByReasonAndWritesByStatus()
+    {
+        var rep = ActionKind.Report;
+        Outcome[] rows =
+        [
+            new(Act(rep, Rule.R4, "no_shoko_match"), Status.Reported),
+            new(Act(rep, Rule.R4, "no_shoko_match"), Status.Reported),
+            new(Act(rep, Rule.R4, "fallback_match"), Status.Reported),
+            new(Act(rep, Rule.R2b, "no_playback"), Status.Reported),
+            new(Act(ActionKind.SetFileWatched, Rule.R2, "new_watch"), Status.DryRun),
+            new(Act(ActionKind.SetFileWatched, Rule.R2, "new_watch"), Status.Capped),
+            new(Act(ActionKind.MarkPlexPlayed, Rule.R1, "anidb_episode_watched"), Status.DryRun),
+        ];
+        Assert.Equal(
+            [
+                "R1 dry_run: 1",
+                "R2 capped: 1",
+                "R2 dry_run: 1",
+                "R2b reported no_playback: 1",
+                "R4 reported fallback_match: 1",
+                "R4 reported no_shoko_match: 2",
+            ],
+            ReportWriter.Summarize(rows).Split('\n'));
+    }
+
+    [Fact]
+    public void SummaryEmpty() => Assert.Equal("no actions", ReportWriter.Summarize([]));
+
+    // ---- HTML ------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void HtmlReportEscapesEveryCellAndShowsSummary()
+    {
+        var evil = new ReconcileAction(
+            ActionKind.SetFileWatched,
+            Rule.R2,
+            "<rk>&",
+            3,
+            33,
+            new[] { 52 },
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            "new_watch",
+            ReleaseGroup: "<script>alert(\"g\")</script>");
+        Outcome[] outcomes =
+        [
+            new(evil, Status.Failed, "<img src=x onerror=alert(1)>"),
+            new(Act(ActionKind.Report, Rule.R4, "no_shoko_match"), Status.Reported),
+        ];
+        var path = _tmp.File("reports", "run.html");
+        ReportWriter.WriteHtmlReport(outcomes, path, fid => fid == 33 ? new MyListFileState("Remote", null, 9) : null);
+        var page = File.ReadAllText(path);
+        Assert.StartsWith("<!doctype html>", page);
+        Assert.DoesNotContain("<script", page);
+        Assert.DoesNotContain("<img", page);
+        Assert.DoesNotContain("<rk>", page);
+        Assert.Contains("&lt;script&gt;alert(&quot;g&quot;)&lt;/script&gt;", page);
+        Assert.Contains("&lt;img src=x onerror=alert(1)&gt;", page);
+        Assert.Contains("&lt;rk&gt;&amp;", page);
+        Assert.True(page.IndexOf("R2 failed: 1", StringComparison.Ordinal) < page.IndexOf("<table", StringComparison.Ordinal)); // summary counts above the table
+        Assert.Contains("R4 reported no_shoko_match: 1", page);
+        Assert.DoesNotContain("http", page.Replace("http-equiv", "")); // no external resources
+        var header = page[page.IndexOf("<thead>", StringComparison.Ordinal)..page.IndexOf("</thead>", StringComparison.Ordinal)];
+        foreach (var column in new[] { "rule", "status", "aid", "release_group", "anidb_state", "anidb_viewdate" })
+            Assert.Contains($"<th>{column}</th>", header);
+        Assert.Equal(3, page.Split("<tr>").Length - 1); // header + 2 rows
+        Assert.Contains("<td>Remote</td>", page);
+        Assert.Contains("<td>9</td>", page); // aid from the snapshot when Shoko has none
+    }
+
+    [Fact]
+    public void HtmlReportEmpty()
+    {
+        var path = _tmp.File("run.html");
+        ReportWriter.WriteHtmlReport([], path);
+        Assert.Contains("no actions", File.ReadAllText(path));
+    }
+
+    // ---- CSV -------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void CsvNeutralisesFormulaCells()
+    {
+        var action = new ReconcileAction(
+            ActionKind.Report, Rule.R4, "=HYPERLINK(1)", null, null, EquatableArray<int>.Empty, null, "+cmd", ReleaseGroup: "@SUM(A1)");
+        var path = _tmp.File("r.csv");
+        ReportWriter.WriteCsv([new(action, Status.Reported, "-1+1"), new(Act(ActionKind.Report, Rule.R4, "\tx"), Status.Reported, "\rx")], path);
+        var rows = Csv.Read(path);
+        Assert.Equal(("'=HYPERLINK(1)", "'+cmd", "'-1+1", "'@SUM(A1)"), (rows[0]["rating_key"], rows[0]["reason"], rows[0]["detail"], rows[0]["release_group"]));
+        Assert.Equal(("'\tx", "'\rx"), (rows[1]["reason"], rows[1]["detail"]));
+        Assert.Equal(("R4", ""), (rows[1]["rule"], rows[1]["eids"])); // ordinary and empty cells unchanged
+    }
+
+    [Fact]
+    public void CsvHasPxarColumnsAndRowFormat()
+    {
+        var action = new ReconcileAction(
+            ActionKind.SetFileWatched, Rule.R2b, "rk, \"quoted\"", 3, 33, new[] { 52, 53 },
+            new DateTimeOffset(2026, 1, 1, 1, 0, 0, TimeSpan.FromHours(1)), "rewatch_new_release", AnimeId: 700, ReleaseGroup: "G");
+        var path = _tmp.File("r.csv");
+        ReportWriter.WriteCsv([new(action, Status.Applied)], path, fid => new MyListFileState("HDD", new DateTimeOffset(2025, 5, 1, 21, 0, 0, TimeSpan.Zero).AddTicks(1_234_560), 1));
+        var text = File.ReadAllText(path);
+        Assert.StartsWith("rule,kind,status,rating_key,file_id,fid,eids,when,reason,detail,aid,release_group,anidb_state,anidb_viewdate\r\n", text);
+        Assert.EndsWith(
+            "R2b,set_file_watched,applied,\"rk, \"\"quoted\"\"\",3,33,52;53,2026-01-01T00:00:00+00:00,rewatch_new_release,,700,G,HDD,2025-05-01T21:00:00.123456+00:00\r\n",
+            text);
+    }
+
+    [Theory]
+    [InlineData("'-ZR-", "-ZR-")]
+    [InlineData("'=1+1", "=1+1")]
+    [InlineData("'quoted", "'quoted")]
+    [InlineData("plain", "plain")]
+    [InlineData("'", "'")]
+    [InlineData("", "")]
+    public void CsvCellValueUndoesTheFormulaGuard(string cell, string value) => Assert.Equal(value, ReportWriter.CsvCellValue(cell));
+
+    // ---- run meta --------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void RunMetaRoundTrips()
+    {
+        var meta = new RunMeta("20260101T000000Z-abcdef", "apply", false, "stale", new[] { "R1", "R2" }, 7);
+        ReportWriter.WriteRunMeta(meta, _tmp.File("m.json"));
+        Assert.Equal(meta, ReportWriter.LoadRunMeta(_tmp.File("m.json")));
+        var plain = new RunMeta("r", "plan", true, "ok");
+        ReportWriter.WriteRunMeta(plain, _tmp.File("p.json"));
+        Assert.Equal(plain, ReportWriter.LoadRunMeta(_tmp.File("p.json")));
+        Assert.Equal(
+            "{\"file_id\": 7, \"full\": false, \"mode\": \"apply\", \"rules\": [\"R1\", \"R2\"], \"run_id\": \"20260101T000000Z-abcdef\", \"snapshot\": \"stale\"}\n",
+            File.ReadAllText(_tmp.File("m.json")));
+    }
+
+    [Theory]
+    [InlineData("[1]")]
+    [InlineData("{bad")]
+    [InlineData("{\"run_id\": \"r\", \"mode\": \"dance\", \"full\": true, \"snapshot\": \"ok\"}")]
+    [InlineData("{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": 1, \"snapshot\": \"ok\"}")]
+    [InlineData("{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": null}")]
+    [InlineData("{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": \"ok\", \"rules\": \"R1\"}")]
+    [InlineData("{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": \"ok\", \"file_id\": true}")]
+    [InlineData("{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": \"ok\", \"file_id\": \"7\"}")]
+    public void RunMetaRejectsBadFiles(string data)
+    {
+        File.WriteAllText(_tmp.File("m.json"), data);
+        Assert.Null(ReportWriter.LoadRunMeta(_tmp.File("m.json")));
+        Assert.Null(ReportWriter.LoadRunMeta(_tmp.File("missing.json")));
+    }
+
+    // ---- atomic publish (PXAR runner._finish) ----------------------------------------------------------------
+
+    private static readonly RunMeta Meta = new("20260301T120000Z-abcdef", "apply", true, "ok");
+
+    private static Outcome[] SomeOutcomes() => [new(Act(ActionKind.Report, Rule.R4, "no_shoko_match"), Status.Reported)];
+
+    private sealed class ObservingReportWriter(string directory) : ReportWriter(directory)
+    {
+        public List<bool> CsvVisibleWhenMetaWritten { get; } = [];
+
+        protected override void WriteMeta(RunMeta meta, string path)
+        {
+            base.WriteMeta(meta, path);
+            CsvVisibleWhenMetaWritten.Add(File.Exists(Path.ChangeExtension(path, ".csv")));
+        }
+    }
+
+    [Fact]
+    public void PublishWritesCsvMetaAndHtml()
+    {
+        var csv = new ReportWriter(_tmp.Path).Publish(Meta, SomeOutcomes());
+        Assert.Equal(_tmp.File(Meta.RunId + ".csv"), csv);
+        Assert.Equal([Meta.RunId + ".csv", Meta.RunId + ".html", Meta.RunId + ".json"], Names());
+        Assert.Equal(Meta, ReportWriter.LoadRunMeta(_tmp.File(Meta.RunId + ".json")));
+        Assert.Equal("no_shoko_match", Csv.Read(csv).Single()["reason"]);
+    }
+
+    [Fact]
+    public void CsvIsPublishedLastSoReadersNeverSeeAPartialReport()
+    {
+        var writer = new ObservingReportWriter(_tmp.Path);
+        var csv = writer.Publish(Meta, SomeOutcomes());
+        Assert.Equal([false], writer.CsvVisibleWhenMetaWritten); // the CSV wasn't visible yet when the meta file was written
+        Assert.True(File.Exists(csv));
+        Assert.DoesNotContain(Names(), n => n.EndsWith(".partial", StringComparison.Ordinal));
+    }
+
+    private sealed class FailingMetaReportWriter(string directory) : ReportWriter(directory)
+    {
+        protected override void WriteMeta(RunMeta meta, string path) => throw new IOException("disk full");
+    }
+
+    [Fact]
+    public void AFailedMetaWriteLeavesNoPartialCsv()
+    {
+        Assert.Throws<IOException>(() => new FailingMetaReportWriter(_tmp.Path).Publish(Meta, SomeOutcomes()));
+        Assert.DoesNotContain(Names(), n => n.EndsWith(".partial", StringComparison.Ordinal) || n.EndsWith(".csv", StringComparison.Ordinal));
+    }
+
+    private sealed class FailingHtmlReportWriter(string directory) : ReportWriter(directory)
+    {
+        protected override void WriteHtml(IReadOnlyList<Outcome> outcomes, string path, FileStateLookup fileState) =>
+            throw new IOException("disk full");
+    }
+
+    [Fact]
+    public void AFailedHtmlWriteKeepsTheCsv()
+    {
+        Assert.Throws<IOException>(() => new FailingHtmlReportWriter(_tmp.Path).Publish(Meta, SomeOutcomes()));
+        Assert.Equal([Meta.RunId + ".csv", Meta.RunId + ".json"], Names());
+    }
+
+    [Fact]
+    public void PublishPrunesToTheNewestRuns()
+    {
+        var writer = new ReportWriter(_tmp.Path, keep: 2);
+        foreach (var day in new[] { 1, 2, 3 })
+            writer.Publish(Meta with { RunId = $"2026010{day}T000000Z-abcdef" }, SomeOutcomes());
+        Assert.Equal(6, Names().Count);
+        Assert.DoesNotContain(Names(), n => n.StartsWith("20260101", StringComparison.Ordinal));
+    }
+}

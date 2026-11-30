@@ -12,3 +12,9 @@ coverage/
 *.db
 *.db-wal
 *.db-shm
+bin/
+obj/
+*.user
+.vs/
+.idea/
+TestResults/
