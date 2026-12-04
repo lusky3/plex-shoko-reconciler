@@ -1,7 +1,9 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
+using System.Globalization;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -16,7 +18,9 @@ public static class PxarEndpoints
 {
     public const string AdminPolicy = "Admin";
     public const int MaxRatingKeyDigits = 20;
-    private const int MaxBodyBytes = 64 * 1024;
+    private const int MaxBodyBytes = 1024 * 1024;
+    private const long MaxWebhookBytes = 2 * 1024 * 1024;
+    private const int MaxWebhookValueBytes = 256 * 1024;
     private const string LogCategory = "Shoko.Plugin.PlexReconciler.Web";
 
     public static IEndpointRouteBuilder MapPxarEndpoints(this IEndpointRouteBuilder routes)
@@ -57,8 +61,8 @@ public static class PxarEndpoints
     private static async Task<IResult> PollAsync(
         long? pinId, IReconcileSettings settings, IPlexOAuthClient oauth, HttpContext ctx)
     {
-        if (pinId is not { } id)
-            return Results.Json(new { error = "pinId is required" }, statusCode: StatusCodes.Status400BadRequest);
+        if (pinId is not { } id || id <= 0)
+            return BadRequest("pinId is required");
         try
         {
             var token = await oauth.PollPinAsync(id, settings.Current.PlexClientIdentifier, ctx.RequestAborted);
@@ -110,13 +114,31 @@ public static class PxarEndpoints
         if (!string.IsNullOrEmpty(config.WebhookToken) && !TokenGuard.Matches(config.WebhookToken, ctx.Request.Query["token"]))
             return Results.Json(new { error = "unauthorized" }, statusCode: StatusCodes.Status401Unauthorized);
 
+        if (!IsMultipart(ctx.Request.ContentType))
+            return BadRequest("multipart payload required");
+        if (ctx.Request.ContentLength > MaxWebhookBytes)
+            return TooLarge();
+        LimitBody(ctx, MaxWebhookBytes);
         string? payload;
         try
         {
-            if (!ctx.Request.HasFormContentType)
-                return BadRequest("multipart payload required");
+            ctx.Features.Set<IFormFeature>(new FormFeature(ctx.Request, new FormOptions
+            {
+                MultipartBodyLengthLimit = MaxWebhookBytes,
+                ValueLengthLimit = MaxWebhookValueBytes,
+                MultipartHeadersLengthLimit = 16 * 1024,
+                MultipartBoundaryLengthLimit = 128,
+            }));
             var form = await ctx.Request.ReadFormAsync(ctx.RequestAborted);
             payload = form["payload"].ToString();
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            return TooLarge();
+        }
+        catch (InvalidDataException ex) when (ex.Message.Contains("limit", StringComparison.OrdinalIgnoreCase))
+        {
+            return TooLarge();
         }
         catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or IOException
                                        or BadHttpRequestException)
@@ -143,7 +165,7 @@ public static class PxarEndpoints
             if (config.PlexSections.Count > 0)
             {
                 var section = ScalarKey(meta, "librarySectionID");
-                if (section is null || !int.TryParse(section, out var sectionId) || !config.PlexSections.Contains(sectionId))
+                if (section is null || !int.TryParse(section, NumberStyles.None, CultureInfo.InvariantCulture, out var sectionId) || !config.PlexSections.Contains(sectionId))
                     return Ignored();
             }
             worker.Enqueue(new TriggerRequest([ratingKey], true, "plex_webhook"));
@@ -167,7 +189,10 @@ public static class PxarEndpoints
         var keys = new List<string>();
         foreach (var raw in ctx.Request.Query["rating_key"])
             AddKey(keys, raw);
-        foreach (var key in await BodyKeysAsync(ctx.Request))
+        var (bodyKeys, error) = await BodyKeysAsync(ctx.Request);
+        if (error is not null)
+            return error;
+        foreach (var key in bodyKeys)
             AddKey(keys, key);
 
         var scoped = keys.Count > 0;
@@ -214,31 +239,72 @@ public static class PxarEndpoints
     }
 
     /// <summary>
-    /// Rating keys from a Tautulli JSON body (<c>rating_key</c> string/number, <c>rating_keys</c> array). Empty,
-    /// oversized or unparsable bodies yield none (a full run), as in PXAR; invalid entries are dropped.
+    /// Rating keys from a Tautulli JSON body (<c>rating_key</c> string/number, <c>rating_keys</c> array). The body is read
+    /// as a stream bounded to <see cref="MaxBodyBytes"/> (413 beyond that, as PXAR). Empty or unparsable bodies yield
+    /// none (a full run), as in PXAR; invalid entries are dropped. A broken connection is a 400.
     /// </summary>
-    private static async Task<IReadOnlyList<string>> BodyKeysAsync(HttpRequest request)
+    private static async Task<(IReadOnlyList<string> Keys, IResult? Error)> BodyKeysAsync(HttpRequest request)
     {
-        if (request.ContentLength is null or 0 or > MaxBodyBytes)
-            return [];
+        if (request.ContentLength > MaxBodyBytes)
+            return ([], TooLarge());
+        LimitBody(request.HttpContext, MaxBodyBytes);
+        byte[] body;
         try
         {
-            using var doc = await JsonDocument.ParseAsync(request.Body, cancellationToken: request.HttpContext.RequestAborted);
+            using var buffer = new MemoryStream();
+            var chunk = new byte[8192];
+            var ct = request.HttpContext.RequestAborted;
+            int read;
+            while ((read = await request.Body.ReadAsync(chunk, ct)) > 0)
+            {
+                if (buffer.Length + read > MaxBodyBytes)
+                    return ([], TooLarge());
+                buffer.Write(chunk, 0, read);
+            }
+            body = buffer.ToArray();
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            return ([], TooLarge());
+        }
+        catch (Exception ex) when (ex is IOException or BadHttpRequestException)
+        {
+            return ([], BadRequest("could not read request body"));
+        }
+        if (body.Length == 0)
+            return ([], null);
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                return [];
+                return ([], null);
             var keys = new List<string>();
             if (doc.RootElement.TryGetProperty("rating_key", out var one))
                 AddKey(keys, ScalarText(one));
             if (doc.RootElement.TryGetProperty("rating_keys", out var many) && many.ValueKind == JsonValueKind.Array)
                 foreach (var item in many.EnumerateArray())
                     AddKey(keys, ScalarText(item));
-            return keys;
+            return (keys, null);
         }
         catch (JsonException)
         {
-            return [];
+            return ([], null);
         }
     }
+
+    private static bool IsMultipart(string? contentType) =>
+        contentType is not null && contentType.TrimStart().StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Lowers the server's own request body ceiling for this request where the server allows it.</summary>
+    private static void LimitBody(HttpContext ctx, long max)
+    {
+        var feature = ctx.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (feature is { IsReadOnly: false })
+            feature.MaxRequestBodySize = max;
+    }
+
+    private static IResult TooLarge() =>
+        Results.Json(new { error = "body too large" }, statusCode: StatusCodes.Status413PayloadTooLarge);
 
     private static string? ScalarText(JsonElement e) => e.ValueKind switch
     {

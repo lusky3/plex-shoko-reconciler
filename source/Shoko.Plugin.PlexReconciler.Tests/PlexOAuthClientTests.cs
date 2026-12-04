@@ -101,4 +101,45 @@ public sealed class PlexOAuthClientTests
         Assert.DoesNotContain("secret-token", ex.Message);
         Assert.Contains("401", ex.Message);
     }
+
+    private sealed class ThrowingHandler(Exception error) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Calls++;
+            throw error;
+        }
+    }
+
+    [Fact]
+    public async Task IoFailuresBecomePlexExceptionsWithoutTheToken()
+    {
+        var client = new PlexOAuthClient(new HttpClient(new ThrowingHandler(new IOException("reset secret-token"))));
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken));
+        Assert.DoesNotContain("secret-token", ex.Message);
+    }
+
+    [Fact]
+    public async Task InvalidJsonBecomesAPlexException()
+    {
+        var (client, _) = Make("not json {");
+        await Assert.ThrowsAsync<PlexException>(
+            () => client.StartPinAsync("cid", TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("cid\r\nX-Evil: 1", "tok")]
+    [InlineData("cid", "tok\nX-Evil: 1")]
+    public async Task HeaderNewlinesAreRejectedBeforeAnyRequest(string clientId, string token)
+    {
+        var handler = new ThrowingHandler(new IOException());
+        var client = new PlexOAuthClient(new HttpClient(handler));
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.GetResourcesAsync(token, clientId, TestContext.Current.CancellationToken));
+        Assert.Equal(0, handler.Calls);
+        Assert.DoesNotContain("tok", ex.Message.Replace("token", ""));
+    }
 }

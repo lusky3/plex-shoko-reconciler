@@ -90,10 +90,14 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
         resource.TryGetProperty("provides", out var p) && p.ValueKind == JsonValueKind.String
         && (p.GetString() ?? "").Split(',', StringSplitOptions.TrimEntries).Contains("server", StringComparer.Ordinal);
 
+    private static bool HasNewline(string value) => value.Contains('\r') || value.Contains('\n');
+
     private async Task<JsonDocument> SendAsync(
         HttpMethod method, string path, string clientId, string? token, CancellationToken ct)
     {
         var label = $"plex.tv {method.Method} {path.Split('?')[0]}";
+        if (HasNewline(clientId) || (token is not null && HasNewline(token)))
+            throw new PlexException($"{label} failed: invalid client identifier or token");
         using var request = new HttpRequestMessage(method, path);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.TryAddWithoutValidation("X-Plex-Product", Product);
@@ -108,7 +112,7 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
             await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             return await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
             throw new PlexException($"{label} failed ({ex.GetType().Name})", ex);
         }

@@ -109,6 +109,59 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.True(_h.Ledger.SeenSuccess(Domain.ActionKind.MarkPlexPlayed, "rk1"));
     }
 
+    [Fact]
+    public async Task SnapshotUnavailableFailedWriteAndThrownRunsAreCountedAndRecoveryResets()
+    {
+        _h.Config.PollMinutes = 0;
+        var worker = Worker();
+        var ct = TestContext.Current.CancellationToken;
+
+        _h.Shoko.Unavailable = true;
+        await worker.RunOneAsync(new TriggerRequest(null, false, "t"), ct);
+        Assert.Equal("snapshot_unavailable", worker.Status.LastStatus);
+        Assert.Equal(1, worker.ConsecutiveFailures);
+
+        _h.Shoko.Unavailable = false;
+        _h.Shoko.MyList.Add(Ml(12345, 50, "2026-02-01T10:00:00+00:00"));
+        _h.AddFile(1, 12345, 50, "/shoko/a/e1.mkv");
+        _h.AddItem("rk1", "/plex/a/e1.mkv");
+        _h.Plex.FailFor.Add("rk1");
+        await worker.RunOneAsync(new TriggerRequest(null, true, "t"), ct);
+        Assert.Equal("failed", worker.Status.LastStatus);
+        Assert.Equal(2, worker.ConsecutiveFailures);
+
+        var lastRun = worker.LastRun;
+        Assert.NotNull(lastRun);
+        _h.Plex.Items.Add(null!);
+        await worker.RunOneAsync(new TriggerRequest(null, false, "t"), ct);
+        Assert.StartsWith("error:", worker.Status.LastStatus);
+        Assert.Equal(3, worker.ConsecutiveFailures);
+        Assert.Same(lastRun, worker.LastRun);
+
+        _h.Plex.Items.Clear();
+        _h.Plex.FailFor.Clear();
+        await worker.RunOneAsync(new TriggerRequest(null, false, "t"), ct);
+        Assert.Equal("ok", worker.Status.LastStatus);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+    }
+
+    [Fact]
+    public async Task ConsumerLoopExitMakesTheWorkerStale()
+    {
+        _h.Config.PollMinutes = 15;
+        _h.NewWatch();
+        var worker = Worker();
+        await worker.StartAsync(TestContext.Current.CancellationToken);
+        await Eventually(() => worker.Status.LoopRunning);
+
+        worker.CompleteQueue();
+        await Eventually(() => !worker.Status.LoopRunning);
+
+        var report = Web.PxarHealth.Evaluate(worker.Status, 15, DateTimeOffset.UtcNow);
+        Assert.Equal("stale", report.Loop);
+        await worker.StopAsync(TestContext.Current.CancellationToken);
+    }
+
     // Shoko event hook ------------------------------------------------------------------------------------------
     private static VideoUserDataSavedEventArgs Saved(VideoUserDataSaveReason reason, bool watched, int videoId = 1)
     {

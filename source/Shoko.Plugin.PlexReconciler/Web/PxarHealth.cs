@@ -29,7 +29,7 @@ public static class PxarHealth
         var loopOk = s.LoopRunning && s.Heartbeat is { } beat
             && (s.RunStartedAt is { } started
                 ? now - started <= TimeSpan.FromMinutes(RunStaleMinutes)
-                : now - beat <= TimeSpan.FromMinutes(2 * Math.Max(pollMinutes, 0) + 5));
+                : now - beat <= TimeSpan.FromMinutes(2.0 * Math.Max(pollMinutes, 0) + 5));
         var unhealthy = s.ConsecutiveFailures >= MaxFailedRuns
             ? $"{s.ConsecutiveFailures} consecutive failed runs (last: {s.LastStatus})"
             : null;

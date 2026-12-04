@@ -54,6 +54,9 @@ public sealed class ReconcileWorker(
         return _queue.Writer.TryWrite(request);
     }
 
+    /// <summary>Ends the consumer loop as if the queue had been closed (test seam).</summary>
+    internal void CompleteQueue() => _queue.Writer.Complete();
+
     /// <summary>Takes the next queued request without running it (test seam for an unstarted worker).</summary>
     internal bool TryDequeue(out TriggerRequest? request) => _queue.Reader.TryRead(out request);
 
@@ -61,8 +64,9 @@ public sealed class ReconcileWorker(
     {
         var poll = settings.Current.PollMinutes;
         Update(s => s with { LoopRunning = true, Heartbeat = _clock.GetUtcNow() });
-        var beat = BeatAsync(stoppingToken);
-        Task? timer = poll > 0 ? PollAsync(TimeSpan.FromMinutes(poll), stoppingToken) : null;
+        using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var beat = BeatAsync(loopCts.Token);
+        Task? timer = poll > 0 ? PollAsync(TimeSpan.FromMinutes(poll), loopCts.Token) : null;
         try
         {
             await foreach (var request in _queue.Reader.ReadAllAsync(stoppingToken).ConfigureAwait(false))
@@ -76,10 +80,15 @@ public sealed class ReconcileWorker(
         {
             // graceful shutdown
         }
-        if (timer is not null)
-            await timer.ConfigureAwait(false);
-        await beat.ConfigureAwait(false);
-        Update(s => s with { LoopRunning = false });
+        finally
+        {
+            Update(s => s with { LoopRunning = false });
+            await loopCts.CancelAsync().ConfigureAwait(false);
+            if (timer is not null)
+                await timer.ConfigureAwait(false);
+            await beat.ConfigureAwait(false);
+            Update(s => s with { LoopRunning = false });
+        }
     }
 
     internal void Update(Func<WorkerStatus, WorkerStatus> change)
@@ -109,7 +118,7 @@ public sealed class ReconcileWorker(
 
     private async Task PollAsync(TimeSpan interval, CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(interval);
+        using var timer = new PeriodicTimer(interval, _clock);
         try
         {
             Enqueue(new TriggerRequest(null, true, "poll"));

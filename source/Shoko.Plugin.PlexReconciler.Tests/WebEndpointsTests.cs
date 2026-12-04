@@ -27,17 +27,20 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     private sealed class FakeOAuth : IPlexOAuthClient
     {
         public string? PollToken { get; set; }
+        public bool Fail { get; set; }
         public List<string> StartedWith { get; } = [];
         public List<(string Token, string ClientId)> ResourceCalls { get; } = [];
 
         public Task<PlexPin> StartPinAsync(string clientId, CancellationToken ct = default)
         {
+            if (Fail)
+                throw new PlexException("plex.tv POST failed secret-token");
             StartedWith.Add(clientId);
             return Task.FromResult(new PlexPin(99, "CODE", PlexOAuthClient.BuildAuthUrl(clientId, "CODE")));
         }
 
         public Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default) =>
-            Task.FromResult(PollToken);
+            Fail ? throw new PlexException("plex.tv GET failed secret-token") : Task.FromResult(PollToken);
 
         public Task<IReadOnlyList<PlexServer>> GetResourcesAsync(string token, string clientId, CancellationToken ct = default)
         {
@@ -398,6 +401,167 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.Accepted,
             (await _client.SendAsync(Req(HttpMethod.Post, "/pxar/trigger?rating_key=5", "apikey"), Ct)).StatusCode);
     }
+
+    // ---- QA hardening ----
+
+    private sealed class ChunkedContent(string text, string contentType = "application/json") : HttpContent
+    {
+        private readonly byte[] _bytes = Encoding.UTF8.GetBytes(text);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            foreach (var chunk in _bytes.Chunk(7))
+            {
+                await stream.WriteAsync(chunk);
+                await stream.FlushAsync();
+            }
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+
+        public override string ToString() => contentType;
+    }
+
+    private static HttpContent Chunked(string json)
+    {
+        var c = new ChunkedContent(json);
+        c.Headers.ContentType = new("application/json");
+        return c;
+    }
+
+    [Fact]
+    public async Task ChunkedTriggerBodyWithoutContentLengthIsScoped()
+    {
+        var content = Chunked("""{"rating_key":"77"}""");
+        Assert.Null(content.Headers.ContentLength);
+        var response = await _client.SendAsync(Req(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: content), Ct);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(["77"], Dequeued()!.RatingKeys);
+    }
+
+    [Fact]
+    public async Task OversizedTriggerBodyIs413ByLengthAndWhenChunked()
+    {
+        var big = "{\"rating_key\":\"1\",\"pad\":\"" + new string('x', 1024 * 1024 + 10) + "\"}";
+        var sized = await _client.SendAsync(
+            Req(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: JsonBody(big)), Ct);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, sized.StatusCode);
+
+        var chunked = await _client.SendAsync(
+            Req(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: Chunked(big)), Ct);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, chunked.StatusCode);
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task TriggerMixesValidInvalidAndDuplicateKeysAcrossQueryAndBody()
+    {
+        var response = await _client.SendAsync(
+            Req(HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=5&rating_key=abc&rating_key=5",
+                content: JsonBody("""{"rating_key":"6","rating_keys":["5","x",7,-1,"7",true]}""")), Ct);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(["5", "6", "7"], Dequeued()!.RatingKeys);
+    }
+
+    [Fact]
+    public async Task RepeatedTokenQueryValuesAreNotAuthorized()
+    {
+        var response = await _client.SendAsync(
+            Req(HttpMethod.Post, $"/pxar/trigger?token=wrong&token={Token}"), Ct);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Null(Dequeued());
+        var none = await _client.SendAsync(Req(HttpMethod.Post, "/pxar/trigger?token=wrong&token=also-wrong"), Ct);
+        Assert.Equal(HttpStatusCode.Unauthorized, none.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("\"4\"", true)]
+    [InlineData("\"abc\"", false)]
+    [InlineData("-4", false)]
+    [InlineData("4", true)]
+    public async Task WebhookSectionIdIsParsedStrictly(string sectionJson, bool queued)
+    {
+        _config.PlexSections = [4];
+        var payload = "{\"event\":\"media.scrobble\",\"Metadata\":{\"ratingKey\":\"9\",\"librarySectionID\":" + sectionJson + "}}";
+        var response = await _client.SendAsync(
+            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload)), Ct);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(queued, Dequeued() is not null);
+    }
+
+    [Fact]
+    public async Task WebhookWithSectionsSetAndNoSectionIdIsIgnored()
+    {
+        _config.PlexSections = [4];
+        var payload = "{\"event\":\"media.scrobble\",\"Metadata\":{\"ratingKey\":\"9\"}}";
+        var response = await _client.SendAsync(
+            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload)), Ct);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task WebhookAcceptsABinaryThumbPartAndRejectsOversizedBodies()
+    {
+        var form = Form(Scrobble("media.scrobble", "555", 4));
+        var jpeg = new ByteArrayContent(Enumerable.Range(0, 300 * 1024).Select(i => (byte)(i * 31)).ToArray());
+        jpeg.Headers.ContentType = new("image/jpeg");
+        form.Add(jpeg, "thumb", "poster.jpg");
+        var response = await _client.SendAsync(
+            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: form), Ct);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(["555"], Dequeued()!.RatingKeys);
+
+        var huge = Form(Scrobble("media.scrobble", "555", 4));
+        huge.Add(new ByteArrayContent(new byte[3 * 1024 * 1024]), "thumb", "poster.jpg");
+        var rejected = await _client.SendAsync(
+            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: huge), Ct);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, rejected.StatusCode);
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task WebhookRejectsUrlEncodedBodies()
+    {
+        var content = new FormUrlEncodedContent([new("payload", Scrobble("media.scrobble", "555", 4))]);
+        var response = await _client.SendAsync(
+            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: content), Ct);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task UpstreamPlexFailuresAre502WithoutLeakingDetails()
+    {
+        _oauth.Fail = true;
+        _config.PlexToken = "linked-token";
+        foreach (var (method, url) in new[]
+                 {
+                     (HttpMethod.Post, "/pxar/auth/plex/start"),
+                     (HttpMethod.Get, "/pxar/auth/plex/poll?pinId=5"),
+                 })
+        {
+            var response = await _client.SendAsync(Req(method, url, "admin"), Ct);
+            Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+            Assert.DoesNotContain("secret-token", await response.Content.ReadAsStringAsync(Ct));
+        }
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-3")]
+    public async Task PollWithANonPositivePinIdIsABadRequest(string pinId) =>
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await _client.SendAsync(Req(HttpMethod.Get, $"/pxar/auth/plex/poll?pinId={pinId}", "admin"), Ct)).StatusCode);
 
     // ---- healthz ----
 
