@@ -31,21 +31,29 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     private sealed class FakeOAuth : IPlexOAuthClient
     {
         public string? PollToken { get; set; }
+        public bool Fail { get; set; }
+        public IReadOnlyList<PlexServer> Servers { get; set; } =
+            [new PlexServer("Home", [new PlexServerConnection("http://plex:32400", true)])];
 
         public Task<PlexPin> StartPinAsync(string clientId, CancellationToken ct = default) =>
-            Task.FromResult(new PlexPin(99, "CODE", PlexOAuthClient.BuildAuthUrl(clientId, "CODE")));
+            Fail
+                ? throw new PlexException("plex.tv failed")
+                : Task.FromResult(new PlexPin(99, "CODE", PlexOAuthClient.BuildAuthUrl(clientId, "CODE")));
 
         public Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default) =>
-            Task.FromResult(PollToken);
+            Fail ? throw new PlexException("plex.tv failed") : Task.FromResult(PollToken);
 
         public Task<IReadOnlyList<PlexServer>> GetResourcesAsync(string token, string clientId, CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<PlexServer>>([new PlexServer("Home", [new PlexServerConnection("http://plex:32400", true)])]);
+            Fail ? throw new PlexException("plex.tv failed") : Task.FromResult(Servers);
     }
 
     private sealed class PlexWithSections : IPlexClient
     {
+        public IReadOnlyList<PlexSection> Sections { get; set; } =
+            [new PlexSection(4, "Anime", "show"), new PlexSection(7, "TV", "show")];
+
         public Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<PlexSection>>([new PlexSection(4, "Anime", "show"), new PlexSection(7, "TV", "show")]);
+            Task.FromResult(Sections);
 
         public Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct = default) => throw new NotSupportedException();
 
@@ -76,6 +84,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     private readonly PlexReconcilerConfig _config;
     private readonly ReconcileWorker _worker;
     private readonly FakeOAuth _oauth = new();
+    private readonly PlexWithSections _plex = new();
     private readonly ReportWriter _reports;
     private readonly LedgerStore _ledger;
     private readonly WebApplication _app;
@@ -96,7 +105,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<IReconcileSettings>(settings);
         builder.Services.AddSingleton<IPlexOAuthClient>(_oauth);
-        builder.Services.AddSingleton<IPlexClient>(new PlexWithSections());
+        builder.Services.AddSingleton<IPlexClient>(_plex);
         builder.Services.AddSingleton<IShokoSnapshotReader>(_h.Shoko);
         builder.Services.AddSingleton(_worker);
         builder.Services.AddSingleton(_ledger);
@@ -511,5 +520,147 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("Next scheduled run", page);
         _h.Shoko.Unavailable = true;
         Assert.Contains("MyList unavailable", await Get("/pxar"));
+    }
+
+    // ---- QA regression and hardening tests -------------------------------------------------------------------
+
+    [Fact]
+    public async Task RunDetailStatusDropdownMatchesCsvWireStatuses()
+    {
+        Publish(RunA, true, "ok",
+            new Outcome(Act(Rule.R1, "anidb_episode_watched", "rk1", ActionKind.MarkPlexPlayed), Status.DryRun),
+            new Outcome(Act(Rule.R2, "new_watch", "rk2", ActionKind.SetFileWatched), Status.SkippedLedger));
+        var page = await Get($"/pxar/runs/{RunA}");
+        Assert.Contains("<option value=\"dry_run\">dry_run</option>", page);
+        Assert.Contains("<option value=\"skipped_ledger\">skipped_ledger</option>", page);
+        Assert.DoesNotContain("<option value=\"planned\">", page);
+        Assert.DoesNotContain("<option value=\"shoko_changed\">", page);
+        var filtered = await Get($"/pxar/runs/{RunA}?status=dry_run");
+        Assert.Contains("<td>rk1</td>", filtered);
+        Assert.DoesNotContain("<td>rk2</td>", filtered);
+    }
+
+    [Theory]
+    [InlineData("20260101T000000Z-aaaaaa\n")]
+    [InlineData("\u0662\u0660\u0662\u0666\u0660\u0661\u0660\u0661T\u0660\u0660\u0660\u0660\u0660\u0660Z-aaaaaa")]
+    public void RunIdValidationRejectsTrailingNewlineAndNonAsciiDigits(string runId) =>
+        Assert.False(ReportReader.IsValidRunId(runId));
+
+    [Fact]
+    public async Task LinkCheckRejectsTrailingNewlineInCode()
+    {
+        var r = await Send(HttpMethod.Get, "/pxar/link/check?pinId=1&code=CODE%0A");
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+    }
+
+    [Fact]
+    public async Task NonFormPostToServerAndSectionsReturns400WithSecurityHeaders()
+    {
+        foreach (var url in new[] { "/pxar/link/server", "/pxar/link/sections" })
+        {
+            var r = await Send(HttpMethod.Post, url, origin: "http://localhost");
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            Assert.Equal(PxarUiEndpoints.ContentSecurityPolicy, r.Headers.GetValues("Content-Security-Policy").Single());
+            Assert.Equal("nosniff", r.Headers.GetValues("X-Content-Type-Options").Single());
+            Assert.Contains("no-store", r.Headers.GetValues("Cache-Control").Single());
+        }
+    }
+
+    [Fact]
+    public async Task PostSaveSectionsRedirectsWhenUnlinked()
+    {
+        _config.PlexToken = "";
+        var r = await Send(HttpMethod.Post, "/pxar/link/sections", origin: "http://localhost", content: Form(("section", "4")));
+        Assert.Equal(HttpStatusCode.SeeOther, r.StatusCode);
+        Assert.Equal("/pxar", r.Headers.Location!.OriginalString);
+    }
+
+    [Fact]
+    public async Task CrossOriginGuardRejectsNonHttpSchemes()
+    {
+        var r = await Send(HttpMethod.Post, "/pxar/run?apply=false", origin: "ftp://localhost");
+        Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
+        Assert.Equal(PxarUiEndpoints.ContentSecurityPolicy, r.Headers.GetValues("Content-Security-Policy").Single());
+    }
+
+    [Fact]
+    public async Task StatusRouteMatchesWithTrailingSlashAndSecurityHeaders()
+    {
+        var r = await Send(HttpMethod.Get, "/pxar/");
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        Assert.Equal(PxarUiEndpoints.ContentSecurityPolicy, r.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.Contains("<h1>Plex Reconciler</h1>", await r.Content.ReadAsStringAsync(Ct));
+    }
+
+    [Fact]
+    public async Task FiveXxHtmlErrorResponseCarriesSecurityHeaders()
+    {
+        _oauth.Fail = true;
+        var r = await Send(HttpMethod.Post, "/pxar/link/start", origin: "http://localhost");
+        Assert.Equal(HttpStatusCode.BadGateway, r.StatusCode);
+        Assert.Equal(PxarUiEndpoints.ContentSecurityPolicy, r.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.Equal("nosniff", r.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.Contains("no-store", r.Headers.GetValues("Cache-Control").Single());
+    }
+
+    [Fact]
+    public async Task Phase3RoutesAreUnaffectedByUiGroup()
+    {
+        var health = await Send(HttpMethod.Get, "/pxar/healthz", auth: null);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, health.StatusCode);
+        Assert.False(health.Headers.Contains("Content-Security-Policy"));
+
+        var trigger = await Send(HttpMethod.Post, $"/pxar/trigger?token={WebhookSecret}&rating_key=42", auth: null);
+        Assert.Equal(HttpStatusCode.Accepted, trigger.StatusCode);
+        Assert.False(trigger.Headers.Contains("Content-Security-Policy"));
+
+        var form = new MultipartFormDataContent();
+        form.Add(new StringContent("{\"event\":\"media.scrobble\",\"Metadata\":{\"ratingKey\":\"77\",\"librarySectionID\":4}}"), "payload");
+        var hook = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={WebhookSecret}", auth: null, content: form);
+        Assert.Equal(HttpStatusCode.Accepted, hook.StatusCode);
+        Assert.False(hook.Headers.Contains("Content-Security-Policy"));
+
+        var authStart = await Send(HttpMethod.Post, "/pxar/auth/plex/start", auth: "admin");
+        Assert.Equal(HttpStatusCode.OK, authStart.StatusCode);
+        Assert.False(authStart.Headers.Contains("Content-Security-Policy"));
+    }
+
+    [Fact]
+    public async Task ServersSectionsStatusAndReportedLinksEscapeDynamicValues()
+    {
+        _oauth.Servers = [new PlexServer(Script, [new PlexServerConnection("http://plex:32400/\"<x>", true)])];
+        var servers = await Get("/pxar/link/servers");
+        Assert.DoesNotContain("<script>", servers);
+        Assert.DoesNotContain("<x>", servers);
+        Assert.Contains("&lt;script&gt;", servers);
+
+        _plex.Sections = [new PlexSection(4, Script, "<type>&\"")];
+        var sections = await Get("/pxar/link/sections");
+        Assert.DoesNotContain("<script>", sections);
+        Assert.DoesNotContain("<type>", sections);
+        Assert.Contains("&lt;script&gt;", sections);
+
+        _config.PlexUrl = "http://plex:32400/\"<b>";
+        var status = await Get("/pxar");
+        Assert.DoesNotContain("<b>", status);
+        Assert.Contains("&lt;b&gt;", status);
+
+        Publish(RunA, true, "ok", new Outcome(Act(Rule.R4, "bad&reason\"<tag>"), Status.Reported));
+        var reported = await Get("/pxar/reported");
+        Assert.DoesNotContain("<tag>", reported);
+        Assert.Contains("reason=bad%26reason%22%3Ctag%3E", reported);
+        Assert.Contains("\">bad&amp;reason&quot;&lt;tag&gt;</a>", reported);
+    }
+
+    [Fact]
+    public async Task ReportedSkipsUnavailableRunsAndKeepsZeroDropsWhenLatestIsClean()
+    {
+        Publish(RunA, true, "ok", new Outcome(Act(Rule.R4, "no_shoko_match", "a"), Status.Reported));
+        Publish(RunB, true, "ok");
+        Publish(RunC, true, "unavailable");
+        var page = await Get("/pxar/reported");
+        Assert.Contains(RunB, page);
+        Assert.DoesNotContain(RunC, page);
+        Assert.Matches(@"no_shoko_match</a></td><td>0</td><td>-1</td>", page);
     }
 }

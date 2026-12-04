@@ -23,7 +23,7 @@ public static partial class PxarUiEndpoints
     public const int DefaultPageSize = 100;
     public const int MaxPageSize = 500;
 
-    [GeneratedRegex("^[A-Za-z0-9]{1,64}$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A[A-Za-z0-9]{1,64}\z", RegexOptions.CultureInvariant)]
     private static partial Regex PinCodePattern();
 
     public static IEndpointRouteBuilder MapPxarUiEndpoints(this IEndpointRouteBuilder routes)
@@ -69,7 +69,8 @@ public static partial class PxarUiEndpoints
         {
             if (!request.Headers.TryGetValue(name, out var values) || values.Count == 0)
                 continue;
-            if (!Uri.TryCreate(values.ToString(), UriKind.Absolute, out var uri))
+            if (!Uri.TryCreate(values.ToString(), UriKind.Absolute, out var uri)
+                || uri.Scheme is not ("http" or "https"))
                 return false;
             var host = request.Host;
             var same = string.Equals(uri.Host, host.Host, StringComparison.OrdinalIgnoreCase)
@@ -254,12 +255,29 @@ public static partial class PxarUiEndpoints
         }
     }
 
+    private static async Task<IFormCollection?> TryReadFormAsync(HttpRequest request, CancellationToken ct)
+    {
+        if (!request.HasFormContentType)
+            return null;
+        try
+        {
+            return await request.ReadFormAsync(ct);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or BadHttpRequestException or IOException)
+        {
+            return null;
+        }
+    }
+
     private static async Task<IResult> LinkServerAsync(IReconcileSettings settings, IPlexOAuthClient oauth, HttpContext ctx)
     {
         var config = settings.Current;
         if (string.IsNullOrEmpty(config.PlexToken))
             return SeeOther("/pxar");
-        var uri = (await ctx.Request.ReadFormAsync(ctx.RequestAborted))["uri"].ToString();
+        var form = await TryReadFormAsync(ctx.Request, ctx.RequestAborted);
+        if (form is null)
+            return Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.Message("Bad request", "Form body required."));
+        var uri = form["uri"].ToString();
         try
         {
             var servers = await oauth.GetResourcesAsync(config.PlexToken, config.PlexClientIdentifier, ctx.RequestAborted);
@@ -290,8 +308,13 @@ public static partial class PxarUiEndpoints
 
     private static async Task<IResult> LinkSaveSectionsAsync(IReconcileSettings settings, IPlexClient plex, HttpContext ctx)
     {
+        if (string.IsNullOrEmpty(settings.Current.PlexToken) || string.IsNullOrEmpty(settings.Current.PlexUrl))
+            return SeeOther("/pxar");
+        var form = await TryReadFormAsync(ctx.Request, ctx.RequestAborted);
+        if (form is null)
+            return Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.Message("Bad request", "Form body required."));
         var picked = new List<int>();
-        foreach (var raw in (await ctx.Request.ReadFormAsync(ctx.RequestAborted))["section"])
+        foreach (var raw in form["section"])
         {
             if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id < PlexReconcilerConfig.MinSectionId)
                 return Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.Message("Bad request", "Section ids must be whole numbers of at least 1."));

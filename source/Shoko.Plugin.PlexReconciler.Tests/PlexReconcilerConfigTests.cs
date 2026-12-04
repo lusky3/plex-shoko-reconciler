@@ -68,7 +68,9 @@ public sealed class PlexReconcilerConfigTests
     {
         var ok = new PlexReconcilerConfig { PlexSections = [1, 4] };
         var bad = new PlexReconcilerConfig { PlexSections = [4, 0, -2] };
+        var nullSections = new PlexReconcilerConfig { PlexSections = null! };
         Assert.Empty(PlexReconcilerConfig.Validate(ok, null!, null!));
+        Assert.Empty(PlexReconcilerConfig.Validate(nullSections, null!, null!));
         Assert.Contains(nameof(PlexReconcilerConfig.PlexSections), PlexReconcilerConfig.Validate(bad, null!, null!).Keys);
     }
 

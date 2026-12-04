@@ -77,7 +77,7 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
         PlexReconcilerConfig config, IConfigurationService configurationService, IPluginManager pluginManager)
     {
         var errors = new Dictionary<string, IReadOnlyList<string>>();
-        if (config.PlexSections.Any(id => id < MinSectionId))
+        if (config.PlexSections is { Count: > 0 } && config.PlexSections.Any(id => id < MinSectionId))
             errors[nameof(PlexSections)] = [$"Every Plex section id must be at least {MinSectionId}."];
         return errors;
     }

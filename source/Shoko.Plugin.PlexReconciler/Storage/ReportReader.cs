@@ -57,7 +57,7 @@ public sealed partial class ReportReader(ReportWriter writer)
     private readonly Dictionary<string, (long Length, DateTime Written, RunSummary? Summary)> _cache = [];
     private readonly object _gate = new();
 
-    [GeneratedRegex(@"^\d{8}T\d{6}Z-[0-9a-f]{6}$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}\z", RegexOptions.CultureInvariant)]
     private static partial Regex RunIdPattern();
 
     public static bool IsValidRunId(string? runId) => runId is not null && RunIdPattern().IsMatch(runId);

@@ -59,7 +59,15 @@ public static class PxarHtmlRenderer
     private static readonly string[] Rules = ["R1", "R2", "R2b", "R4"];
 
     private static readonly string[] Statuses =
-        ["applied", "failed", "pending", "planned", "skipped", "capped", "reported", "shoko_changed"];
+    [
+        Domain.Status.Applied.Value(),
+        Domain.Status.Failed.Value(),
+        Domain.Status.DryRun.Value(),
+        Domain.Status.Reported.Value(),
+        Domain.Status.Capped.Value(),
+        Domain.Status.Skipped.Value(),
+        Domain.Status.SkippedLedger.Value(),
+    ];
 
     public static string E(object? value) =>
         WebUtility.HtmlEncode(Convert.ToString(value, CultureInfo.InvariantCulture) ?? "");
@@ -99,7 +107,7 @@ public static class PxarHtmlRenderer
     private static string Counts(IReadOnlyDictionary<string, int>? counts) =>
         counts is null || counts.Count == 0
             ? "no actions"
-            : string.Join(", ", counts.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{E(c.Key)}: {c.Value}"));
+            : string.Join(", ", counts.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{E(c.Key)}: {E(c.Value)}"));
 
     // ---- status and the Plex link flow -------------------------------------------------------------------------
 
