@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-metadata
+  cancel-in-progress: false
+
 env:
   METADATA_BRANCH: metadata
   ASSET_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download
@@ -23,7 +27,7 @@ jobs:
     name: Build and package
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,12 +59,24 @@ jobs:
 
       - name: Fetch the published manifest
         run: |
-          if git fetch --no-tags origin "+refs/heads/${METADATA_BRANCH}:refs/remotes/origin/${METADATA_BRANCH}" 2>/dev/null; then
-            git show "origin/${METADATA_BRANCH}:manifest.json" > "${RUNNER_TEMP}/manifest.json"
-          else
-            echo "No ${METADATA_BRANCH} branch yet; seeding from the repository manifest."
-            cp manifest.json "${RUNNER_TEMP}/manifest.json"
-          fi
+          rc=0
+          git ls-remote --exit-code --heads origin "${METADATA_BRANCH}" >/dev/null || rc=$?
+          case "${rc}" in
+            0)
+              git fetch --no-tags origin "+refs/heads/${METADATA_BRANCH}:refs/remotes/origin/${METADATA_BRANCH}"
+              git show "origin/${METADATA_BRANCH}:manifest.json" > "${RUNNER_TEMP}/manifest.json"
+              echo "exists" > "${RUNNER_TEMP}/metadata-state"
+              ;;
+            2)
+              echo "No ${METADATA_BRANCH} branch yet; seeding from the repository manifest."
+              cp manifest.json "${RUNNER_TEMP}/manifest.json"
+              echo "absent" > "${RUNNER_TEMP}/metadata-state"
+              ;;
+            *)
+              echo "Could not query ${METADATA_BRANCH} on origin (git ls-remote exit ${rc})." >&2
+              exit 1
+              ;;
+          esac
 
       - name: Write the release notes
         env:
@@ -84,29 +100,62 @@ jobs:
             -- \
             -p:RepositoryUrl=${{ github.server_url }}/${{ github.repository }}
 
+      - name: Stage the publish payload
+        run: |
+          cp "${RUNNER_TEMP}/manifest.json" dist/manifest.json
+          cp "${RUNNER_TEMP}/metadata-state" dist/metadata-state
+
       - name: Upload workflow artifact
-        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: plugin-${{ inputs.tag }}
-          path: dist/*.zip
+          name: plugin-${{ env.TAG }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish release assets and manifest
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+
+      - name: Download workflow artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plugin-${{ env.TAG }}
+          path: dist
 
       - name: Upload to the release
-        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "${TAG}" dist/*.zip --repo "${{ github.repository }}"
 
       - name: Commit the manifest to the metadata branch
-        if: github.event_name == 'release'
         run: |
+          STATE=$(cat dist/metadata-state)
+          cp dist/manifest.json "${RUNNER_TEMP}/manifest.json"
           git reset --hard
-          if git rev-parse --verify --quiet "origin/${METADATA_BRANCH}" >/dev/null; then
-            git checkout -B "${METADATA_BRANCH}" "origin/${METADATA_BRANCH}"
-          else
-            git checkout --orphan "${METADATA_BRANCH}"
-            git rm -rf --quiet .
-          fi
+          case "${STATE}" in
+            exists)
+              git fetch --no-tags origin "+refs/heads/${METADATA_BRANCH}:refs/remotes/origin/${METADATA_BRANCH}"
+              git checkout -B "${METADATA_BRANCH}" "origin/${METADATA_BRANCH}"
+              ;;
+            absent)
+              git checkout --orphan "${METADATA_BRANCH}"
+              git rm -rf --quiet .
+              ;;
+            *)
+              echo "Unexpected metadata state: ${STATE}" >&2
+              exit 1
+              ;;
+          esac
           cp "${RUNNER_TEMP}/manifest.json" manifest.json
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
