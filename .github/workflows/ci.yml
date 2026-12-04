@@ -69,3 +69,35 @@ jobs:
           else
             node scripts/factory-guardrails.mjs
           fi
+
+  dotnet:
+    name: .NET (Build, Test, Manifest)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Check manifest id matches Plugin.PluginId
+        run: |
+          MANIFEST_ID=$(jq -r '.id' manifest.json)
+          PLUGIN_ID=$(grep -oP 'PluginId\s*=\s*new\("\K[0-9a-fA-F-]{36}' source/Shoko.Plugin.PlexReconciler/Plugin.cs)
+          if [ -z "${PLUGIN_ID}" ] || [ "${MANIFEST_ID,,}" != "${PLUGIN_ID,,}" ]; then
+            echo "manifest.json id (${MANIFEST_ID}) does not match Plugin.PluginId (${PLUGIN_ID})." >&2
+            exit 1
+          fi
+
+      - name: Restore
+        run: dotnet restore Shoko.Plugin.PlexReconciler.slnx
+
+      - name: Build (Release, warnings as errors)
+        run: dotnet build Shoko.Plugin.PlexReconciler.slnx -c Release --no-restore -warnaserror
+
+      - name: Test (Release)
+        run: dotnet test --solution Shoko.Plugin.PlexReconciler.slnx -c Release --no-build
