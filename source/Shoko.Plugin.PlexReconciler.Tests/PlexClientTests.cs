@@ -1,0 +1,769 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Moq;
+using Shoko.Plugin.PlexReconciler.Plex;
+
+namespace Shoko.Plugin.PlexReconciler.Tests;
+
+public sealed class PlexClientTests
+{
+    private const string BaseUrl = "http://plex:32400";
+    private const string Token = "SECRETTOKEN";
+    private const string ClientId = "test-client-id-1234";
+
+    private static readonly PlexConnection DefaultConnection = new(BaseUrl, Token, ClientId);
+
+    private static PlexClient MakeClient(
+        FakeHttpMessageHandler handler,
+        Func<PlexConnection>? connection = null,
+        TimeSpan? readTimeout = null,
+        TimeSpan? writeTimeout = null,
+        int pageSize = PlexClient.DefaultPageSize,
+        int maxPages = PlexClient.DefaultMaxPages)
+    {
+        var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        return new PlexClient(http, connection ?? (() => DefaultConnection), readTimeout, writeTimeout, pageSize, maxPages);
+    }
+
+    private static HttpResponseMessage JsonResponse(string json, HttpStatusCode status = HttpStatusCode.OK) =>
+        new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private static HttpResponseMessage JsonResponse(object payload, HttpStatusCode status = HttpStatusCode.OK) =>
+        JsonResponse(JsonSerializer.Serialize(payload), status);
+
+    private static HttpResponseMessage HistPage(object rows) =>
+        JsonResponse(new { MediaContainer = new { Metadata = rows } });
+
+    private static string? Header(CapturedRequest request, string name) =>
+        request.Headers.TryGetValue(name, out var values) ? values.FirstOrDefault() : null;
+
+    private sealed record CapturedRequest(
+        HttpMethod Method,
+        Uri Uri,
+        IReadOnlyDictionary<string, string[]> Headers);
+
+    private sealed class FakeHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;
+        public List<CapturedRequest> Requests { get; } = [];
+
+        public FakeHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) =>
+            _responder = responder;
+
+        public FakeHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder)
+            : this((req, _) => Task.FromResult(responder(req)))
+        {
+        }
+
+        public FakeHttpMessageHandler(params HttpResponseMessage[] responses)
+        {
+            var queue = new Queue<HttpResponseMessage>(responses);
+            _responder = (_, _) =>
+            {
+                if (queue.Count == 0)
+                    throw new InvalidOperationException("No more queued fake responses.");
+                return Task.FromResult(queue.Dequeue());
+            };
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var headers = request.Headers.ToDictionary(
+                h => h.Key,
+                h => h.Value.ToArray(),
+                StringComparer.OrdinalIgnoreCase);
+            Requests.Add(new CapturedRequest(request.Method, request.RequestUri!, headers));
+            return _responder(request, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task GetSectionsParsesDirectoriesAndSendsHeaders()
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse("""
+            {
+              "MediaContainer": {
+                "size": 2,
+                "Directory": [
+                  { "key": "4", "title": "Anime", "type": "show" },
+                  { "key": 5, "title": "Anime Movies", "type": "movie" }
+                ]
+              }
+            }
+            """));
+
+        var sections = await MakeClient(handler).GetSectionsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal([new PlexSection(4, "Anime", "show"), new PlexSection(5, "Anime Movies", "movie")], sections);
+        var req = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Get, req.Method);
+        Assert.Equal("/library/sections", req.Uri.AbsolutePath);
+        Assert.Equal(Token, Header(req, "X-Plex-Token"));
+        Assert.Equal(ClientId, Header(req, "X-Plex-Client-Identifier"));
+        Assert.Equal("application/json", Header(req, "Accept"));
+        Assert.DoesNotContain(Token, req.Uri.ToString());
+    }
+
+    [Fact]
+    public async Task GetSectionsReturnsEmptyWhenDirectoryMissing()
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse("""{"MediaContainer": {"size": 0}}"""));
+
+        var sections = await MakeClient(handler).GetSectionsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Empty(sections);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json at all")]
+    [InlineData("[]")]
+    [InlineData("""{"MediaContainer": "oops"}""")]
+    [InlineData("""{"MediaContainer": {"Directory": {"key": "1", "title": "A", "type": "show"}}}""")]
+    [InlineData("""{"MediaContainer": {"Directory": ["x"]}}""")]
+    [InlineData("""{"MediaContainer": {"Directory": [{"title": "A", "type": "show"}]}}""")]
+    [InlineData("""{"MediaContainer": {"Directory": [{"key": "abc", "title": "A", "type": "show"}]}}""")]
+    [InlineData("""{"MediaContainer": {"Directory": [{"key": "1", "type": "show"}]}}""")]
+    [InlineData("""{"MediaContainer": {"Directory": [{"key": "1", "title": "A"}]}}""")]
+    [InlineData("""{"MediaContainer": {"Directory": [{"key": "1", "title": 42, "type": "show"}]}}""")]
+    public async Task GetSectionsMalformedBodyRaisesPlexException(string body)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(body));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Contains("unexpected body", ex.Message);
+        Assert.DoesNotContain(Token, ex.Message);
+        Assert.DoesNotContain(Token, ex.ToString());
+    }
+
+    [Fact]
+    public async Task ListEpisodesParsesPartsAndUnwatched()
+    {
+        const string payload = """
+            {
+              "MediaContainer": {
+                "size": 3,
+                "totalSize": 3,
+                "Metadata": [
+                  {
+                    "ratingKey": "100",
+                    "viewCount": 2,
+                    "lastViewedAt": 1682971200,
+                    "Media": [
+                      { "Part": [{ "file": "/plex/a/e1.mkv" }, { "id": 9 }] },
+                      { "Part": [{ "file": "/plex/a/e1b.mkv" }] }
+                    ]
+                  },
+                  { "ratingKey": "101", "Media": [{ "Part": [{ "file": "/plex/a/e2.mkv" }] }] },
+                  { "ratingKey": "102" }
+                ]
+              }
+            }
+            """;
+        var handler = new FakeHttpMessageHandler(JsonResponse(payload));
+
+        var items = await MakeClient(handler).ListEpisodesAsync(4, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["100", "101", "102"], items.Select(i => i.RatingKey));
+        Assert.Equal(["/plex/a/e1.mkv", "/plex/a/e1b.mkv"], items[0].Paths);
+        Assert.Equal(2, items[0].ViewCount);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1682971200), items[0].LastViewedAt);
+        Assert.Equal(TimeSpan.Zero, items[0].LastViewedAt!.Value.Offset);
+        Assert.Equal(0, items[1].ViewCount);
+        Assert.Null(items[1].LastViewedAt);
+        Assert.Empty(items[2].Paths);
+        Assert.Equal(4, items[0].Section);
+
+        var req = Assert.Single(handler.Requests);
+        var query = HttpUtility.ParseQueryString(req.Uri.Query);
+        Assert.Equal("/library/sections/4/all", req.Uri.AbsolutePath);
+        Assert.Equal("4", query["type"]);
+        Assert.Equal(Token, Header(req, "X-Plex-Token"));
+        Assert.Equal(ClientId, Header(req, "X-Plex-Client-Identifier"));
+        Assert.Equal("application/json", Header(req, "Accept"));
+        Assert.Equal("0", Header(req, "X-Plex-Container-Start"));
+        Assert.Equal("500", Header(req, "X-Plex-Container-Size"));
+        Assert.DoesNotContain(Token, req.Uri.ToString());
+    }
+
+    [Fact]
+    public async Task ListEpisodesPaginates()
+    {
+        static HttpResponseMessage Page(int start, int n) => JsonResponse(new
+        {
+            MediaContainer = new
+            {
+                size = n,
+                totalSize = 501,
+                Metadata = Enumerable.Range(start, n).Select(i => new { ratingKey = i.ToString() }).ToArray(),
+            },
+        });
+
+        var handler = new FakeHttpMessageHandler(Page(0, 500), Page(500, 1));
+
+        var items = await MakeClient(handler).ListEpisodesAsync(5, TestContext.Current.CancellationToken);
+
+        Assert.Equal(501, items.Count);
+        Assert.Equal(["0", "500"], handler.Requests.Select(r => Header(r, "X-Plex-Container-Start")));
+    }
+
+    [Fact]
+    public async Task ListEpisodesStopsWhenStartReachesTotalSize()
+    {
+        var page = JsonResponse(new
+        {
+            MediaContainer = new
+            {
+                size = 2,
+                totalSize = 2,
+                Metadata = new[] { new { ratingKey = "1" }, new { ratingKey = "2" } },
+            },
+        });
+        var handler = new FakeHttpMessageHandler(page);
+
+        var items = await MakeClient(handler, pageSize: 2).ListEpisodesAsync(5, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, items.Count);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ListEpisodesStopsOnEmptyPageWithoutTotal()
+    {
+        var full = JsonResponse(new
+        {
+            MediaContainer = new
+            {
+                Metadata = Enumerable.Range(0, 500).Select(i => new { ratingKey = i.ToString() }).ToArray(),
+            },
+        });
+        var handler = new FakeHttpMessageHandler(full, JsonResponse("""{"MediaContainer": {}}"""));
+
+        var items = await MakeClient(handler).ListEpisodesAsync(5, TestContext.Current.CancellationToken);
+
+        Assert.Equal(500, items.Count);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task ListEpisodesRaisesWhenServerIgnoresOffset()
+    {
+        var payload = JsonSerializer.Serialize(new
+        {
+            MediaContainer = new
+            {
+                Metadata = Enumerable.Range(0, 500).Select(i => new { ratingKey = i.ToString() }).ToArray(),
+            },
+        });
+        var handler = new FakeHttpMessageHandler(_ => JsonResponse(payload));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).ListEpisodesAsync(5, TestContext.Current.CancellationToken));
+
+        Assert.Contains("pagination", ex.Message);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task ListEpisodesHardPageCap()
+    {
+        var pageIndex = 0;
+        var handler = new FakeHttpMessageHandler(_ =>
+        {
+            var offset = pageIndex++ * 500;
+            return JsonResponse(new
+            {
+                MediaContainer = new
+                {
+                    Metadata = Enumerable.Range(offset, 500).Select(i => new { ratingKey = i.ToString() }).ToArray(),
+                },
+            });
+        });
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler, maxPages: 3).ListEpisodesAsync(5, TestContext.Current.CancellationToken));
+
+        Assert.Contains("pagination", ex.Message);
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task HistoryGroupsByRatingKeyAndSortsUtc()
+    {
+        const string payload = """
+            {
+              "MediaContainer": {
+                "size": 4,
+                "Metadata": [
+                  { "ratingKey": "100", "viewedAt": 1682971300, "accountID": 1 },
+                  { "ratingKey": "100", "viewedAt": 1682971200, "accountID": 1 },
+                  { "ratingKey": "101", "viewedAt": 1682980000, "accountID": 1 },
+                  { "viewedAt": 1682980001, "accountID": 1 }
+                ]
+              }
+            }
+            """;
+        var handler = new FakeHttpMessageHandler(JsonResponse(payload));
+
+        var hist = await MakeClient(handler).GetHistoryAsync(4, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, hist.Count);
+        Assert.Equal(
+            [DateTimeOffset.FromUnixTimeSeconds(1682971200), DateTimeOffset.FromUnixTimeSeconds(1682971300)],
+            hist["100"]);
+        Assert.Equal([DateTimeOffset.FromUnixTimeSeconds(1682980000)], hist["101"]);
+        Assert.All(hist.Values.SelectMany(v => v), ts => Assert.Equal(TimeSpan.Zero, ts.Offset));
+
+        var req = Assert.Single(handler.Requests);
+        var query = HttpUtility.ParseQueryString(req.Uri.Query);
+        Assert.Equal("/status/sessions/history/all", req.Uri.AbsolutePath);
+        Assert.Equal("4", query["librarySectionID"]);
+        Assert.Equal("1", query["accountID"]);
+        Assert.Equal(Token, Header(req, "X-Plex-Token"));
+        Assert.Equal(ClientId, Header(req, "X-Plex-Client-Identifier"));
+    }
+
+    [Fact]
+    public async Task HistoryPagesSharingFirstRatingKeyDoNotStall()
+    {
+        var p1 = new[]
+        {
+            new { historyKey = "/h/1", ratingKey = "7", viewedAt = 100 },
+            new { historyKey = "/h/2", ratingKey = "8", viewedAt = 101 },
+        };
+        var p2 = new[]
+        {
+            new { historyKey = "/h/3", ratingKey = "7", viewedAt = 200 },
+            new { historyKey = "/h/4", ratingKey = "9", viewedAt = 201 },
+        };
+        var handler = new FakeHttpMessageHandler(HistPage(p1), HistPage(p2), HistPage(Array.Empty<object>()));
+
+        var hist = await MakeClient(handler, pageSize: 2).GetHistoryAsync(4, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [DateTimeOffset.FromUnixTimeSeconds(100), DateTimeOffset.FromUnixTimeSeconds(200)],
+            hist["7"]);
+    }
+
+    [Fact]
+    public async Task HistoryPagesWithoutHistoryKeyCompareRatingKeyAndViewedAt()
+    {
+        var handler = new FakeHttpMessageHandler(
+            HistPage(new[] { new { ratingKey = "7", viewedAt = 100 } }),
+            HistPage(new[] { new { ratingKey = "7", viewedAt = 200 } }),
+            HistPage(Array.Empty<object>()));
+
+        var hist = await MakeClient(handler, pageSize: 1).GetHistoryAsync(4, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [DateTimeOffset.FromUnixTimeSeconds(100), DateTimeOffset.FromUnixTimeSeconds(200)],
+            hist["7"]);
+    }
+
+    [Fact]
+    public async Task IdenticalConsecutiveHistoryPagesRaise()
+    {
+        var pagePayload = JsonSerializer.Serialize(new
+        {
+            MediaContainer = new
+            {
+                Metadata = new[]
+                {
+                    new { historyKey = "/h/1", ratingKey = "7", viewedAt = 100 },
+                    new { historyKey = "/h/2", ratingKey = "8", viewedAt = 1 },
+                },
+            },
+        });
+        var handler = new FakeHttpMessageHandler(_ => JsonResponse(pagePayload));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler, pageSize: 2).GetHistoryAsync(4, TestContext.Current.CancellationToken));
+
+        Assert.Contains("pagination", ex.Message);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task HistoryEntriesWithoutRatingKeyDoNotTriggerStall()
+    {
+        var handler = new FakeHttpMessageHandler(
+            HistPage(new[] { new { historyKey = "/h/1", viewedAt = 100 } }),
+            HistPage(new[] { new { historyKey = "/h/2", viewedAt = 200 } }),
+            HistPage(new[] { new { historyKey = "/h/3", ratingKey = "5", viewedAt = 300 } }),
+            HistPage(Array.Empty<object>()));
+
+        var hist = await MakeClient(handler, pageSize: 1).GetHistoryAsync(4, TestContext.Current.CancellationToken);
+
+        Assert.Single(hist);
+        Assert.Equal([DateTimeOffset.FromUnixTimeSeconds(300)], hist["5"]);
+    }
+
+    [Fact]
+    public async Task ListEpisodesHandlesZeroLastViewedAtAndFractionalEpoch()
+    {
+        const string payload = """
+            {
+              "MediaContainer": {
+                "Metadata": [
+                  { "ratingKey": "1", "lastViewedAt": 0 },
+                  { "ratingKey": "2", "lastViewedAt": 1682971200.5 }
+                ]
+              }
+            }
+            """;
+        var handler = new FakeHttpMessageHandler(JsonResponse(payload));
+
+        var items = await MakeClient(handler).ListEpisodesAsync(4, TestContext.Current.CancellationToken);
+
+        Assert.Null(items[0].LastViewedAt);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1682971200).AddMilliseconds(500), items[1].LastViewedAt);
+        Assert.Equal(TimeSpan.Zero, items[1].LastViewedAt!.Value.Offset);
+    }
+
+    [Fact]
+    public async Task EmptyClientIdentifierFallsBackToDefaultHeader()
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse("""{"MediaContainer": {"Directory": []}}"""));
+
+        await MakeClient(handler, () => new PlexConnection(BaseUrl, Token, "")).GetSectionsAsync(TestContext.Current.CancellationToken);
+
+        var req = Assert.Single(handler.Requests);
+        Assert.False(string.IsNullOrWhiteSpace(Header(req, "X-Plex-Client-Identifier")));
+    }
+
+    [Fact]
+    public async Task GetSectionsNon2xxRaisesPlexException()
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.Forbidden));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /library/sections returned HTTP 403", ex.Message);
+        Assert.DoesNotContain(Token, ex.Message);
+    }
+
+    [Theory]
+    [InlineData("""{"MediaContainer": {"Metadata": {"ratingKey": "1"}}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": [{"viewCount": 1}]}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": ["x"]}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": [{"ratingKey": "1", "Media": "bad"}]}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": [{"ratingKey": "1", "Media": [{"Part": "bad"}]}]}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": [{"ratingKey": "1", "lastViewedAt": "yesterday"}]}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": [{"ratingKey": "1", "lastViewedAt": true}]}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": [{"ratingKey": "1", "viewCount": "two"}]}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": [{"ratingKey": "1", "lastViewedAt": 999999999999999999999}]}}""")]
+    [InlineData("""{"MediaContainer": "oops"}""")]
+    [InlineData("[]")]
+    [InlineData("")]
+    [InlineData("{invalid json")]
+    public async Task ListEpisodesMalformedBodyRaisesPlexException(string body)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(body));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).ListEpisodesAsync(4, TestContext.Current.CancellationToken));
+
+        Assert.Contains("unexpected body", ex.Message);
+        Assert.DoesNotContain(Token, ex.Message);
+        Assert.DoesNotContain(Token, ex.ToString());
+    }
+
+    [Theory]
+    [InlineData("""{"MediaContainer": {"Metadata": [{"ratingKey": "1", "viewedAt": "soon"}]}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": [{"ratingKey": "1", "viewedAt": true}]}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": ["x"]}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": {"ratingKey": "1"}}}""")]
+    [InlineData("not-json")]
+    public async Task HistoryMalformedBodyRaisesPlexException(string body)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(body));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).GetHistoryAsync(4, TestContext.Current.CancellationToken));
+
+        Assert.Contains("unexpected body", ex.Message);
+        Assert.DoesNotContain(Token, ex.Message);
+        Assert.DoesNotContain(Token, ex.ToString());
+    }
+
+    [Fact]
+    public async Task MarkPlayedSendsScrobbleQueryAndHeaders()
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+
+        await MakeClient(handler).MarkPlayedAsync("100", TestContext.Current.CancellationToken);
+
+        var req = Assert.Single(handler.Requests);
+        var query = HttpUtility.ParseQueryString(req.Uri.Query);
+        Assert.Equal(HttpMethod.Get, req.Method);
+        Assert.Equal("/:/scrobble", req.Uri.AbsolutePath);
+        Assert.Equal("100", query["key"]);
+        Assert.Equal("com.plexapp.plugins.library", query["identifier"]);
+        Assert.Equal(Token, Header(req, "X-Plex-Token"));
+        Assert.Equal(ClientId, Header(req, "X-Plex-Client-Identifier"));
+        Assert.Equal("application/json", Header(req, "Accept"));
+        Assert.DoesNotContain(Token, req.Uri.ToString());
+    }
+
+    [Fact]
+    public async Task MarkPlayedNon2xxRaisesPlexException()
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).MarkPlayedAsync("1", TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /:/scrobble returned HTTP 401", ex.Message);
+        Assert.DoesNotContain(Token, ex.Message);
+        Assert.DoesNotContain(Token, ex.ToString());
+    }
+
+    [Fact]
+    public async Task MarkPlayedRejectsBlankRatingKey()
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            MakeClient(handler).MarkPlayedAsync(" ", TestContext.Current.CancellationToken));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task TokenNeverInExceptionMessageOnHttpError()
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).ListEpisodesAsync(4, TestContext.Current.CancellationToken));
+
+        Assert.Contains("500", ex.Message);
+        Assert.DoesNotContain(Token, ex.Message);
+        Assert.DoesNotContain(Token, ex.ToString());
+    }
+
+    [Fact]
+    public async Task TransportErrorHidesDetails()
+    {
+        var handler = new FakeHttpMessageHandler((_, _) =>
+            Task.FromException<HttpResponseMessage>(new HttpRequestException("boom " + Token)));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).MarkPlayedAsync("1", TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /:/scrobble failed: HttpRequestException", ex.Message);
+        Assert.DoesNotContain(Token, ex.Message);
+        Assert.DoesNotContain(Token, ex.ToString());
+    }
+
+    [Fact]
+    public async Task ConnectionReadDynamicallyAtCallTime()
+    {
+        var current = new PlexConnection("http://plex-a:32400/", "TOKEN_A", "client-a");
+        var handler = new FakeHttpMessageHandler(
+            new HttpResponseMessage(HttpStatusCode.OK),
+            new HttpResponseMessage(HttpStatusCode.OK));
+
+        var client = MakeClient(handler, () => current);
+        await client.MarkPlayedAsync("10", TestContext.Current.CancellationToken);
+
+        current = new PlexConnection("http://plex-b:32400///", "TOKEN_B", "client-b");
+        await client.MarkPlayedAsync("20", TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal("plex-a", handler.Requests[0].Uri.Host);
+        Assert.Equal("/:/scrobble", handler.Requests[0].Uri.AbsolutePath);
+        Assert.Equal("TOKEN_A", Header(handler.Requests[0], "X-Plex-Token"));
+        Assert.Equal("client-a", Header(handler.Requests[0], "X-Plex-Client-Identifier"));
+
+        Assert.Equal("plex-b", handler.Requests[1].Uri.Host);
+        Assert.Equal("/:/scrobble", handler.Requests[1].Uri.AbsolutePath);
+        Assert.Equal("TOKEN_B", Header(handler.Requests[1], "X-Plex-Token"));
+        Assert.Equal("client-b", Header(handler.Requests[1], "X-Plex-Client-Identifier"));
+    }
+
+    [Theory]
+    [InlineData("", "TOKEN")]
+    [InlineData("not-a-url", "TOKEN")]
+    [InlineData("http://plex:32400", "")]
+    public async Task MissingOrInvalidConnectionRaisesPlexException(string url, string token)
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        var client = MakeClient(handler, () => new PlexConnection(url, token, ClientId));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            client.GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Empty(handler.Requests);
+        if (!string.IsNullOrEmpty(token))
+        {
+            Assert.DoesNotContain(token, ex.Message);
+            Assert.DoesNotContain(token, ex.ToString());
+        }
+    }
+
+    [Fact]
+    public void PlexConnectionToStringRedactsToken()
+    {
+        var text = DefaultConnection.ToString();
+        Assert.DoesNotContain(Token, text);
+        Assert.Contains(BaseUrl, text);
+    }
+
+    [Fact]
+    public async Task ReadTimeoutSurfacesAsPlexException()
+    {
+        var handler = new FakeHttpMessageHandler(async (_, ct) =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(10), ct);
+            return JsonResponse("""{"MediaContainer": {}}""");
+        });
+
+        var client = MakeClient(handler, readTimeout: TimeSpan.FromMilliseconds(50), writeTimeout: TimeSpan.FromSeconds(5));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            client.ListEpisodesAsync(4, TestContext.Current.CancellationToken));
+
+        Assert.Contains("timed out", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Token, ex.Message);
+    }
+
+    [Fact]
+    public async Task WriteTimeoutIsEnforcedSeparatelyFromReadTimeout()
+    {
+        var handler = new FakeHttpMessageHandler(async (req, ct) =>
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(150), ct);
+            return req.RequestUri!.AbsolutePath == "/library/sections"
+                ? JsonResponse("""{"MediaContainer": {"Directory": []}}""")
+                : new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        var client = MakeClient(
+            handler,
+            readTimeout: TimeSpan.FromSeconds(2),
+            writeTimeout: TimeSpan.FromMilliseconds(50));
+
+        // Read succeeds under the 2s read timeout even though delay exceeds the 50ms write timeout.
+        var sections = await client.GetSectionsAsync(TestContext.Current.CancellationToken);
+        Assert.Empty(sections);
+
+        // Write times out under the 50ms write timeout and surfaces as PlexException.
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            client.MarkPlayedAsync("100", TestContext.Current.CancellationToken));
+        Assert.Contains("timed out", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task CallerCancellationSurfacesAsOperationCanceledException()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new FakeHttpMessageHandler(async (_, ct) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(TimeSpan.FromSeconds(10), ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        using var cts = new CancellationTokenSource();
+        var client = MakeClient(handler, readTimeout: TimeSpan.FromSeconds(5), writeTimeout: TimeSpan.FromSeconds(5));
+
+        var readTask = client.GetSectionsAsync(cts.Token);
+        await started.Task;
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => readTask);
+    }
+
+    [Fact]
+    public async Task CallerCancellationOnWriteSurfacesAsOperationCanceledException()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new FakeHttpMessageHandler(async (_, ct) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(TimeSpan.FromSeconds(10), ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        using var cts = new CancellationTokenSource();
+        var client = MakeClient(handler, readTimeout: TimeSpan.FromSeconds(5), writeTimeout: TimeSpan.FromSeconds(5));
+
+        var writeTask = client.MarkPlayedAsync("100", cts.Token);
+        await started.Task;
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => writeTask);
+    }
+
+    [Fact]
+    public async Task PreCancelledTokenSurfacesAsOperationCanceledException()
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            MakeClient(handler).MarkPlayedAsync("100", cts.Token));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task AddPlexClientRegistersNamedHttpClientWithInfiniteTimeoutAndIPlexClient()
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse("""
+            {"MediaContainer": {"Directory": [{"key": "2", "title": "Anime", "type": "show"}]}}
+            """));
+
+        var services = new ServiceCollection();
+        services.AddPlexClient(_ => DefaultConnection)
+            .ConfigurePrimaryHttpMessageHandler(() => handler);
+
+        using var provider = services.BuildServiceProvider();
+        var factory = provider.GetRequiredService<IHttpClientFactory>();
+        var namedClient = factory.CreateClient(PlexClient.HttpClientName);
+        Assert.Equal(Timeout.InfiniteTimeSpan, namedClient.Timeout);
+
+        var plex = provider.GetRequiredService<IPlexClient>();
+        var sections = await plex.GetSectionsAsync(TestContext.Current.CancellationToken);
+        Assert.Equal([new PlexSection(2, "Anime", "show")], sections);
+    }
+
+    [Fact]
+    public async Task AddPlexClientParameterlessOverloadUsesRegisteredConnectionFunc()
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+
+        var services = new ServiceCollection();
+        services.AddSingleton<Func<PlexConnection>>(() => DefaultConnection);
+        services.AddPlexClient()
+            .ConfigurePrimaryHttpMessageHandler(() => handler);
+
+        using var provider = services.BuildServiceProvider();
+        var plex = provider.GetRequiredService<IPlexClient>();
+        await plex.MarkPlayedAsync("42", TestContext.Current.CancellationToken);
+
+        var req = Assert.Single(handler.Requests);
+        Assert.Equal("/:/scrobble", req.Uri.AbsolutePath);
+    }
+
+    [Fact]
+    public async Task HttpClientFactoryConstructorUsesNamedClient()
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var factory = new Mock<IHttpClientFactory>(MockBehavior.Strict);
+        factory.Setup(f => f.CreateClient(PlexClient.HttpClientName)).Returns(http);
+
+        var client = new PlexClient(factory.Object, () => DefaultConnection);
+        await client.MarkPlayedAsync("77", TestContext.Current.CancellationToken);
+
+        factory.Verify(f => f.CreateClient(PlexClient.HttpClientName), Times.Once);
+        Assert.Single(handler.Requests);
+    }
+}
