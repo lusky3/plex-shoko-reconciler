@@ -1,0 +1,300 @@
+using System.Globalization;
+using Microsoft.Extensions.Logging;
+using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Domain;
+using Shoko.Plugin.PlexReconciler.Plex;
+using Shoko.Plugin.PlexReconciler.Shoko;
+using Shoko.Plugin.PlexReconciler.Storage;
+
+namespace Shoko.Plugin.PlexReconciler.Runtime;
+
+/// <summary>
+/// One reconcile pass (port of PXAR's <c>runner.py</c>): load, plan, filter via the ledger, apply under a cap, report.
+/// <para>
+/// Runs are serialized. The token is the graceful-stop signal: once it is cancelled no further write starts and the
+/// remaining executable actions end up <c>skipped/shutdown</c> (re-planned next run); a write already in flight (the
+/// Plex client and Shoko calls are bounded) completes and is recorded, so an R1 never keeps a pending ledger row
+/// without an outcome. Cancellation while still reading (nothing written yet) surfaces as
+/// <see cref="OperationCanceledException"/>.
+/// </para>
+/// </summary>
+public sealed class ReconcileRunner(
+    IPlexClient plex,
+    IShokoSnapshotReader snapshots,
+    IShokoWatchWriter watches,
+    LedgerStore ledger,
+    ReportWriter reports,
+    IReconcileSettings settings,
+    TimeProvider time,
+    ILogger<ReconcileRunner> logger)
+{
+    private readonly IPlexClient _plex = plex;
+    private readonly IShokoSnapshotReader _snapshots = snapshots;
+    private readonly IShokoWatchWriter _watches = watches;
+    private readonly LedgerStore _ledger = ledger;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    public async Task<RunResult> RunAsync(
+        bool apply,
+        int? limit = null,
+        RunScope? scope = null,
+        CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await RunLockedAsync(apply, limit, scope ?? RunScope.Full, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<RunResult> RunLockedAsync(bool apply, int? limit, RunScope scope, CancellationToken ct)
+    {
+        var config = settings.Current;
+        var runId = NewRunId(time.GetUtcNow());
+
+        ShokoSnapshot snapshot;
+        try
+        {
+            snapshot = await _snapshots.ReadAsync(ct).ConfigureAwait(false);
+        }
+        catch (ShokoException ex)
+        {
+            return SnapshotUnavailable(runId, apply, scope, ex.Message);
+        }
+
+        var (items, history) = await FetchPlexAsync(config, ct).ConfigureAwait(false);
+        var actions = ReconcilePlanner.Plan(
+            items,
+            history,
+            new PathMatcher(snapshot.Files, config.PathMap),
+            snapshot.Index,
+            config.R2bPolicy,
+            snapshot.Fresh,
+            _ledger.R1MarkedKeys(),
+            _ledger.AppliedSets()).Where(scope.Lists).ToList();
+
+        var executor = new Executor(this, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct);
+        var reported = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported));
+        var outcomes = reported.Concat(await executor.RunAsync(ExecutionOrder(actions, scope)).ConfigureAwait(false)).ToList();
+
+        var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
+        var reportPath = reports.Publish(Meta(runId, apply, scope, state), outcomes, snapshot.Index.FileState);
+        var counts = outcomes.GroupBy(o => o.Status.Value()).ToDictionary(g => g.Key, g => g.Count());
+        if (executor.ShokoChanged > 0)
+            counts["shoko_changed"] = executor.ShokoChanged;
+        logger.LogInformation(
+            "run {RunId} ({Mode}, snapshot {Snapshot}): {Tally}",
+            runId,
+            apply ? "apply" : "plan",
+            state.Value(),
+            counts.Count == 0 ? "no actions" : string.Join(' ', counts.OrderBy(c => c.Key).Select(c => $"{c.Key}={c.Value}")));
+        return new RunResult(runId, counts, reportPath, state);
+    }
+
+    private RunResult SnapshotUnavailable(string runId, bool apply, RunScope scope, string reason)
+    {
+        var reportPath = reports.Publish(Meta(runId, apply, scope, SnapshotState.Unavailable), []);
+        logger.LogWarning("run {RunId}: MyList snapshot unavailable ({Reason}), no actions planned", runId, reason);
+        return new RunResult(
+            runId,
+            new Dictionary<string, int> { ["snapshot_unavailable"] = 1 },
+            reportPath,
+            SnapshotState.Unavailable,
+            reason);
+    }
+
+    private async Task<(IReadOnlyList<PlexItem> Items, IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>> History)>
+        FetchPlexAsync(PlexReconcilerConfig config, CancellationToken ct)
+    {
+        var items = new List<PlexItem>();
+        var history = new Dictionary<string, List<DateTimeOffset>>();
+        foreach (var section in config.PlexSections)
+        {
+            items.AddRange(await _plex.ListEpisodesAsync(section, ct).ConfigureAwait(false));
+            foreach (var (key, plays) in await _plex.GetHistoryAsync(section, ct).ConfigureAwait(false))
+            {
+                if (!history.TryGetValue(key, out var known))
+                    history[key] = known = [];
+                known.AddRange(plays);
+            }
+        }
+        var sorted = history.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<DateTimeOffset>)[.. kv.Value.Order()]);
+        return (items, sorted);
+    }
+
+    /// <summary>R1 (Plex only) first, then every R2 before any R2b: an R2b may depend on an R2 of this run.</summary>
+    internal static List<ReconcileAction> ExecutionOrder(IReadOnlyList<ReconcileAction> actions, RunScope scope)
+    {
+        var marks = actions.Where(a => a.Kind == ActionKind.MarkPlexPlayed);
+        var sets = actions.Where(a => a.Kind == ActionKind.SetFileWatched).ToList();
+        return [.. marks.Concat(sets.Where(a => a.Rule != Rule.R2b)).Concat(sets.Where(a => a.Rule == Rule.R2b)).Where(scope.Executes)];
+    }
+
+    private static int WriteBudget(PlexReconcilerConfig config, int? limit) =>
+        Math.Max(limit is { } l ? Math.Min(l, config.MaxWrites) : config.MaxWrites, 0);
+
+    private static string NewRunId(DateTimeOffset now) =>
+        $"{now.UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture)}-{Guid.NewGuid().ToString("N")[..6]}";
+
+    private static RunMeta Meta(string runId, bool apply, RunScope scope, SnapshotState state) => new(
+        runId,
+        apply ? "apply" : "plan",
+        scope.RatingKeys is null,
+        state.Value(),
+        scope.Rules is { Count: > 0 } rules ? (EquatableArray<string>?)new EquatableArray<string>(rules.Select(r => r.Value()).Order(StringComparer.Ordinal)) : null,
+        scope.FileId);
+
+    /// <summary>
+    /// Decides each executable action's status in order, writing (apply) under the cap. Applied and failed writes are
+    /// committed to the ledger before the next write starts. A write that turns out unnecessary at the last moment
+    /// (Shoko already has a date) shows up in the report and nowhere else.
+    /// </summary>
+    private sealed class Executor(
+        ReconcileRunner owner,
+        string runId,
+        bool apply,
+        int budget,
+        FileStateLookup fileState,
+        CancellationToken stop)
+    {
+        private readonly Dictionary<int, Status> _setStatus = [];
+
+        public int ShokoChanged { get; private set; }
+
+        public async Task<List<Outcome>> RunAsync(List<ReconcileAction> actions)
+        {
+            var outcomes = new List<Outcome>(actions.Count);
+            foreach (var action in actions)
+            {
+                var outcome = WithoutWrite(action) ?? await WriteAsync(action).ConfigureAwait(false);
+                if (action is { Kind: ActionKind.SetFileWatched, FileId: { } fileId })
+                    _setStatus[fileId] = outcome.Status;
+                outcomes.Add(outcome);
+            }
+            return outcomes;
+        }
+
+        /// <summary>The outcome of an action that is not written this run, or <c>null</c> if it should be written.</summary>
+        private Outcome? WithoutWrite(ReconcileAction action)
+        {
+            object? key = action.Kind == ActionKind.MarkPlexPlayed ? action.RatingKey : action.FileId;
+            if (owner._ledger.SeenSuccess(action.Kind, key))
+                return new Outcome(action, Status.SkippedLedger);
+            if (!PrerequisiteMet(action))
+                return new Outcome(action, Status.Skipped, "prerequisite_not_applied");
+            if (!apply)
+                return new Outcome(action, Status.DryRun);
+            if (stop.IsCancellationRequested)
+                return new Outcome(action, Status.Skipped, "shutdown");
+            return budget <= 0 ? new Outcome(action, Status.Capped) : null;
+        }
+
+        private bool PrerequisiteMet(ReconcileAction action) =>
+            action.DependsOnFileId is not { } dependency
+            || _setStatus.GetValueOrDefault(dependency) == (apply ? Status.Applied : Status.DryRun);
+
+        private async Task<Outcome> WriteAsync(ReconcileAction action)
+        {
+            // R1: a pending ledger row goes in before the scrobble, so a crash right after Plex applied it still
+            // leaves the item marked as the reconciler's (its lastViewedAt is then never used as an AniDB date).
+            long? pending = action.Kind == ActionKind.MarkPlexPlayed ? owner._ledger.Start(runId, action) : null;
+            var outcome = action.Kind == ActionKind.MarkPlexPlayed
+                ? await MarkPlayedAsync(action).ConfigureAwait(false)
+                : await SetWatchedAsync(action).ConfigureAwait(false);
+            if (outcome.Status == Status.Skipped)
+                return outcome; // nothing was written: no cap use, no ledger row
+            budget--;
+            if (outcome.Detail == "shoko_changed")
+                ShokoChanged++;
+            outcome = outcome with { Before = AuditBefore(outcome) };
+            if (pending is { } row)
+                owner._ledger.Finish(row, outcome.Status, outcome.Detail, outcome.Before, outcome.After);
+            else
+                owner._ledger.Record(runId, action, outcome.Status, outcome.Detail, outcome.Before, outcome.After);
+            return outcome;
+        }
+
+        // The write itself is never cancelled half way (the stop token only gates starting one), so the ledger row
+        // always gets its outcome; the clients bound each call with their own timeouts.
+        private async Task<Outcome> MarkPlayedAsync(ReconcileAction action)
+        {
+            var before = ShokoAudit(null);
+            try
+            {
+                await owner._plex.MarkPlayedAsync(action.RatingKey!, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (PlexException ex)
+            {
+                return new Outcome(action, Status.Failed, ex.Message, before);
+            }
+            return new Outcome(action, Status.Applied, "", before, new Dictionary<string, object?> { ["plex_played"] = true });
+        }
+
+        /// <summary>Re-check the file, read the user's data, then save. A stop between those steps skips the rest.</summary>
+        private async Task<Outcome> SetWatchedAsync(ReconcileAction action)
+        {
+            ShokoUserStats? stats = null;
+            var fileId = action.FileId!.Value;
+            var when = action.When!.Value;
+            try
+            {
+                if (owner._snapshots.GetVideo(fileId) is not { } current || ShokoChangedSince(action, current))
+                    return new Outcome(action, Status.Failed, "shoko_changed", ShokoAudit(null));
+                if (stop.IsCancellationRequested)
+                    return new Outcome(action, Status.Skipped, "shutdown");
+                stats = owner._watches.ReadStats(fileId);
+                if (stats.Watched)
+                    return new Outcome(action, Status.Skipped, "shoko_already_watched"); // never overwrite
+                if (stop.IsCancellationRequested)
+                    return new Outcome(action, Status.Skipped, "shutdown");
+                await owner._watches.WriteWatchedAsync(fileId, when, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (ShokoException ex)
+            {
+                return new Outcome(action, Status.Failed, ex.Message, ShokoAudit(stats));
+            }
+            var written = new Dictionary<string, object?>
+            {
+                ["shoko_last_watched_at"] = IsoTime.Utc(ShokoWatchWriter.TruncateToSeconds(when)),
+            };
+            return new Outcome(action, Status.Applied, "", ShokoAudit(stats), written);
+        }
+
+        /// <summary>
+        /// Shoko may have re-linked or replaced the file since planning: only write if it still links the same fid
+        /// and episodes, not manually, and still sits at the exact path the Plex item matched.
+        /// </summary>
+        private static bool ShokoChangedSince(ReconcileAction action, ShokoVideoEntry current) =>
+            current.AniDBFileId is null
+            || current.AniDBFileId != action.Fid
+            || current.ManualLink
+            || !current.EpisodeIds.Order().SequenceEqual(action.Eids.Order())
+            || action.MatchedPath is null
+            || !current.AbsolutePaths.Contains(action.MatchedPath);
+
+        private static Dictionary<string, object?> ShokoAudit(ShokoUserStats? stats) => new()
+        {
+            ["shoko_last_watched_at"] = stats is null || stats.LastWatchedAt is null ? null : IsoTime.Utc(stats.LastWatchedAt),
+            ["shoko_watched_count"] = stats?.WatchedCount,
+        };
+
+        /// <summary>State before the write: the snapshot's view of the fid, Plex viewCount, the user's Shoko data.</summary>
+        private Dictionary<string, object?> AuditBefore(Outcome outcome)
+        {
+            var anidb = fileState(outcome.Action.Fid);
+            var audit = new Dictionary<string, object?>
+            {
+                ["anidb_state"] = anidb?.State,
+                ["anidb_viewdate"] = anidb?.ViewedAt is null ? null : IsoTime.Utc(anidb.ViewedAt),
+                ["plex_view_count"] = outcome.Action.PlexViewCount,
+            };
+            foreach (var (key, value) in outcome.Before ?? new Dictionary<string, object?>())
+                audit[key] = value;
+            return audit;
+        }
+    }
+}

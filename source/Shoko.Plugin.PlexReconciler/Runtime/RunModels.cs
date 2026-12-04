@@ -1,0 +1,43 @@
+using Shoko.Plugin.PlexReconciler.Domain;
+
+namespace Shoko.Plugin.PlexReconciler.Runtime;
+
+/// <summary>
+/// Which planned actions a run acts on. Planning always covers every Plex item, so a scoped run decides exactly what a
+/// full run would; the scope only filters the result (before the write cap).
+/// </summary>
+/// <param name="Rules">Only these writes execute (<c>null</c>: all); reports are still listed.</param>
+/// <param name="FileId">Only the write for this Shoko file executes (<c>null</c>: all).</param>
+/// <param name="RatingKeys">
+/// A trigger for specific Plex items: only the actions of these items execute and are listed (<c>null</c>: all).
+/// </param>
+public sealed record RunScope(
+    IReadOnlySet<Rule>? Rules = null,
+    int? FileId = null,
+    IReadOnlySet<string>? RatingKeys = null)
+{
+    public static readonly RunScope Full = new();
+
+    public bool Lists(ReconcileAction action) =>
+        RatingKeys is null
+        || action.RatingKey is { } key && RatingKeys.Contains(key)
+        || action.SourceRatingKeys.Any(RatingKeys.Contains);
+
+    public bool Executes(ReconcileAction action) =>
+        Lists(action)
+        && (Rules is null || Rules.Contains(action.Rule))
+        && (FileId is null || action.FileId == FileId);
+}
+
+/// <param name="Counts">Outcomes per status wire value, plus <c>shoko_changed</c> or <c>snapshot_unavailable</c>.</param>
+/// <param name="Detail">Why the snapshot is unavailable.</param>
+public sealed record RunResult(
+    string RunId,
+    IReadOnlyDictionary<string, int> Counts,
+    string ReportPath,
+    SnapshotState Snapshot,
+    string Detail = "");
+
+/// <summary>A request to run, from the poll timer, a Shoko event, a Plex webhook, Tautulli or the web UI.</summary>
+/// <param name="RatingKeys"><c>null</c> or empty: a full run; otherwise scoped to these Plex items.</param>
+public sealed record TriggerRequest(IReadOnlyList<string>? RatingKeys, bool Apply, string Source);

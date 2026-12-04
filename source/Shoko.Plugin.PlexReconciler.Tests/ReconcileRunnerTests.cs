@@ -1,0 +1,382 @@
+using System.Text.Json;
+using Shoko.Plugin.PlexReconciler.Domain;
+using Shoko.Plugin.PlexReconciler.Plex;
+using Shoko.Plugin.PlexReconciler.Runtime;
+using Shoko.Plugin.PlexReconciler.Shoko;
+using static Shoko.Plugin.PlexReconciler.Tests.RunnerHarness;
+
+namespace Shoko.Plugin.PlexReconciler.Tests;
+
+/// <summary>
+/// The runner's behaviour on top of the planner (PXAR test_runner.py and the runner scenarios S5, S9, S10, S11, S12),
+/// with Plex and Shoko doubles and a real ledger and report writer.
+/// </summary>
+public sealed class ReconcileRunnerTests : IDisposable
+{
+    private readonly RunnerHarness _h = new();
+
+    public void Dispose() => _h.Dispose();
+
+    private static HashSet<(string Rule, string Status, string Reason, string Detail)> Reasons(RunResult result) =>
+        Rows(result).Select(r => (r["rule"], r["status"], r["reason"], r["detail"])).ToHashSet();
+
+    [Fact]
+    public async Task NewWatchIsWrittenAndLedgered()
+    {
+        _h.NewWatch();
+        var result = await _h.Run();
+        var write = Assert.Single(_h.Shoko.Writes);
+        Assert.Equal((1, Ts("2026-02-10T20:00:00+00:00")), write);
+        Assert.Equal(1, result.Counts["applied"]);
+        Assert.True(_h.Ledger.SeenSuccess(ActionKind.SetFileWatched, 1));
+        Assert.Equal(SnapshotState.Ok, result.Snapshot);
+        await _h.Run();
+        Assert.Single(_h.Shoko.Writes); // the ledger blocks a second write
+    }
+
+    [Fact]
+    public async Task LedgerAuditHoldsBeforeAndAfter()
+    {
+        _h.NewWatch();
+        await _h.Run();
+        var row = Assert.Single(_h.Ledger.AppliedSets());
+        Assert.Equal(1, row.FileId);
+        var ledger = Assert.Single(_h.LedgerRows());
+        Assert.Equal(("set_file_watched", "applied"), (ledger.Kind, ledger.Status));
+        var before = JsonDocument.Parse(ledger.Before!).RootElement;
+        Assert.Equal(0, before.GetProperty("plex_view_count").GetInt32() - 1);
+        Assert.True(before.TryGetProperty("shoko_watched_count", out _));
+        Assert.NotNull(ledger.After);
+        Assert.Equal(JsonValueKind.Object, JsonDocument.Parse(ledger.After!).RootElement.ValueKind);
+    }
+
+    // S9 --------------------------------------------------------------------------------------------------------
+    [Fact]
+    public async Task S9ShokoChangedBetweenPlanAndWriteFailsWithoutWriting()
+    {
+        _h.NewWatch();
+        _h.Shoko.Live[1] = _h.Shoko.Files[1] with { AniDBFileId = 99999 }; // re-linked since planning
+        var result = await _h.Run();
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Contains(("R2", "failed", "new_watch", "shoko_changed"), Reasons(result));
+        Assert.Equal(1, result.Counts["shoko_changed"]);
+        Assert.False(_h.Ledger.SeenSuccess(ActionKind.SetFileWatched, 1)); // failed rows never count as success
+    }
+
+    [Theory]
+    [InlineData("path")]
+    [InlineData("manual")]
+    [InlineData("eids")]
+    public async Task ShokoChangedForEveryDrift(string drift)
+    {
+        _h.NewWatch();
+        var file = _h.Shoko.Files[1];
+        _h.Shoko.Live[1] = drift switch
+        {
+            "path" => file with { AbsolutePaths = new[] { "/shoko/other/e1.mkv" } },
+            "manual" => file with { ManualLink = true },
+            _ => file with { EpisodeIds = new[] { 50, 51 } },
+        };
+        var result = await _h.Run();
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Equal(1, result.Counts["shoko_changed"]);
+    }
+
+    [Fact]
+    public async Task ShokoChangedWhenTheVideoIsGone()
+    {
+        _h.NewWatch();
+        _h.Shoko.GoneAfterRead.Add(1);
+        var result = await _h.Run();
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Contains(("R2", "failed", "new_watch", "shoko_changed"), Reasons(result));
+    }
+
+    // S5 --------------------------------------------------------------------------------------------------------
+    [Fact]
+    public async Task S5ShokoAlreadyWatchedIsSkippedNeverOverwritten()
+    {
+        _h.NewWatch();
+        _h.Shoko.Stats[1] = new ShokoUserStats(1, Ts("2025-06-01T00:00:00+00:00"));
+        var result = await _h.Run();
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Contains(("R2", "skipped", "new_watch", "shoko_already_watched"), Reasons(result));
+        Assert.False(_h.Ledger.SeenSuccess(ActionKind.SetFileWatched, 1)); // CSV only, no ledger row
+        Assert.False(result.Counts.ContainsKey("applied"));
+    }
+
+    [Fact]
+    public async Task PlaybackCountAloneCountsAsWatched()
+    {
+        _h.NewWatch();
+        _h.Shoko.Stats[1] = new ShokoUserStats(2, null);
+        await _h.Run();
+        Assert.Empty(_h.Shoko.Writes);
+    }
+
+    // R1 --------------------------------------------------------------------------------------------------------
+    private void AnidbWatched()
+    {
+        _h.Shoko.MyList.Add(Ml(12345, 50, "2026-02-01T10:00:00+00:00"));
+        _h.AddFile(1, 12345, 50, "/shoko/a/e1.mkv");
+        _h.AddItem("rk1", "/plex/a/e1.mkv");
+    }
+
+    [Fact]
+    public async Task R1HasPendingLedgerRowBeforeTheScrobbleThenApplied()
+    {
+        AnidbWatched();
+        IReadOnlySet<string>? markedDuringScrobble = null;
+        _h.Plex.OnScrobble = _ => markedDuringScrobble = _h.Ledger.R1MarkedKeys();
+        var result = await _h.Run();
+        Assert.Equal(["rk1"], _h.Plex.Scrobbles);
+        Assert.Contains("rk1", markedDuringScrobble!);
+        Assert.True(_h.Ledger.SeenSuccess(ActionKind.MarkPlexPlayed, "rk1"));
+        Assert.Equal(1, result.Counts["applied"]);
+        await _h.Run();
+        Assert.Single(_h.Plex.Scrobbles);
+    }
+
+    [Fact]
+    public async Task R1ScrobbleFailureIsFailedButKeyStaysMarked()
+    {
+        AnidbWatched();
+        _h.Plex.FailFor.Add("rk1");
+        var result = await _h.Run();
+        Assert.Empty(_h.Plex.Scrobbles);
+        Assert.Contains(("R1", "failed", "anidb_episode_watched", "scrobble failed"), Reasons(result));
+        Assert.Contains("rk1", _h.Ledger.R1MarkedKeys()); // Plex may have applied it before the timeout
+        Assert.False(_h.Ledger.SeenSuccess(ActionKind.MarkPlexPlayed, "rk1")); // so it is retried next run
+    }
+
+    // S12 -------------------------------------------------------------------------------------------------------
+    [Fact]
+    public async Task S12MaxWritesCapsAppliedWritesAndTheRestIsCapped()
+    {
+        for (var i = 1; i <= 3; i++)
+            _h.NewWatch(shokoId: i, fid: 1000 + i, eid: 50 + i, key: $"rk{i}");
+        _h.Config.MaxWrites = 2;
+        var result = await _h.Run();
+        Assert.Equal(2, _h.Shoko.Writes.Count);
+        Assert.Equal(2, result.Counts["applied"]);
+        Assert.Equal(1, result.Counts["capped"]);
+        await _h.Run(); // the capped write goes through next run
+        Assert.Equal(3, _h.Shoko.Writes.Count);
+    }
+
+    [Fact]
+    public async Task MaxWritesCapsAMixedR1R2AndR2bRunInExecutionOrder()
+    {
+        TwoFilesOneEpisode(); // R2 for file 1, R2b for file 2
+        _h.Shoko.MyList.Add(Ml(12345, 60, "2026-02-01T10:00:00+00:00"));
+        _h.AddFile(3, 12345, 60, "/shoko/a/e3.mkv");
+        _h.AddItem("rk3", "/plex/a/e3.mkv"); // R1
+        _h.Config.MaxWrites = 2;
+        var result = await _h.Run();
+        Assert.Equal(["rk3"], _h.Plex.Scrobbles); // R1 first
+        Assert.Equal([1], _h.Shoko.Writes.Select(w => w.FileId)); // then R2; R2b is over the cap
+        Assert.Equal(2, result.Counts["applied"]);
+        Assert.Equal(1, result.Counts["capped"]);
+        Assert.Contains(("R2b", "capped"), Rows(result).Select(r => (r["rule"], r["status"])));
+    }
+
+    [Fact]
+    public async Task LimitLowersTheCapButNeverRaisesIt()
+    {
+        for (var i = 1; i <= 3; i++)
+            _h.NewWatch(shokoId: i, fid: 1000 + i, eid: 50 + i, key: $"rk{i}");
+        _h.Config.MaxWrites = 2;
+        await _h.Run(limit: 1);
+        Assert.Single(_h.Shoko.Writes);
+        await _h.Run(limit: 10);
+        Assert.Equal(3, _h.Shoko.Writes.Count); // 1 + the cap of 2 minus the already ledgered one
+    }
+
+    // S10 -------------------------------------------------------------------------------------------------------
+    [Fact]
+    public async Task S10ScopedRunActsOnAndListsOnlyThoseItems()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        _h.NewWatch(2, 1002, 52, "rk2");
+        var result = await _h.Run(scope: new RunScope(RatingKeys: new HashSet<string> { "rk2" }));
+        Assert.Equal([2], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.Equal(["rk2"], Rows(result).Select(r => r["rating_key"]).Distinct());
+        var meta = Storage.ReportWriter.LoadRunMeta(Path.ChangeExtension(result.ReportPath, ".json"));
+        Assert.False(meta!.Full);
+    }
+
+    [Fact]
+    public async Task S10ScopedRunStillActsOnAMergedSetItsItemSourced()
+    {
+        // two Plex items map to one Shoko file: a trigger for either must write the one merged SET
+        _h.Shoko.MyList.Add(Ml(1001, 51));
+        _h.AddFile(1, 1001, 51, "/shoko/a/e1.mkv");
+        _h.Plex.Items.Add(new PlexItem("rk1", 4, new[] { "/plex/a/e1.mkv" }, 1, Ts("2026-02-10T20:00:00+00:00")));
+        _h.Plex.Items.Add(new PlexItem("rk2", 4, new[] { "/plex/a/e1.mkv" }, 1, Ts("2026-02-12T20:00:00+00:00")));
+        _h.AddPlay("rk1", "2026-02-10T20:00:00+00:00");
+        _h.AddPlay("rk2", "2026-02-12T20:00:00+00:00");
+        await _h.Run(scope: new RunScope(RatingKeys: new HashSet<string> { "rk2" }));
+        Assert.Equal((1, Ts("2026-02-10T20:00:00+00:00")), Assert.Single(_h.Shoko.Writes));
+    }
+
+    [Fact]
+    public async Task RuleAndFileScopesLimitWritesOnly()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        _h.NewWatch(2, 1002, 52, "rk2");
+        var result = await _h.Run(scope: new RunScope(FileId: 2));
+        Assert.Equal([2], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.Equal(["rk2"], Rows(result).Select(r => r["rating_key"])); // only executable writes are filtered; reports stay
+        Assert.DoesNotContain("applied", (await _h.Run(scope: new RunScope(Rules: new HashSet<Rule> { Rule.R1 }))).Counts.Keys);
+        Assert.Single(_h.Shoko.Writes);
+    }
+
+    // S11 -------------------------------------------------------------------------------------------------------
+    [Fact]
+    public async Task S11PlanRunReportsDryRunAndWritesNothing()
+    {
+        _h.NewWatch();
+        _h.Shoko.MyList.Add(Ml(2002, 60, "2026-02-01T10:00:00+00:00"));
+        _h.AddFile(2, 2002, 60, "/shoko/b/e1.mkv");
+        _h.AddItem("rk9", "/plex/b/e1.mkv");
+        var result = await _h.Run(apply: false);
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Empty(_h.Plex.Scrobbles);
+        var statuses = Reasons(result).Select(r => (r.Rule, r.Status));
+        Assert.Contains(("R2", "dry_run"), statuses);
+        Assert.Contains(("R1", "dry_run"), statuses);
+        Assert.False(_h.Ledger.SeenSuccess(ActionKind.SetFileWatched, 1));
+        Assert.Empty(_h.Ledger.R1MarkedKeys()); // a plan never leaves a ledger row
+        Assert.Equal("plan", Storage.ReportWriter.LoadRunMeta(Path.ChangeExtension(result.ReportPath, ".json"))!.Mode);
+    }
+
+    // R2b ordering ----------------------------------------------------------------------------------------------
+    private void TwoFilesOneEpisode()
+    {
+        _h.Shoko.MyList.AddRange([Ml(11, 50), Ml(12, 50)]);
+        _h.AddFile(1, 11, 50, "/shoko/a/e1.mkv");
+        _h.AddFile(2, 12, 50, "/shoko/a/e1b.mkv");
+        _h.AddItem("rk1", "/plex/a/e1.mkv", 1, "2026-02-10T20:00:00+00:00");
+        _h.AddPlay("rk1", "2026-02-10T20:00:00+00:00");
+        _h.AddItem("rk2", "/plex/a/e1b.mkv", 1, "2026-02-12T20:00:00+00:00");
+        _h.AddPlay("rk2", "2026-02-12T20:00:00+00:00");
+    }
+
+    [Fact]
+    public async Task R2bRunsAfterItsR2Prerequisite()
+    {
+        TwoFilesOneEpisode();
+        var result = await _h.Run();
+        Assert.Equal([1, 2], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.Contains(("R2b", "applied", "rewatch_new_release", ""), Reasons(result));
+    }
+
+    [Fact]
+    public async Task R2bIsSkippedWhenItsPrerequisiteDidNotApply()
+    {
+        TwoFilesOneEpisode();
+        _h.Shoko.Live[1] = _h.Shoko.Files[1] with { ManualLink = true };
+        var result = await _h.Run();
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Contains(("R2b", "skipped", "rewatch_new_release", "prerequisite_not_applied"), Reasons(result));
+    }
+
+    [Fact]
+    public void ExecutionOrderPutsR1ThenR2ThenR2b()
+    {
+        ReconcileAction Act(ActionKind kind, Rule rule) =>
+            new(kind, rule, "rk", 1, 1, EquatableArray<int>.Empty, Ts("2026-01-01T00:00:00+00:00"), "x");
+        var ordered = ReconcileRunner.ExecutionOrder(
+            [Act(ActionKind.SetFileWatched, Rule.R2b), Act(ActionKind.Report, Rule.R4), Act(ActionKind.SetFileWatched, Rule.R2), Act(ActionKind.MarkPlexPlayed, Rule.R1)],
+            RunScope.Full);
+        Assert.Equal([Rule.R1, Rule.R2, Rule.R2b], ordered.Select(a => a.Rule));
+    }
+
+    // snapshot --------------------------------------------------------------------------------------------------
+    [Fact]
+    public async Task StaleSnapshotGatesR2AndWritesNothing()
+    {
+        _h.NewWatch();
+        _h.Shoko.Fresh = false;
+        var result = await _h.Run();
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Equal(SnapshotState.Stale, result.Snapshot);
+        Assert.Contains(("R4", "reported", "stale_snapshot", ""), Reasons(result));
+    }
+
+    [Fact]
+    public async Task UnavailableSnapshotPlansNothingAndNeverTouchesPlex()
+    {
+        _h.NewWatch();
+        _h.Shoko.Unavailable = true;
+        var result = await _h.Run();
+        Assert.Equal(SnapshotState.Unavailable, result.Snapshot);
+        Assert.Equal(1, result.Counts["snapshot_unavailable"]);
+        Assert.Equal(0, _h.Plex.Reads);
+        Assert.Empty(Rows(result));
+        Assert.Equal("unavailable", Storage.ReportWriter.LoadRunMeta(Path.ChangeExtension(result.ReportPath, ".json"))!.Snapshot);
+    }
+
+    // graceful cancellation -------------------------------------------------------------------------------------
+    [Fact]
+    public async Task CancellationBetweenWritesSkipsTheRestAsShutdown()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        _h.NewWatch(2, 1002, 52, "rk2");
+        using var cts = new CancellationTokenSource();
+        _h.Shoko.OnWrite = _ => cts.Cancel(); // shutdown arrives while the first write is in flight
+        var result = await _h.Run(ct: (CancellationToken?)cts.Token);
+        Assert.Single(_h.Shoko.Writes); // the in-flight write completed
+        Assert.Equal(1, result.Counts["applied"]);
+        Assert.Equal(1, result.Counts["skipped"]);
+        Assert.Contains(("R2", "skipped", "new_watch", "shutdown"), Reasons(result));
+        Assert.True(File.Exists(result.ReportPath)); // the report is still published
+        Assert.Single(_h.Ledger.AppliedSets()); // the skipped one has no ledger row and is re-planned next run
+    }
+
+    [Fact]
+    public async Task CancellationDuringAScrobbleNeverLeavesAPendingRow()
+    {
+        AnidbWatched();
+        _h.Shoko.MyList.Add(Ml(2002, 60, "2026-02-01T10:00:00+00:00"));
+        _h.AddFile(2, 2002, 60, "/shoko/b/e1.mkv");
+        _h.AddItem("rk2", "/plex/b/e1.mkv");
+        using var cts = new CancellationTokenSource();
+        _h.Plex.OnScrobble = _ => cts.Cancel();
+        var result = await _h.Run(ct: (CancellationToken?)cts.Token);
+        Assert.Single(_h.Plex.Scrobbles);
+        Assert.Equal(1, result.Counts["applied"]);
+        Assert.Equal(1, result.Counts["skipped"]);
+        var applied = _h.Plex.Scrobbles.Single();
+        Assert.True(_h.Ledger.SeenSuccess(ActionKind.MarkPlexPlayed, applied)); // finished, not pending
+    }
+
+    [Fact]
+    public async Task CancellationWhileReadingPlexWritesNothing()
+    {
+        _h.NewWatch();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _h.Run(ct: cts.Token));
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Empty(_h.Ledger.R1MarkedKeys());
+    }
+
+    [Fact]
+    public async Task ConcurrentRunsAreSerialized()
+    {
+        _h.NewWatch();
+        var running = 0;
+        var overlap = false;
+        _h.Shoko.OnWrite = _ =>
+        {
+            if (Interlocked.Increment(ref running) > 1)
+                overlap = true;
+            Thread.Sleep(50);
+            Interlocked.Decrement(ref running);
+        };
+        await Task.WhenAll(_h.Run(), _h.Run());
+        Assert.False(overlap);
+        Assert.Single(_h.Shoko.Writes); // the second run found the ledger row
+    }
+}

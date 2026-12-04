@@ -1,0 +1,162 @@
+using Moq;
+using Shoko.Abstractions.Metadata.Anidb.Enums;
+using Shoko.Abstractions.Metadata.Anidb.Models;
+using Shoko.Abstractions.Metadata.Anidb.Services;
+using Shoko.Abstractions.User;
+using Shoko.Abstractions.User.Enums;
+using Shoko.Abstractions.User.Services;
+using Shoko.Abstractions.User.Update;
+using Shoko.Abstractions.Video;
+using Shoko.Abstractions.Video.Release;
+using Shoko.Abstractions.Video.Services;
+using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Shoko;
+using static Shoko.Plugin.PlexReconciler.Tests.RunnerHarness;
+
+namespace Shoko.Plugin.PlexReconciler.Tests;
+
+public sealed class ShokoAdapterTests
+{
+    private readonly PlexReconcilerConfig _config = new();
+
+    private ShokoSnapshotReader Reader(Mock<IMylistService> mylist, Mock<IVideoService> videos, DateTimeOffset? now = null) =>
+        new(videos.Object, mylist.Object, new FakeSettings(_config), new FixedTime(now ?? Now));
+
+    private static Mock<IVideo> Video(int id, string path, int? fid = 123, bool manual = false)
+    {
+        var file = new Mock<IVideoFile>();
+        file.SetupGet(f => f.Path).Returns(path);
+        var xref = new Mock<IVideoCrossReference>();
+        xref.SetupGet(x => x.AnidbEpisodeID).Returns(50);
+        xref.SetupGet(x => x.AnidbAnimeID).Returns(7);
+        var release = new Mock<IReleaseInfo>();
+        release.SetupGet(r => r.ProviderName).Returns("AniDB");
+        release.SetupGet(r => r.ID).Returns(fid?.ToString() ?? "");
+        var group = new Mock<IReleaseGroup>();
+        group.SetupGet(g => g.ShortName).Returns("GRP");
+        release.SetupGet(r => r.Group).Returns(group.Object);
+        var video = new Mock<IVideo>();
+        video.SetupGet(v => v.LocalID).Returns(id);
+        video.SetupGet(v => v.IsManuallyLinked).Returns(manual);
+        video.SetupGet(v => v.ImportedAt).Returns(new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        video.SetupGet(v => v.Files).Returns([file.Object]);
+        video.SetupGet(v => v.CrossReferences).Returns([xref.Object]);
+        video.SetupGet(v => v.ReleaseInfo).Returns(release.Object);
+        return video;
+    }
+
+    private static Mock<IMylistService> Mylist(params MylistEntry[] entries)
+    {
+        var mylist = new Mock<IMylistService>();
+        mylist.Setup(m => m.GetEntriesAsync(It.IsAny<MylistFetchMode>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(entries);
+        return mylist;
+    }
+
+    [Fact]
+    public async Task ReadsFilesAndMyListIntoTheDomainModel()
+    {
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetAllVideos()).Returns([Video(1, "/shoko/a/e1.mkv").Object]);
+        var mylist = Mylist(new MylistEntry { FileID = 123, EpisodeID = 50, AnimeID = 7, IsViewed = true, ViewedAt = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc) });
+
+        var snapshot = await Reader(mylist, videos).ReadAsync(TestContext.Current.CancellationToken);
+
+        var file = Assert.Single(snapshot.Files);
+        Assert.Equal(1, file.VideoId);
+        Assert.Equal(123, file.AniDBFileId);
+        Assert.Equal([50], file.EpisodeIds);
+        Assert.False(file.ManualLink);
+        Assert.Equal(["/shoko/a/e1.mkv"], file.AbsolutePaths);
+        Assert.Equal(7, file.AnimeId);
+        Assert.Equal("GRP", file.ReleaseGroup);
+        Assert.True(snapshot.Index.FidWatched(123));
+        Assert.True(snapshot.Fresh);
+    }
+
+    [Fact]
+    public async Task EmptyMyListIsNeverFetchedSoStale()
+    {
+        var snapshot = await Reader(Mylist(), new Mock<IVideoService>()).ReadAsync(TestContext.Current.CancellationToken);
+        Assert.Null(snapshot.FetchedAt);
+        Assert.False(snapshot.Fresh);
+    }
+
+    [Fact]
+    public async Task MyListFailureBecomesShokoException()
+    {
+        var mylist = new Mock<IMylistService>();
+        mylist.Setup(m => m.GetEntriesAsync(It.IsAny<MylistFetchMode>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("boom"));
+        await Assert.ThrowsAsync<ShokoException>(() => Reader(mylist, new Mock<IVideoService>()).ReadAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void UnrecognisedReleaseHasNoFid()
+    {
+        var video = Video(1, "/x.mkv", fid: null);
+        Assert.Null(ShokoSnapshotReader.ToEntry(video.Object).AniDBFileId);
+    }
+
+    [Fact]
+    public void GetVideoRereadsLiveAndIsNullWhenGone()
+    {
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetVideoByID(1)).Returns(Video(1, "/shoko/a/e1.mkv", manual: true).Object);
+        var reader = Reader(Mylist(), videos);
+        Assert.True(reader.GetVideo(1)!.ManualLink);
+        Assert.Null(reader.GetVideo(2));
+    }
+
+    // watch writer ----------------------------------------------------------------------------------------------
+    private static (ShokoWatchWriter Writer, Mock<IUserDataService> Data, Mock<IUser> Admin) Writer(PlexReconcilerConfig config)
+    {
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetVideoByID(1)).Returns(Video(1, "/x.mkv").Object);
+        var admin = new Mock<IUser>();
+        admin.SetupGet(u => u.LocalID).Returns(2);
+        admin.SetupGet(u => u.IsAdmin).Returns(true);
+        var plain = new Mock<IUser>();
+        plain.SetupGet(u => u.LocalID).Returns(1);
+        var users = new Mock<IUserService>();
+        users.Setup(u => u.GetUsers()).Returns([plain.Object, admin.Object]);
+        users.Setup(u => u.GetUserByID(1)).Returns(plain.Object);
+        var data = new Mock<IUserDataService>();
+        return (new ShokoWatchWriter(videos.Object, data.Object, users.Object, new FakeSettings(config)), data, admin);
+    }
+
+    [Fact]
+    public async Task WriteTruncatesToWholeSecondsUtcForTheFirstAdmin()
+    {
+        var (writer, data, admin) = Writer(_config);
+        VideoUserDataUpdate? saved = null;
+        data.Setup(d => d.SaveVideoUserData(It.IsAny<IVideo>(), It.IsAny<IUser>(), It.IsAny<VideoUserDataUpdate>(), It.IsAny<VideoUserDataSaveReason>(), It.IsAny<bool>()))
+            .Callback<IVideo, IUser, VideoUserDataUpdate, VideoUserDataSaveReason, bool>((_, user, update, _, _) =>
+            {
+                Assert.Same(admin.Object, user);
+                saved = update;
+            })
+            .ReturnsAsync((IVideoUserData)null!);
+
+        await writer.WriteWatchedAsync(1, new DateTimeOffset(2026, 2, 10, 20, 0, 0, 987, TimeSpan.FromHours(1)), TestContext.Current.CancellationToken);
+
+        Assert.Equal(new DateTime(2026, 2, 10, 19, 0, 0, DateTimeKind.Utc), saved!.LastPlayedAt);
+    }
+
+    [Fact]
+    public void ConfiguredUserOverridesTheAdminDefault()
+    {
+        _config.ShokoUserId = 1;
+        var (writer, data, _) = Writer(_config);
+        var plainData = new Mock<IVideoUserData>();
+        plainData.SetupGet(d => d.PlaybackCount).Returns(3);
+        data.Setup(d => d.GetVideoUserData(It.IsAny<IVideo>(), It.Is<IUser>(u => u.LocalID == 1))).Returns(plainData.Object);
+        var stats = writer.ReadStats(1);
+        Assert.Equal(3, stats.WatchedCount);
+        Assert.True(stats.Watched);
+    }
+
+    [Fact]
+    public void UnknownVideoIsAShokoException() =>
+        Assert.Throws<ShokoException>(() => Writer(_config).Writer.ReadStats(99));
+}

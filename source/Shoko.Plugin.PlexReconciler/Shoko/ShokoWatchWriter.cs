@@ -1,0 +1,85 @@
+using Shoko.Abstractions.User;
+using Shoko.Abstractions.User.Enums;
+using Shoko.Abstractions.User.Services;
+using Shoko.Abstractions.User.Update;
+using Shoko.Abstractions.Video.Services;
+using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Domain;
+
+namespace Shoko.Plugin.PlexReconciler.Shoko;
+
+/// <summary>
+/// <see cref="IUserDataService"/> adapter: reads and writes one video's watch data for the configured user
+/// (<c>ShokoUserId</c>, else the first admin). Never overwrites: the runner reads <see cref="ReadStats"/> first and
+/// skips a watched video, this class only writes what it is told.
+/// </summary>
+public sealed class ShokoWatchWriter(
+    IVideoService videos,
+    IUserDataService userData,
+    IUserService users,
+    IReconcileSettings settings) : IShokoWatchWriter
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, int> _writing = new();
+
+    /// <summary>
+    /// True while this writer is saving the video: the <c>VideoUserDataSaved</c> event that save raises is the
+    /// reconciler's own and must not queue another run. (The event's reason cannot tell: Shoko only keeps
+    /// <c>Import</c> when an import source is given, which <c>SaveVideoUserData</c> has no parameter for.)
+    /// </summary>
+    public bool IsWriting(int videoId) => _writing.ContainsKey(videoId);
+
+    public ShokoUserStats ReadStats(int videoId)
+    {
+        var (video, user) = Resolve(videoId);
+        var data = userData.GetVideoUserData(video, user);
+        return data is null ? new ShokoUserStats(0, null) : new ShokoUserStats(data.PlaybackCount, data.LastPlayedAt is { } at ? Utc(at) : null);
+    }
+
+    public async Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct)
+    {
+        var (video, user) = Resolve(videoId);
+        var update = new VideoUserDataUpdate
+        {
+            PlaybackCount = 1,
+            LastPlayedAt = TruncateToSeconds(when).UtcDateTime,
+        };
+        _writing.AddOrUpdate(videoId, 1, (_, n) => n + 1);
+        try
+        {
+            await userData.SaveVideoUserData(video, user, update, VideoUserDataSaveReason.None, updateStatsNow: true).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new ShokoException($"saving watch data failed ({ex.GetType().Name})", ex);
+        }
+        finally
+        {
+            if (_writing.AddOrUpdate(videoId, 0, (_, n) => n - 1) <= 0)
+                _writing.TryRemove(new KeyValuePair<int, int>(videoId, 0));
+        }
+    }
+
+    /// <summary>Shoko stores whole seconds; the audit trail records exactly what was written.</summary>
+    public static DateTimeOffset TruncateToSeconds(DateTimeOffset value)
+    {
+        var utc = value.UtcDateTime;
+        return new DateTimeOffset(utc.AddTicks(-(utc.Ticks % TimeSpan.TicksPerSecond)), TimeSpan.Zero);
+    }
+
+    private (global::Shoko.Abstractions.Video.IVideo Video, IUser User) Resolve(int videoId)
+    {
+        var video = videos.GetVideoByID(videoId) ?? throw new ShokoException($"video {videoId} not found");
+        return (video, ResolveUser());
+    }
+
+    private IUser ResolveUser()
+    {
+        if (settings.Current.ShokoUserId is { } id)
+            return users.GetUserByID(id) ?? throw new ShokoException($"Shoko user {id} not found");
+        var all = users.GetUsers().OrderBy(u => u.LocalID).ToList();
+        return all.FirstOrDefault(u => u.IsAdmin) ?? all.FirstOrDefault() ?? throw new ShokoException("no Shoko user");
+    }
+
+    private static DateTimeOffset Utc(DateTime value) =>
+        new(value.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : value.ToUniversalTime());
+}
