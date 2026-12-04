@@ -16,6 +16,8 @@ internal sealed class FixedTime(DateTimeOffset now) : TimeProvider
 internal sealed class FakeSettings(PlexReconcilerConfig config) : IReconcileSettings
 {
     public PlexReconcilerConfig Current => config;
+
+    public void Update(Action<PlexReconcilerConfig> change) => change(config);
 }
 
 /// <summary>Plex double: items and history in, scrobbles out. <see cref="OnScrobble"/> runs before the scrobble lands.</summary>

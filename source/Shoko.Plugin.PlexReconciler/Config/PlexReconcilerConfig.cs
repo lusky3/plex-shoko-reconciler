@@ -51,10 +51,26 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration
 public interface IReconcileSettings
 {
     PlexReconcilerConfig Current { get; }
+
+    /// <summary>Applies <paramref name="change"/> to the live settings and persists the result.</summary>
+    void Update(Action<PlexReconcilerConfig> change);
 }
 
 /// <summary>Settings straight from Shoko's configuration provider, so edits in the UI apply to the next run.</summary>
 public sealed class ProviderReconcileSettings(ConfigurationProvider<PlexReconcilerConfig> provider) : IReconcileSettings
 {
+    private readonly object _gate = new();
+
     public PlexReconcilerConfig Current => provider.Load(copy: false);
+
+    public void Update(Action<PlexReconcilerConfig> change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        lock (_gate)
+        {
+            var config = provider.Load(copy: true);
+            change(config);
+            provider.Save(config);
+        }
+    }
 }

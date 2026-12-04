@@ -367,7 +367,10 @@ public sealed class ScenarioTests : IDisposable
             .Where(l => Write.IsMatch(l.Line) && !l.Line.TrimStart().StartsWith("//", StringComparison.Ordinal) && !l.Line.Contains("///"))
             .Select(l => l.Where)
             .ToList();
-        Assert.All(writes, w => Assert.True(w.Contains("SaveVideoUserData") || w.Contains("scrobble"), w));
+        // plus the plex.tv PIN creation (an account-link POST, not watch state)
+        Assert.All(writes, w => Assert.True(
+            w.Contains("SaveVideoUserData") || w.Contains("scrobble") || w.StartsWith("PlexOAuthClient.cs:", StringComparison.Ordinal),
+            w));
     }
 
     // 14/15 -----------------------------------------------------------------------------------------------------

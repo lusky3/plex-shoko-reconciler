@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Shoko.Abstractions.Config;
@@ -12,6 +13,7 @@ using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
 using Shoko.Plugin.PlexReconciler.Shoko;
 using Shoko.Plugin.PlexReconciler.Storage;
+using Shoko.Plugin.PlexReconciler.Web;
 
 namespace Shoko.Plugin.PlexReconciler;
 
@@ -19,7 +21,7 @@ namespace Shoko.Plugin.PlexReconciler;
 /// Plugin entry point. Shoko instantiates it twice through the public parameterless constructor (discovery, then
 /// load), so it holds no state; everything lives in the services registered here.
 /// </summary>
-public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration
+public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration, IPluginApplicationRegistration
 {
     /// <summary>Must match the <c>id</c> in <c>manifest.json</c>.</summary>
     public static readonly Guid PluginId = new("d043353b-3a04-449b-9dd8-71d7c039987b");
@@ -42,6 +44,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration
             var config = sp.GetRequiredService<IReconcileSettings>().Current;
             return new PlexConnection(config.PlexUrl, config.PlexToken, config.PlexClientIdentifier);
         });
+        services.AddPlexOAuthClient();
         services.AddSingleton(_ => new LedgerStore(Path.Combine(dataDirectory, "ledger.sqlite")));
         services.AddSingleton(sp => new ReportWriter(
             Path.Combine(dataDirectory, "reports"),
@@ -55,6 +58,9 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration
         services.AddSingleton<ReconcileWorker>();
         services.AddHostedService(sp => sp.GetRequiredService<ReconcileWorker>());
     }
+
+    public static void RegisterServices(IApplicationBuilder application, IApplicationPaths applicationPaths) =>
+        application.UseEndpoints(endpoints => endpoints.MapPxarEndpoints());
 
     public void Setup(IServiceProvider serviceProvider)
     {
