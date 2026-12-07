@@ -246,6 +246,21 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task PollOfAnExpiredPinSaysSoWithAStableCode()
+    {
+        await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
+        _oauth.PinGone = true;
+
+        var response = await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin");
+
+        await AssertError(response, HttpStatusCode.Gone, "pin_expired");
+        var body = await Json(response);
+        Assert.False(body.GetProperty("linked").GetBoolean());
+        Assert.True(body.GetProperty("expired").GetBoolean());
+        Assert.Equal("", _config.PlexToken);
+    }
+
+    [Fact]
     public async Task PollWithoutAPinIdIsABadRequest() =>
         await AssertError(await Send(HttpMethod.Get, "/pxar/auth/plex/poll", "admin"), HttpStatusCode.BadRequest, "pin_id_required");
 

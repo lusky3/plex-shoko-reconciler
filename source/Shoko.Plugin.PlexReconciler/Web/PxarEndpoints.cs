@@ -94,6 +94,9 @@ public static class PxarEndpoints
             {
                 PlexLinkState.Linked => Results.Json(new { linked = true }),
                 PlexLinkState.Pending => Results.Json(new { linked = false }),
+                PlexLinkState.Expired => Results.Json(
+                    new { linked = false, expired = true, code = "pin_expired", error = "the link request expired; start the link again" },
+                    statusCode: StatusCodes.Status410Gone),
                 _ => Error(StatusCodes.Status409Conflict, "unknown_pin", "pinId is not the pending link request; start the link again"),
             };
         }

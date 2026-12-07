@@ -4,7 +4,7 @@ namespace Shoko.Plugin.PlexReconciler.Plex;
 
 public sealed record PlexSection(int Key, string Title, string Type);
 
-public sealed class PlexException(string message, Exception? inner = null) : Exception(message, inner);
+public class PlexException(string message, Exception? inner = null) : Exception(message, inner);
 
 public interface IPlexClient
 {

@@ -5,7 +5,8 @@ namespace Shoko.Plugin.PlexReconciler.Web;
 
 /// <summary>A plex.tv PIN this server started and is waiting on.</summary>
 /// <param name="CreatedAt">When the PIN was started.</param>
-public sealed record PendingPlexLink(long PinId, string Code, string AuthUrl, DateTimeOffset CreatedAt);
+/// <param name="ExpiresAt">When it stops being pending: plex.tv's expiry, at most <see cref="PlexLinkService.PinLifetime"/> away.</param>
+public sealed record PendingPlexLink(long PinId, string Code, string AuthUrl, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt);
 
 /// <summary>What <see cref="PlexLinkService.CompleteAsync"/> found.</summary>
 public enum PlexLinkState
@@ -16,8 +17,11 @@ public enum PlexLinkState
     /// <summary>The PIN was approved and its token is stored.</summary>
     Linked,
 
-    /// <summary>The PIN is not the one this server is waiting on (never started here, replaced, expired or unlinked).</summary>
+    /// <summary>The PIN is not the one this server is waiting on (never started here, replaced or unlinked).</summary>
     UnknownPin,
+
+    /// <summary>The PIN was the pending one and ran out of time, here or on plex.tv. A new one has to be started.</summary>
+    Expired,
 }
 
 /// <summary>
@@ -33,6 +37,7 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
     private readonly Lock _gate = new();
     private PendingPlexLink? _pending;
     private long? _linkedPinId;
+    private long? _expiredPinId;
 
     /// <summary>True when a Plex token is stored.</summary>
     public bool IsLinked => !string.IsNullOrEmpty(settings.Current.PlexToken);
@@ -50,9 +55,16 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
     /// <summary>Call with <see cref="_gate"/> held.</summary>
     private PendingPlexLink? Live()
     {
-        if (_pending is { } pending && clock.GetUtcNow() - pending.CreatedAt > PinLifetime)
-            _pending = null;
+        if (_pending is { } pending && clock.GetUtcNow() > pending.ExpiresAt)
+            Expire(pending.PinId);
         return _pending;
+    }
+
+    /// <summary>Call with <see cref="_gate"/> held.</summary>
+    private void Expire(long pinId)
+    {
+        _pending = null;
+        _expiredPinId = pinId;
     }
 
     /// <summary>The stored client identifier; a missing one is generated and saved first.</summary>
@@ -72,19 +84,33 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
     public async Task<PendingPlexLink> StartAsync(CancellationToken ct = default)
     {
         var pin = await oauth.StartPinAsync(EnsureClientIdentifier(), ct).ConfigureAwait(false);
-        var pending = new PendingPlexLink(pin.PinId, pin.Code, pin.AuthUrl, clock.GetUtcNow());
+        var now = clock.GetUtcNow();
+        var pending = new PendingPlexLink(pin.PinId, pin.Code, pin.AuthUrl, now, Deadline(pin, now));
         lock (_gate)
         {
             _pending = pending;
             _linkedPinId = null;
+            _expiredPinId = null;
         }
         return pending;
+    }
+
+    /// <summary>The earliest of plex.tv's expiry and <see cref="PinLifetime"/> from now.</summary>
+    private static DateTimeOffset Deadline(PlexPin pin, DateTimeOffset now)
+    {
+        var deadline = now + PinLifetime;
+        if (pin.ExpiresAt is { } at && at < deadline)
+            deadline = at;
+        if (pin.ExpiresIn is { } span && now + span < deadline)
+            deadline = now + span;
+        return deadline;
     }
 
     /// <summary>
     /// Asks plex.tv whether the pending PIN was approved and, if so, stores its token and clears the PIN. A
     /// <paramref name="pinId"/> other than the pending one is refused without calling plex.tv. Asking again for the
-    /// PIN that was just linked reports <see cref="PlexLinkState.Linked"/>.
+    /// PIN that was just linked reports <see cref="PlexLinkState.Linked"/>. A pending PIN that ran out of time, here
+    /// or on plex.tv, is forgotten and reports <see cref="PlexLinkState.Expired"/>.
     /// </summary>
     /// <exception cref="PlexException">plex.tv could not be reached; the PIN stays pending.</exception>
     public async Task<PlexLinkState> CompleteAsync(long pinId, CancellationToken ct = default)
@@ -94,10 +120,24 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
             if (_linkedPinId == pinId)
                 return PlexLinkState.Linked;
             if (Live()?.PinId != pinId)
-                return PlexLinkState.UnknownPin;
+                return _expiredPinId == pinId ? PlexLinkState.Expired : PlexLinkState.UnknownPin;
         }
 
-        var token = await oauth.PollPinAsync(pinId, settings.Current.PlexClientIdentifier, ct).ConfigureAwait(false);
+        string? token;
+        try
+        {
+            token = await oauth.PollPinAsync(pinId, settings.Current.PlexClientIdentifier, ct).ConfigureAwait(false);
+        }
+        catch (PlexPinExpiredException)
+        {
+            lock (_gate)
+            {
+                if (_pending?.PinId != pinId)
+                    return PlexLinkState.UnknownPin;
+                Expire(pinId);
+                return PlexLinkState.Expired;
+            }
+        }
         if (string.IsNullOrEmpty(token))
             return PlexLinkState.Pending;
 
@@ -122,6 +162,7 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
         {
             _pending = null;
             _linkedPinId = null;
+            _expiredPinId = null;
             settings.Update(c => c.PlexToken = "");
         }
     }

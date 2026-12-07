@@ -70,6 +70,70 @@ public sealed class PlexOAuthClientTests
     }
 
     [Fact]
+    public async Task PollOfAPinPlexNoLongerKnowsThrowsPinExpired()
+    {
+        var (client, _) = Make("""{"errors":[{"code":1020,"message":"Code not found or expired"}]}""", HttpStatusCode.NotFound);
+
+        var ex = await Assert.ThrowsAsync<PlexPinExpiredException>(
+            () => client.PollPinAsync(7, "cid", TestContext.Current.CancellationToken));
+
+        Assert.IsAssignableFrom<PlexException>(ex);
+        Assert.Equal("plex.tv GET api/v2/pins/7 failed with HTTP 404", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    public async Task PollFailuresOtherThan404AreNotPinExpired(HttpStatusCode status)
+    {
+        var (client, _) = Make("{}", status);
+
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.PollPinAsync(7, "cid", TestContext.Current.CancellationToken));
+
+        Assert.IsNotType<PlexPinExpiredException>(ex);
+    }
+
+    [Fact]
+    public async Task A404OutsideThePinPollIsAPlainFailure()
+    {
+        var (client, _) = Make("{}", HttpStatusCode.NotFound);
+
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.GetResourcesAsync("tok", "cid", TestContext.Current.CancellationToken));
+
+        Assert.IsNotType<PlexPinExpiredException>(ex);
+    }
+
+    [Fact]
+    public async Task StartPinReturnsTheExpiryPlexSupplies()
+    {
+        var (client, _) = Make("""{"id":1,"code":"C","expiresIn":1800,"expiresAt":"2026-03-01T12:30:00Z"}""");
+
+        var pin = await client.StartPinAsync("cid", TestContext.Current.CancellationToken);
+
+        Assert.Equal(TimeSpan.FromMinutes(30), pin.ExpiresIn);
+        Assert.Equal(new DateTimeOffset(2026, 3, 1, 12, 30, 0, TimeSpan.Zero), pin.ExpiresAt);
+    }
+
+    [Theory]
+    [InlineData("""{"id":1,"code":"C"}""")]
+    [InlineData("""{"id":1,"code":"C","expiresIn":"soon","expiresAt":42}""")]
+    [InlineData("""{"id":1,"code":"C","expiresIn":-5,"expiresAt":"not a date"}""")]
+    [InlineData("""{"id":1,"code":"C","expiresIn":null,"expiresAt":null}""")]
+    public async Task StartPinWithoutAUsableExpiryStillStarts(string body)
+    {
+        var (client, _) = Make(body);
+
+        var pin = await client.StartPinAsync("cid", TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, pin.PinId);
+        Assert.Null(pin.ExpiresIn);
+        Assert.Null(pin.ExpiresAt);
+    }
+
+    [Fact]
     public async Task ResourcesSendTokenAndKeepOnlyServers()
     {
         var (client, handler) = Make("""

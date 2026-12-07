@@ -18,6 +18,13 @@ public sealed class PlexLinkServiceTests
         public List<(long PinId, string ClientId)> Polls { get; } = [];
         public bool Fail { get; set; }
 
+        /// <summary>PINs plex.tv answers 404 for.</summary>
+        public HashSet<long> Gone { get; } = [];
+
+        /// <summary>The expiry plex.tv reports for the next PIN.</summary>
+        public TimeSpan? ExpiresIn { get; set; }
+        public DateTimeOffset? ExpiresAt { get; set; }
+
         /// <summary>When set, a poll waits here before answering, so a test can change the link state mid-poll.</summary>
         public Task? HoldPoll { get; set; }
 
@@ -27,7 +34,11 @@ public sealed class PlexLinkServiceTests
                 throw new PlexException("plex.tv POST failed");
             StartedWith.Add(clientId);
             var id = _nextPin++;
-            return Task.FromResult(new PlexPin(id, "CODE" + id, PlexOAuthClient.BuildAuthUrl(clientId, "CODE" + id)));
+            return Task.FromResult(new PlexPin(id, "CODE" + id, PlexOAuthClient.BuildAuthUrl(clientId, "CODE" + id))
+            {
+                ExpiresIn = ExpiresIn,
+                ExpiresAt = ExpiresAt,
+            });
         }
 
         public async Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default)
@@ -37,6 +48,8 @@ public sealed class PlexLinkServiceTests
                 await hold.WaitAsync(ct);
             if (Fail)
                 throw new PlexException("plex.tv GET failed");
+            if (Gone.Contains(pinId))
+                throw new PlexPinExpiredException("plex.tv GET failed with HTTP 404");
             return Approved.GetValueOrDefault(pinId);
         }
 
@@ -176,8 +189,62 @@ public sealed class PlexLinkServiceTests
         _time.Advance(TimeSpan.FromSeconds(1));
 
         Assert.Null(_link.Pending);
-        Assert.Equal(PlexLinkState.UnknownPin, await _link.CompleteAsync(pending.PinId, Ct));
+        Assert.Equal(PlexLinkState.Expired, await _link.CompleteAsync(pending.PinId, Ct));
         Assert.Equal("", _config.PlexToken);
+        Assert.Empty(_oauth.Polls);
+    }
+
+    [Fact]
+    public async Task APinPlexNoLongerKnowsIsExpiredAndForgotten()
+    {
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Gone.Add(pending.PinId);
+
+        Assert.Equal(PlexLinkState.Expired, await _link.CompleteAsync(pending.PinId, Ct));
+
+        Assert.Null(_link.Pending);
+        Assert.Equal("", _config.PlexToken);
+        Assert.Equal(PlexLinkState.Expired, await _link.CompleteAsync(pending.PinId, Ct));
+        Assert.Single(_oauth.Polls);
+    }
+
+    [Fact]
+    public async Task ANewStartForgetsTheExpiredPin()
+    {
+        var first = await _link.StartAsync(Ct);
+        _oauth.Gone.Add(first.PinId);
+        await _link.CompleteAsync(first.PinId, Ct);
+
+        var second = await _link.StartAsync(Ct);
+
+        Assert.Equal(PlexLinkState.UnknownPin, await _link.CompleteAsync(first.PinId, Ct));
+        Assert.Equal(PlexLinkState.Pending, await _link.CompleteAsync(second.PinId, Ct));
+    }
+
+    [Fact]
+    public async Task ThePendingPinExpiresWhenPlexSaysItDoesIfThatIsSooner()
+    {
+        _oauth.ExpiresIn = TimeSpan.FromMinutes(10);
+        var byDuration = await _link.StartAsync(Ct);
+        Assert.Equal(Start.AddMinutes(10), byDuration.ExpiresAt);
+
+        _oauth.ExpiresIn = null;
+        _oauth.ExpiresAt = Start.AddMinutes(5);
+        var byTime = await _link.StartAsync(Ct);
+        Assert.Equal(Start.AddMinutes(5), byTime.ExpiresAt);
+
+        _time.Advance(TimeSpan.FromMinutes(5) + TimeSpan.FromSeconds(1));
+        Assert.Null(_link.Pending);
+    }
+
+    [Fact]
+    public async Task AnExpiryFromPlexLaterThanThePinLifetimeIsCapped()
+    {
+        _oauth.ExpiresIn = TimeSpan.FromHours(6);
+
+        var pending = await _link.StartAsync(Ct);
+
+        Assert.Equal(Start + PlexLinkService.PinLifetime, pending.ExpiresAt);
     }
 
     [Fact]

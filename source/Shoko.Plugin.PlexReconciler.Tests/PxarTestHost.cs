@@ -38,6 +38,10 @@ internal sealed class FakePlexOAuth : IPlexOAuthClient
 
     public string? PollToken { get; set; }
     public bool Fail { get; set; }
+
+    /// <summary>plex.tv answers 404 for the PIN.</summary>
+    public bool PinGone { get; set; }
+    public TimeSpan? ExpiresIn { get; set; }
     public List<string> StartedWith { get; } = [];
     public List<long> Polled { get; } = [];
     public List<(string Token, string ClientId)> ResourceCalls { get; } = [];
@@ -49,12 +53,14 @@ internal sealed class FakePlexOAuth : IPlexOAuthClient
         if (Fail)
             throw new PlexException("plex.tv POST failed " + SecretInFailures);
         StartedWith.Add(clientId);
-        return Task.FromResult(new PlexPin(99, "CODE", PlexOAuthClient.BuildAuthUrl(clientId, "CODE")));
+        return Task.FromResult(new PlexPin(99, "CODE", PlexOAuthClient.BuildAuthUrl(clientId, "CODE")) { ExpiresIn = ExpiresIn });
     }
 
     public Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default)
     {
         Polled.Add(pinId);
+        if (PinGone)
+            throw new PlexPinExpiredException("plex.tv GET api/v2/pins/99 failed with HTTP 404");
         return Fail ? throw new PlexException("plex.tv GET failed " + SecretInFailures) : Task.FromResult(PollToken);
     }
 

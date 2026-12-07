@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 
@@ -36,13 +38,31 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
             || string.IsNullOrEmpty(codeEl.GetString()))
             throw new PlexException("plex.tv POST api/v2/pins returned an unexpected payload");
         var code = codeEl.GetString()!;
-        return new PlexPin(pinId, code, BuildAuthUrl(clientId, code));
+        return new PlexPin(pinId, code, BuildAuthUrl(clientId, code))
+        {
+            ExpiresAt = ExpiresAt(root),
+            ExpiresIn = ExpiresIn(root),
+        };
     }
+
+    private static DateTimeOffset? ExpiresAt(JsonElement pin) =>
+        pin.TryGetProperty("expiresAt", out var at) && at.ValueKind == JsonValueKind.String
+        && DateTimeOffset.TryParse(at.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var when)
+            ? when
+            : null;
+
+    private static TimeSpan? ExpiresIn(JsonElement pin) =>
+        pin.TryGetProperty("expiresIn", out var seconds) && seconds.ValueKind == JsonValueKind.Number
+        && seconds.TryGetInt32(out var value) && value > 0
+            ? TimeSpan.FromSeconds(value)
+            : null;
 
     public async Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default)
     {
+        // plex.tv answers 404 for a PIN that has expired, which is not the same as plex.tv being down.
         using var doc = await SendAsync(
-            HttpMethod.Get, $"api/v2/pins/{pinId.ToString(System.Globalization.CultureInfo.InvariantCulture)}", clientId, null, ct)
+            HttpMethod.Get, $"api/v2/pins/{pinId.ToString(CultureInfo.InvariantCulture)}", clientId, null, ct,
+            notFound: message => new PlexPinExpiredException(message))
             .ConfigureAwait(false);
         if (doc.RootElement.ValueKind == JsonValueKind.Object
             && doc.RootElement.TryGetProperty("authToken", out var token)
@@ -97,7 +117,8 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
         resource.TryGetProperty("owned", out var owned) && owned.ValueKind == JsonValueKind.True;
 
     private async Task<JsonDocument> SendAsync(
-        HttpMethod method, string path, string clientId, string? token, CancellationToken ct)
+        HttpMethod method, string path, string clientId, string? token, CancellationToken ct,
+        Func<string, PlexException>? notFound = null)
     {
         var label = $"plex.tv {method.Method} {path.Split('?')[0]}";
         if (PlexHeaders.HasNewline(clientId) || (token is not null && PlexHeaders.HasNewline(token)))
@@ -113,7 +134,12 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
         {
             using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
-                throw new PlexException($"{label} failed with HTTP {(int)response.StatusCode}");
+            {
+                var message = $"{label} failed with HTTP {((int)response.StatusCode).ToString(CultureInfo.InvariantCulture)}";
+                throw response.StatusCode == HttpStatusCode.NotFound && notFound is not null
+                    ? notFound(message)
+                    : new PlexException(message);
+            }
             await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             return await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
         }
