@@ -316,7 +316,7 @@ public class LedgerStore : IDisposable
     }
 
     private static string? JsonOrNull(IReadOnlyDictionary<string, object?>? value) =>
-        value is null ? null : PythonJson.Dumps(value.ToDictionary(kv => kv.Key, kv => kv.Value));
+        value is null ? null : PythonJson.Dumps(value);
 
     private long Insert(
         string runId,

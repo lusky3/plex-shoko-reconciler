@@ -1,23 +1,40 @@
-using System.Collections;
 using System.Globalization;
 using System.Text;
 
 namespace Shoko.Plugin.PlexReconciler.Storage;
 
 /// <summary>
-/// Writes JSON exactly like Python's <c>json.dumps(value, sort_keys=True)</c> (", " and ": " separators, ASCII
-/// only), so ledgers and run meta files stay byte-compatible with the PXAR container they replace.
+/// Writes a JSON object exactly like Python's <c>json.dumps(value, sort_keys=True)</c>, so ledgers and run meta files
+/// stay byte-compatible with the PXAR container they replace.
+/// <para>
+/// Covered: an object with string keys (sorted ordinally, <c>", "</c> and <c>": "</c> separators) whose values are
+/// <c>null</c>, <see cref="bool"/>, <see cref="string"/>, <see cref="int"/>, <see cref="long"/> or a list of
+/// strings. Output is ASCII only. That is everything the ledger audit columns and the run meta hold. Any other
+/// value throws <see cref="NotSupportedException"/>: floats, dates and nested objects each have Python formatting
+/// rules of their own, and writing them without those rules would break the byte parity unnoticed.
+/// </para>
 /// </summary>
 internal static class PythonJson
 {
-    public static string Dumps(object? value)
+    public static string Dumps(IReadOnlyDictionary<string, object?> value)
     {
         var sb = new StringBuilder();
-        Write(sb, value);
+        sb.Append('{');
+        var first = true;
+        foreach (var key in value.Keys.Order(StringComparer.Ordinal))
+        {
+            if (!first)
+                sb.Append(", ");
+            first = false;
+            WriteString(sb, key);
+            sb.Append(": ");
+            WriteValue(sb, value[key]);
+        }
+        sb.Append('}');
         return sb.ToString();
     }
 
-    private static void Write(StringBuilder sb, object? value)
+    private static void WriteValue(StringBuilder sb, object? value)
     {
         switch (value)
         {
@@ -30,64 +47,35 @@ internal static class PythonJson
             case string s:
                 WriteString(sb, s);
                 break;
-            case DateTimeOffset dto:
-                WriteString(sb, Domain.IsoTime.Utc(dto));
+            case int i:
+                sb.Append(i.ToString(CultureInfo.InvariantCulture));
                 break;
-            case int or long or short or byte or sbyte or uint or ulong or ushort:
-                sb.Append(Convert.ToString(value, CultureInfo.InvariantCulture));
+            case long l:
+                sb.Append(l.ToString(CultureInfo.InvariantCulture));
                 break;
-            case double or float or decimal:
-                WriteNumber(sb, Convert.ToDouble(value, CultureInfo.InvariantCulture));
-                break;
-            case IDictionary dict:
-                WriteObject(sb, dict);
-                break;
-            case IEnumerable items:
-                sb.Append('[');
-                var first = true;
-                foreach (var item in items)
-                {
-                    if (!first)
-                        sb.Append(", ");
-                    first = false;
-                    Write(sb, item);
-                }
-                sb.Append(']');
+            case IEnumerable<string> strings:
+                WriteStrings(sb, strings);
                 break;
             default:
-                throw new ArgumentException($"cannot serialize {value.GetType().Name} as JSON");
+                throw new NotSupportedException($"PythonJson cannot write a value of type {value.GetType().Name}");
         }
     }
 
-    private static void WriteObject(StringBuilder sb, IDictionary dict)
+    private static void WriteStrings(StringBuilder sb, IEnumerable<string> strings)
     {
-        var keys = dict.Keys.Cast<object>().Select(k => k as string ?? throw new ArgumentException("JSON keys must be strings"));
-        sb.Append('{');
+        sb.Append('[');
         var first = true;
-        foreach (var key in keys.Order(StringComparer.Ordinal))
+        foreach (var item in strings)
         {
             if (!first)
                 sb.Append(", ");
             first = false;
-            WriteString(sb, key);
-            sb.Append(": ");
-            Write(sb, dict[key]);
+            WriteString(sb, item);
         }
-        sb.Append('}');
+        sb.Append(']');
     }
 
-    private static void WriteNumber(StringBuilder sb, double number)
-    {
-        if (double.IsNaN(number))
-            sb.Append("NaN");
-        else if (double.IsInfinity(number))
-            sb.Append(number > 0 ? "Infinity" : "-Infinity");
-        else if (number == Math.Floor(number) && Math.Abs(number) < 1e16)
-            sb.Append(number.ToString("0.0", CultureInfo.InvariantCulture));
-        else
-            sb.Append(number.ToString("R", CultureInfo.InvariantCulture));
-    }
-
+    /// <summary>Python's <c>ensure_ascii</c> escaping: everything outside space to <c>~</c> becomes an escape.</summary>
     private static void WriteString(StringBuilder sb, string s)
     {
         sb.Append('"');
@@ -117,6 +105,7 @@ internal static class PythonJson
                     sb.Append("\\f");
                     break;
                 default:
+                    // Iterating UTF-16 code units writes a character outside the BMP as two escapes, as Python does.
                     if (c < 0x20 || c > 0x7e)
                         sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
                     else
