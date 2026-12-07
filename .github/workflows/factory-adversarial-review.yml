@@ -56,7 +56,7 @@ jobs:
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             {
               echo "### Cross-Model Adversarial Review Skipped"
-              echo "Repository secret \`GEMINI_API_KEY\` is not set. Adversarial reviews for this repository can be run via Antigravity (\`agy\`) inside T3 Code / Paperclip on \`agent-factory\`, or enabled here by adding \`GEMINI_API_KEY\` in Repository Settings -> Secrets and variables -> Actions."
+              echo "Repository secret \`GEMINI_API_KEY\` is not set. The adversarial review is skipped. Enable it by adding \`GEMINI_API_KEY\` in Repository Settings -> Secrets and variables -> Actions."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
