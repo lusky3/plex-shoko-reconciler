@@ -238,7 +238,7 @@ public sealed class ScenarioTests : IDisposable
         for (var i = 0; i < 2; i++)
             await Run(minutesLater: 15 * i);
         Assert.Empty(_h.Plex.Scrobbles);
-        Assert.All(_h.Shoko.Writes, w => Assert.True(w.When > DateTimeOffset.UnixEpoch));
+        Assert.Empty(_h.Shoko.Writes);
     }
 
     private static string SourceRoot()
