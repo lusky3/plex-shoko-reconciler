@@ -158,7 +158,7 @@ public sealed class PlexReconcilerConfigTests
             if (property.GetCustomAttribute<DisplayAttribute>() is not { } display)
                 continue;
             Assert.DoesNotContain("R2", display.Name);
-            Assert.DoesNotContain("—", display.Description);
+            Assert.DoesNotContain(((char)0x2014).ToString(), display.Description); // em-dash
             Assert.DoesNotContain("R1", display.Description);
             Assert.DoesNotContain("R2", display.Description);
         }
