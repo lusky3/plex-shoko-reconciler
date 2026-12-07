@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Shoko.Plugin.PlexReconciler.Domain;
 
 namespace Shoko.Plugin.PlexReconciler.Storage;
@@ -52,10 +54,25 @@ public sealed class ReportRow(IReadOnlyList<string> cells)
 /// Read side of the report directory for the web UI: run metas, run summaries and the rows of one run. Only run ids
 /// of the exact <see cref="ReconcileRunner"/> format are ever turned into a path.
 /// </summary>
-public sealed partial class ReportReader(ReportWriter writer)
+public sealed partial class ReportReader(ReportWriter writer, ILogger<ReportReader>? logger = null)
 {
-    private readonly Dictionary<string, (long Length, DateTime Written, RunSummary? Summary)> _cache = [];
+    private readonly Dictionary<string, (long Length, DateTime Written, RunSummary Summary)> _cache = [];
     private readonly object _gate = new();
+    private readonly ILogger _logger = logger ?? (ILogger)NullLogger.Instance;
+
+    /// <summary>Lists the meta files of a report directory (a seam so tests can make the listing fail).</summary>
+    internal Func<string, IEnumerable<string>> ListMetaFiles { get; init; } =
+        directory => Directory.EnumerateFiles(directory, "*.json");
+
+    /// <summary>How many run summaries are cached.</summary>
+    internal int CachedRuns
+    {
+        get
+        {
+            lock (_gate)
+                return _cache.Count;
+        }
+    }
 
     [GeneratedRegex(@"\A[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}\z", RegexOptions.CultureInvariant)]
     private static partial Regex RunIdPattern();
@@ -72,7 +89,7 @@ public sealed partial class ReportReader(ReportWriter writer)
         string[] ids;
         try
         {
-            ids = Directory.EnumerateFiles(writer.Directory, "*.json")
+            ids = ListMetaFiles(writer.Directory)
                 .Select(p => Path.GetFileNameWithoutExtension(p))
                 .Where(IsValidRunId)
                 .OrderDescending(StringComparer.Ordinal)
@@ -80,9 +97,23 @@ public sealed partial class ReportReader(ReportWriter writer)
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            // Without this the UI shows "No runs yet." for a directory it cannot read.
+            _logger.LogWarning("run reports not listed: cannot read the report directory ({Error})", ex.GetType().Name);
             return [];
         }
+        Forget(ids);
         return ids.Select(Summary).OfType<RunSummary>().ToList();
+    }
+
+    /// <summary>Drops the cached summaries of runs that are no longer listed (pruned or removed by hand).</summary>
+    private void Forget(string[] listed)
+    {
+        var keep = listed.ToHashSet(StringComparer.Ordinal);
+        lock (_gate)
+        {
+            foreach (var gone in _cache.Keys.Where(id => !keep.Contains(id)).ToList())
+                _cache.Remove(gone);
+        }
     }
 
     /// <summary>The summary of one run, or <c>null</c> for an invalid id or a run without a readable meta and CSV.</summary>
@@ -109,6 +140,10 @@ public sealed partial class ReportReader(ReportWriter writer)
                 return hit.Summary;
         }
         var summary = Build(runId, metaPath);
+        // A failed read is not cached: the cache key is the CSV's size and write time, which a meta file that
+        // becomes readable later (or a read error that passes) does not change.
+        if (summary is null)
+            return null;
         lock (_gate)
             _cache[runId] = (info.Length, info.LastWriteTimeUtc, summary);
         return summary;
