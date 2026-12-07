@@ -42,15 +42,16 @@ public sealed class PlexReconcilerConfigTests
         Assert.True(range.IsValid(minimum));
     }
 
+    // A stored value above the effective limit must still load after an upgrade: the runtime clamps it.
     [Theory]
-    [InlineData(nameof(PlexReconcilerConfig.PollMinutes), PlexReconcilerConfig.MaxPollMinutes)]
-    [InlineData(nameof(PlexReconcilerConfig.SnapshotMaxAgeHours), PlexReconcilerConfig.MaxSnapshotAgeHours)]
-    public void IntervalsHaveAnUpperBound(string name, int maximum)
+    [InlineData(nameof(PlexReconcilerConfig.PollMinutes))]
+    [InlineData(nameof(PlexReconcilerConfig.SnapshotMaxAgeHours))]
+    [InlineData(nameof(PlexReconcilerConfig.MaxWrites))]
+    public void NumbersHaveNoUpperBoundInTheSchema(string name)
     {
         var range = Prop(name).GetCustomAttribute<RangeAttribute>()!;
-        Assert.Equal(maximum, range.Maximum);
-        Assert.True(range.IsValid(maximum));
-        Assert.False(range.IsValid(maximum + 1));
+        Assert.Equal(int.MaxValue, range.Maximum);
+        Assert.True(range.IsValid(int.MaxValue));
     }
 
     [Fact]
@@ -102,18 +103,38 @@ public sealed class PlexReconcilerConfigTests
     [InlineData(-1, false)]
     [InlineData(0, true)]
     [InlineData(PlexReconcilerConfig.MaxPollMinutes, true)]
-    [InlineData(PlexReconcilerConfig.MaxPollMinutes + 1, false)]
-    [InlineData(int.MaxValue, false)]
-    public void PollMinutesIsBounded(int minutes, bool valid) =>
+    [InlineData(PlexReconcilerConfig.MaxPollMinutes + 1, true)]
+    [InlineData(int.MaxValue, true)]
+    public void OnlyANegativePollIntervalIsRejected(int minutes, bool valid) =>
         Assert.Equal(valid, !Errors(new PlexReconcilerConfig { PollMinutes = minutes }).ContainsKey(nameof(PlexReconcilerConfig.PollMinutes)));
 
     [Theory]
+    [InlineData(-5, false)]
     [InlineData(0, false)]
     [InlineData(1, true)]
-    [InlineData(PlexReconcilerConfig.MaxSnapshotAgeHours, true)]
-    [InlineData(PlexReconcilerConfig.MaxSnapshotAgeHours + 1, false)]
-    public void SnapshotMaxAgeHoursIsBounded(int hours, bool valid) =>
+    [InlineData(365 * 24 + 1, true)]
+    [InlineData(int.MaxValue, true)]
+    public void OnlyASnapshotMaxAgeBelowOneIsRejected(int hours, bool valid) =>
         Assert.Equal(valid, !Errors(new PlexReconcilerConfig { SnapshotMaxAgeHours = hours }).ContainsKey(nameof(PlexReconcilerConfig.SnapshotMaxAgeHours)));
+
+    [Fact]
+    public void AConfigurationThatLoadedBeforeTheStricterChecksStillLoads()
+    {
+        var stored = new PlexReconcilerConfig
+        {
+            PollMinutes = int.MaxValue,
+            SnapshotMaxAgeHours = int.MaxValue,
+            MaxWrites = int.MaxValue,
+            PathMap = [new Domain.PathMapEntry("", ""), new Domain.PathMapEntry("/plex", "/shoko"), null!],
+        };
+        Assert.Empty(Errors(stored));
+    }
+
+    [Fact]
+    public void ThePollIntervalDescriptionNamesTheEffectiveLimit() =>
+        Assert.Contains(
+            "above 7 days are treated as 7 days",
+            Prop(nameof(PlexReconcilerConfig.PollMinutes)).GetCustomAttribute<DisplayAttribute>()!.Description);
 
     [Fact]
     public void NegativeMaxWritesIsRejected()
@@ -122,23 +143,24 @@ public sealed class PlexReconcilerConfigTests
         Assert.Empty(Errors(new PlexReconcilerConfig { MaxWrites = 0 }));
     }
 
+    // The matcher skips a row without a prefix on either side, and the old validation let such rows be saved.
     [Theory]
-    [InlineData("/plex", "/shoko", true)]
-    [InlineData("", "/shoko", false)]
-    [InlineData("/plex", "", false)]
-    [InlineData("  ", "/shoko", false)]
-    [InlineData(null, "/shoko", false)]
-    [InlineData("/plex", null, false)]
-    public void PathMapPrefixesMustNotBeBlank(string? plex, string? shoko, bool valid)
+    [InlineData("/plex", "/shoko")]
+    [InlineData("", "/shoko")]
+    [InlineData("/plex", "")]
+    [InlineData("  ", "/shoko")]
+    [InlineData(null, "/shoko")]
+    [InlineData("/plex", null)]
+    public void PathMapRowsWithABlankPrefixAreAccepted(string? plex, string? shoko)
     {
         var config = new PlexReconcilerConfig { PathMap = [new Domain.PathMapEntry(plex!, shoko!)] };
-        Assert.Equal(valid, !Errors(config).ContainsKey(nameof(PlexReconcilerConfig.PathMap)));
+        Assert.Empty(Errors(config));
     }
 
     [Fact]
-    public void NullPathMapEntriesAreRejectedAndANullListIsNot()
+    public void ANullPathMapRowAndANullListAreAccepted()
     {
-        Assert.Contains(nameof(PlexReconcilerConfig.PathMap), Errors(new PlexReconcilerConfig { PathMap = [null!] }).Keys);
+        Assert.Empty(Errors(new PlexReconcilerConfig { PathMap = [null!] }));
         Assert.Empty(Errors(new PlexReconcilerConfig { PathMap = null! }));
     }
 

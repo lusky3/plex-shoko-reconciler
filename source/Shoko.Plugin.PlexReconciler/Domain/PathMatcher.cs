@@ -34,10 +34,10 @@ public sealed class PathMatcher
 
     public PathMatcher(IEnumerable<ShokoVideoEntry> files, IEnumerable<PathMapEntry> pathMap)
     {
-        // longest Plex prefix first (stable, so equal lengths keep their configured order); a rule without a prefix
-        // on either side maps nothing
-        _map = pathMap
-            .Where(m => !string.IsNullOrWhiteSpace(m.PlexPrefix) && !string.IsNullOrWhiteSpace(m.ShokoPrefix))
+        // longest Plex prefix first (stable, so equal lengths keep their configured order); a missing rule, or one
+        // without a prefix on either side, maps nothing
+        _map = (pathMap ?? [])
+            .Where(m => m is not null && !string.IsNullOrWhiteSpace(m.PlexPrefix) && !string.IsNullOrWhiteSpace(m.ShokoPrefix))
             .Select(m => (Plex: Normalize(m.PlexPrefix).TrimEnd('/'), Shoko: Normalize(m.ShokoPrefix).TrimEnd('/')))
             .OrderByDescending(m => m.Plex.Length)
             .ToList();

@@ -99,8 +99,21 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         IReconcileSettings settings,
         Func<int, bool> isOwnWrite)
     {
-        if (!settings.Current.EnableR1EventTrigger || !e.UserData.IsWatched || isOwnWrite(e.Video.LocalID))
+        if (!e.UserData.IsWatched || isOwnWrite(e.Video.LocalID) || !TriggerEnabled(settings))
             return;
         worker.Enqueue(new TriggerRequest(null, true, "shoko_event"));
+    }
+
+    /// <summary>This runs inside Shoko's own save, which must not fail because the plugin settings cannot be loaded.</summary>
+    private static bool TriggerEnabled(IReconcileSettings settings)
+    {
+        try
+        {
+            return settings.Current.EnableR1EventTrigger;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 }

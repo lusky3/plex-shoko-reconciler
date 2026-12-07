@@ -1046,7 +1046,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     {
         _config.PlexUrl = "";
         _config.PlexSections = [];
-        _worker.Update(s => s with { LastRunAt = Start, LastStatus = WorkerStatus.NotConfigured, LastError = "Not configured: missing Plex URL, Plex library sections" });
+        _worker.Update(s => s with { LastRunAt = Start, LastStatus = WorkerStatus.NotConfigured, LastError = "Not configured: missing Plex URL, Plex libraries" });
         var page = await Get("/pxar");
         Assert.Contains("The last run did not start.", page);
         Assert.Contains("No Plex server chosen. <a href=\"/pxar/link/servers\">Choose a server</a>", page);

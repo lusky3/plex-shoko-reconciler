@@ -353,6 +353,102 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
     }
 
+    // ---- unloadable settings ------------------------------------------------------------------------------------
+
+    private sealed class ConfigurationValidationFailure() : Exception("PathMap: secret-detail");
+
+    [Fact]
+    public async Task UnloadableSettingsAtStartLeaveTheLoopRunningWithPollingOff()
+    {
+        _settings.Throw = new ConfigurationValidationFailure();
+        var worker = Worker();
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LoopRunning);
+
+        var status = worker.Status;
+        Assert.Equal(0, status.EffectivePollMinutes);
+        Assert.Equal("error:ConfigurationValidationFailure", status.LastStatus);
+        Assert.StartsWith("The plugin settings could not be loaded (ConfigurationValidationFailure)", status.LastError);
+        Assert.DoesNotContain("secret-detail", status.LastError);
+        Assert.False(worker.ExecuteTask!.IsCompleted);
+        await worker.StopAsync(Ct);
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task ARequestThatFindsTheSettingsUnloadableIsReportedAndTheNextOneRuns()
+    {
+        _h.NewWatch();
+        var worker = Worker();
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LoopRunning);
+
+        _settings.Throw = new ConfigurationValidationFailure();
+        Assert.True(worker.Enqueue(new TriggerRequest(null, true, "web_ui")));
+        await Until(worker, s => s.LastStatus == "error:ConfigurationValidationFailure");
+
+        var failed = worker.Status;
+        Assert.True(failed.LoopRunning);
+        Assert.StartsWith("The plugin settings could not be loaded (ConfigurationValidationFailure)", failed.LastError);
+        Assert.Equal(1, failed.ConsecutiveFailures);
+        Assert.Null(failed.RunStartedAt);
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error && e.Exception is ConfigurationValidationFailure);
+
+        _settings.Throw = null;
+        Assert.True(worker.Enqueue(new TriggerRequest(null, true, "web_ui")));
+        await Until(worker, s => s.LastStatus == "ok");
+
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.Single(_h.Shoko.Writes);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task SettingsThatStopLoadingMidRunAreReportedTheSameWay()
+    {
+        var worker = Worker();
+        _plex.Throw = null;
+        _h.NewWatch();
+        // The first read (the worker's own check) succeeds; the runner's read fails.
+        var reads = 0;
+        _settings.OnRead = () =>
+        {
+            if (++reads > 1)
+                throw new ConfigurationValidationFailure();
+        };
+
+        await worker.RunOneAsync(new TriggerRequest(null, true, "poll"), Ct);
+
+        Assert.Equal("error:ConfigurationValidationFailure", worker.Status.LastStatus);
+        Assert.Equal("ConfigurationValidationFailure", worker.Status.LastError);
+        Assert.Empty(_h.Shoko.Writes);
+    }
+
+    [Fact]
+    public void AWatchedEventWithUnloadableSettingsQueuesNothingAndDoesNotThrow()
+    {
+        var worker = Worker();
+        _h.Config.EnableR1EventTrigger = true;
+        _settings.Throw = new ConfigurationValidationFailure();
+        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.PlaybackEnd, true), worker, _settings, _ => false);
+        Assert.False(worker.TryDequeue(out _));
+    }
+
+    [Fact]
+    public async Task AHugeStoredSnapshotAgeAndBlankPathMapRowsDoNotStopARun()
+    {
+        _h.Config.SnapshotMaxAgeHours = int.MaxValue;
+        _h.Config.PathMap = [new PathMapEntry("", ""), null!, new PathMapEntry("/plex", "/shoko"), new PathMapEntry(" ", "/x")];
+        _h.NewWatch();
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(null, true, "poll"), Ct);
+
+        Assert.Equal("ok", worker.Status.LastStatus);
+        Assert.Single(_h.Shoko.Writes);
+    }
+
     [Fact]
     public async Task ShutdownMidRunLeavesNoPendingRow()
     {
@@ -514,7 +610,7 @@ public sealed class ReconcileWorkerTests : IDisposable
     [Theory]
     [InlineData("token", "Plex token")]
     [InlineData("url", "Plex URL")]
-    [InlineData("sections", "Plex library sections")]
+    [InlineData("sections", "Plex libraries")]
     public async Task ARunWithoutPlexSetUpIsSkippedAndSaysWhatIsMissing(string unset, string named)
     {
         _h.NewWatch();
@@ -548,7 +644,7 @@ public sealed class ReconcileWorkerTests : IDisposable
     [Fact]
     public void EverythingMissingIsListedTogether() =>
         Assert.Equal(
-            ["Plex token", "Plex URL", "Plex library sections"],
+            ["Plex token", "Plex URL", "Plex libraries"],
             ReconcileWorker.MissingSettings(new PlexReconcilerConfig()));
 
     // Shoko event hook ------------------------------------------------------------------------------------------

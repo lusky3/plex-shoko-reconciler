@@ -172,8 +172,7 @@ public sealed class ReconcileWorker(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // A stored interval above the ceiling would make PeriodicTimer throw.
-        var poll = Math.Clamp(settings.Current.PollMinutes, 0, PlexReconcilerConfig.MaxPollMinutes);
+        var poll = StartupPollMinutes();
         using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         // Both timers exist before the loop reports itself as running.
         var beat = BeatAsync(loopCts.Token);
@@ -195,6 +194,38 @@ public sealed class ReconcileWorker(
             await Task.WhenAll(timer, beat).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// The poll interval the loop runs with. Unloadable settings must not end the loop (the host could stop with
+    /// it): polling stays off and the status says why.
+    /// </summary>
+    private int StartupPollMinutes()
+    {
+        try
+        {
+            // A stored interval above the ceiling would make PeriodicTimer throw.
+            return Math.Clamp(settings.Current.PollMinutes, 0, PlexReconcilerConfig.MaxPollMinutes);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "the plugin settings could not be loaded at start; polling is off until Shoko restarts");
+            var type = ex.GetType().Name;
+            Update(s => s with
+            {
+                LastStatus = WorkerStatus.ErrorPrefix + type,
+                LastError = SettingsUnreadable(type) + " Polling is off until Shoko restarts.",
+                ConsecutiveFailures = s.ConsecutiveFailures + 1,
+            });
+            return 0;
+        }
+    }
+
+    /// <summary>The message never quotes the exception: a validation error may repeat stored values.</summary>
+    private static string SettingsUnreadable(string exceptionType) =>
+        $"{SettingsNotLoaded} ({exceptionType}). Open the plugin settings in Shoko, correct them and save.";
+
+    /// <summary>How <see cref="WorkerStatus.LastError"/> starts when the settings provider threw.</summary>
+    public const string SettingsNotLoaded = "The plugin settings could not be loaded";
 
     internal void Update(Func<WorkerStatus, WorkerStatus> change)
     {
@@ -244,7 +275,7 @@ public sealed class ReconcileWorker(
     /// <summary>The entries of <see cref="MissingSettings"/>: each is the name the settings page uses.</summary>
     public const string MissingPlexToken = "Plex token";
     public const string MissingPlexUrl = "Plex URL";
-    public const string MissingPlexLibraries = "Plex library sections";
+    public const string MissingPlexLibraries = "Plex libraries";
 
     /// <summary>What a run cannot do without, by the name the settings page uses; empty when a run can start.</summary>
     internal static IReadOnlyList<string> MissingSettings(PlexReconcilerConfig config)
@@ -266,7 +297,19 @@ public sealed class ReconcileWorker(
     /// </summary>
     internal async Task RunOneAsync(TriggerRequest request, CancellationToken ct)
     {
-        if (MissingSettings(settings.Current) is { Count: > 0 } missing)
+        IReadOnlyList<string> missing;
+        try
+        {
+            missing = MissingSettings(settings.Current);
+        }
+        catch (Exception ex)
+        {
+            var type = ex.GetType().Name;
+            Finish(null, WorkerStatus.ErrorPrefix + type, SettingsUnreadable(type), failed: true);
+            logger.LogError(ex, "run from {Source} not started: the plugin settings could not be loaded", request.Source);
+            return;
+        }
+        if (missing.Count > 0)
         {
             var what = "Not configured: missing " + string.Join(", ", missing);
             logger.LogInformation("run from {Source} skipped. {Reason}", request.Source, what);

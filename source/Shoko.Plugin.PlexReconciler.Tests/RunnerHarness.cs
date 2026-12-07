@@ -23,7 +23,20 @@ internal sealed class ManualTime(DateTimeOffset start) : TimeProvider
 
 internal sealed class FakeSettings(PlexReconcilerConfig config) : IReconcileSettings
 {
-    public PlexReconcilerConfig Current => config;
+    /// <summary>When set, reading the settings fails the way an unloadable stored configuration does.</summary>
+    public Exception? Throw { get; set; }
+
+    /// <summary>Runs on every read, before <see cref="Throw"/> is looked at.</summary>
+    public Action? OnRead { get; set; }
+
+    public PlexReconcilerConfig Current
+    {
+        get
+        {
+            OnRead?.Invoke();
+            return Throw is { } failure ? throw failure : config;
+        }
+    }
 
     public void Update(Action<PlexReconcilerConfig> change) => change(config);
 }
