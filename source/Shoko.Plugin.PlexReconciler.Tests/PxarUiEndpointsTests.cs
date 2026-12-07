@@ -473,65 +473,38 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
     // ---- authorization and headers ---------------------------------------------------------------------------
 
-    private static readonly (string Method, string Url)[] AllRoutes =
-    [
-        ("GET", "/pxar"),
-        ("GET", "/pxar/run/apply"),
-        ("POST", "/pxar/run?apply=false"),
-        ("GET", "/pxar/runs"),
-        ("GET", "/pxar/runs/" + RunA),
-        ("GET", "/pxar/runs/" + RunA + "/csv"),
-        ("GET", "/pxar/reported"),
-        ("GET", "/pxar/ledger"),
-        ("POST", "/pxar/link/start"),
-        ("GET", "/pxar/link/pending"),
-        ("POST", "/pxar/link/check"),
-        ("GET", "/pxar/link/servers"),
-        ("POST", "/pxar/link/server"),
-        ("GET", "/pxar/link/sections"),
-        ("POST", "/pxar/link/sections"),
-        ("GET", "/pxar/link/unlink"),
-        ("POST", "/pxar/link/unlink"),
-    ];
+    /// <summary>The three routes callers without a Shoko login reach; everything else needs the Admin policy.</summary>
+    private static readonly string[] AnonymousRoutes = ["/pxar/healthz", "/pxar/trigger", "/pxar/webhook/plex"];
 
-    public static TheoryData<string, string> Routes
+    /// <summary>Every route the plugin maps, read from the running app so a new route cannot be left out of these tests.</summary>
+    private List<(string Method, string Pattern, Microsoft.AspNetCore.Routing.RouteEndpoint Endpoint)> MappedRoutes()
     {
-        get
-        {
-            var data = new TheoryData<string, string>();
-            foreach (var (method, url) in AllRoutes)
-                data.Add(method, url);
-            return data;
-        }
+        var endpoints = _app.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>().Endpoints;
+        var routes = endpoints.Select(e => Assert.IsType<Microsoft.AspNetCore.Routing.RouteEndpoint>(e)).ToList();
+        Assert.All(routes, e => Assert.StartsWith("/pxar", e.RoutePattern.RawText, StringComparison.Ordinal));
+        return routes
+            .SelectMany(e => e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()!.HttpMethods
+                .Select(m => (Method: m, Pattern: e.RoutePattern.RawText!.TrimEnd('/'), Endpoint: e)))
+            .OrderBy(r => r.Method, StringComparer.Ordinal).ThenBy(r => r.Pattern, StringComparer.Ordinal)
+            .ToList();
     }
 
-    [Theory]
-    [MemberData(nameof(Routes))]
-    public async Task EveryUiRouteRequiresAdmin(string method, string url)
-    {
-        var anonymous = await Send(new HttpMethod(method), url, auth: null);
-        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
-        var user = await Send(new HttpMethod(method), url, auth: "apikey");
-        Assert.Equal(HttpStatusCode.Forbidden, user.StatusCode);
-    }
+    /// <summary>A request URL for a route pattern: a run id that exists on disk only if a test published it, and PIN 99.</summary>
+    private static string UrlOf(string pattern) =>
+        pattern.Replace("{runId}", RunA, StringComparison.Ordinal)
+        + (pattern.EndsWith("/poll", StringComparison.Ordinal) ? "?pinId=99" : "");
 
     [Fact]
-    public void TheRouteTableHasNoStateChangingGet()
+    public void TheRouteTableIsTheDocumentedOne()
     {
-        var endpoints = _app.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>().Endpoints
-            .OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
-            .Where(e => e.RoutePattern.RawText!.StartsWith("/pxar", StringComparison.Ordinal)
-                && !e.RoutePattern.RawText.StartsWith("/pxar/auth", StringComparison.Ordinal)
-                && !e.RoutePattern.RawText.StartsWith("/pxar/api", StringComparison.Ordinal))
-            .SelectMany(e => e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()!.HttpMethods
-                .Select(m => m + " " + e.RoutePattern.RawText!.TrimEnd('/')))
-            .Order(StringComparer.Ordinal)
-            .ToList();
-
         Assert.Equal(
             new[]
             {
                 "GET /pxar",
+                "GET /pxar/api/runs",
+                "GET /pxar/api/runs/{runId}",
+                "GET /pxar/auth/plex/poll",
+                "GET /pxar/auth/plex/resources",
                 "GET /pxar/healthz",
                 "GET /pxar/ledger",
                 "GET /pxar/link/pending",
@@ -543,6 +516,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 "GET /pxar/runs",
                 "GET /pxar/runs/{runId}",
                 "GET /pxar/runs/{runId}/csv",
+                "POST /pxar/auth/plex/poll",
+                "POST /pxar/auth/plex/start",
+                "POST /pxar/auth/plex/unlink",
                 "POST /pxar/link/check",
                 "POST /pxar/link/sections",
                 "POST /pxar/link/server",
@@ -552,7 +528,81 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 "POST /pxar/trigger",
                 "POST /pxar/webhook/plex",
             },
-            endpoints);
+            MappedRoutes().Select(r => r.Method + " " + r.Pattern));
+    }
+
+    [Fact]
+    public void EveryRouteButTheThreeAnonymousOnesCarriesTheAdminPolicy()
+    {
+        var routes = MappedRoutes();
+        foreach (var (method, pattern, endpoint) in routes)
+        {
+            var anonymous = endpoint.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAllowAnonymous>() is not null;
+            var policies = endpoint.Metadata.GetOrderedMetadata<Microsoft.AspNetCore.Authorization.IAuthorizeData>().Select(d => d.Policy).ToList();
+            if (AnonymousRoutes.Contains(pattern))
+            {
+                Assert.True(anonymous, $"{method} {pattern} must be anonymous");
+                continue;
+            }
+            Assert.False(anonymous, $"{method} {pattern} must not be anonymous");
+            Assert.True(policies.Contains(PxarEndpoints.AdminPolicy), $"{method} {pattern} must require the Admin policy");
+        }
+        Assert.Equal(AnonymousRoutes, routes.Where(r => AnonymousRoutes.Contains(r.Pattern)).Select(r => r.Pattern).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task EveryAdminRouteTurnsAwayAnonymousAndNonAdminCallers()
+    {
+        foreach (var (method, pattern, _) in MappedRoutes().Where(r => !AnonymousRoutes.Contains(r.Pattern)))
+        {
+            var anonymous = await Send(new HttpMethod(method), UrlOf(pattern), auth: null);
+            Assert.True(HttpStatusCode.Unauthorized == anonymous.StatusCode, $"{method} {pattern} without a login");
+            var user = await Send(new HttpMethod(method), UrlOf(pattern), auth: "apikey");
+            Assert.True(HttpStatusCode.Forbidden == user.StatusCode, $"{method} {pattern} as a non-admin");
+        }
+    }
+
+    /// <summary>Everything a request could change, as one comparable value.</summary>
+    private string StateFingerprint()
+    {
+        var link = _app.Services.GetRequiredService<PlexLinkService>();
+        var reports = Directory.Exists(_tmp.File("reports")) ? Directory.GetFiles(_tmp.File("reports")).Length : 0;
+        return string.Join(
+            '|',
+            _config.PlexToken, _config.PlexUrl, string.Join(',', _config.PlexSections), _config.PlexClientIdentifier,
+            _config.WebhookToken, _config.PollMinutes, _config.MaxWrites,
+            _worker.Status.QueuedRequests, _worker.Status.LastStatus, _worker.Status.RunStartedAt,
+            _oauth.StartedWith.Count, _oauth.Polled.Count, link.Pending?.PinId, link.IsLinked,
+            _ledger.Count(), reports, _h.Shoko.Writes.Count, _h.Plex.Scrobbles.Count);
+    }
+
+    [Fact]
+    public async Task NoGetRouteChangesState()
+    {
+        // A sign-in request is pending and already approved on plex.tv, so a GET that completed it would show.
+        _config.PlexToken = "";
+        await Post("/pxar/link/start");
+        _oauth.PollToken = "approved-on-plex-tv";
+        Publish(RunA, true, "ok", new Outcome(Act(Rule.R4, "no_shoko_match"), Domain.Status.Reported));
+        var before = StateFingerprint();
+
+        var gets = MappedRoutes().Where(r => r.Method == "GET").ToList();
+        Assert.NotEmpty(gets);
+        foreach (var (_, pattern, _) in gets)
+        {
+            var response = await Send(HttpMethod.Get, UrlOf(pattern));
+            Assert.True(HttpStatusCode.InternalServerError != response.StatusCode, $"GET {pattern} failed");
+            Assert.True(before == StateFingerprint(), $"GET {pattern} changed state");
+        }
+
+        // With a token stored the link pages take their other branch.
+        _config.PlexToken = PlexSecret;
+        before = StateFingerprint();
+        foreach (var (_, pattern, _) in gets)
+        {
+            await Send(HttpMethod.Get, UrlOf(pattern));
+            Assert.True(before == StateFingerprint(), $"GET {pattern} changed state while linked");
+        }
     }
 
     [Theory]
@@ -885,19 +935,27 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task EveryPostRouteRejectsCrossOrigin()
+    public async Task EveryPostRouteRefusesACrossOriginRequest()
     {
         await Post("/pxar/link/start");
         _oauth.PollToken = "attacker-approved-token";
-        var posts = AllRoutes.Where(r => r.Method == "POST").Select(r => r.Url).ToList();
-        Assert.Equal(6, posts.Count);
-        foreach (var url in posts)
+        var before = StateFingerprint();
+
+        var posts = MappedRoutes().Where(r => r.Method == "POST").ToList();
+        Assert.NotEmpty(posts);
+        foreach (var (_, pattern, _) in posts)
         {
-            Assert.Equal(HttpStatusCode.Forbidden, (await Send(HttpMethod.Post, url, origin: "http://evil.example")).StatusCode);
-            var crossSite = new HttpRequestMessage(HttpMethod.Post, url);
-            crossSite.Headers.Add(TestAuthHandler.Header, "admin");
-            crossSite.Headers.Add("Sec-Fetch-Site", "cross-site");
-            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(crossSite, Ct)).StatusCode);
+            // The webhook has no admin branch: only its token counts, so the admin identity is simply not enough.
+            var refusal = pattern == "/pxar/webhook/plex" ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden;
+            foreach (var (header, value) in new[] { ("Origin", "http://evil.example"), ("Referer", "http://evil.example/page"), ("Sec-Fetch-Site", "cross-site") })
+            {
+                var crossSite = new HttpRequestMessage(HttpMethod.Post, UrlOf(pattern)) { Content = Form(("pin", "99"), ("uri", "http://plex:32400"), ("section", "7")) };
+                crossSite.Headers.Add(TestAuthHandler.Header, "admin");
+                crossSite.Headers.Add(header, value);
+                var response = await _client.SendAsync(crossSite, Ct);
+                Assert.True(refusal == response.StatusCode, $"POST {pattern} with {header}: {(int)response.StatusCode}");
+            }
+            Assert.True(before == StateFingerprint(), $"POST {pattern} changed state");
         }
         Assert.Equal(PlexSecret, _config.PlexToken);
         Assert.False(_worker.TryDequeue(out _));
