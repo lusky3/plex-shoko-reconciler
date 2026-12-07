@@ -360,6 +360,7 @@ public static class PxarHtmlRenderer
             WorkerStatus.Ok => Span("ok", "OK"),
             WorkerStatus.Failed => Span("bad", "Writes failed"),
             WorkerStatus.SnapshotUnavailable => Span("bad", "MyList unavailable"),
+            WorkerStatus.LedgerUnreadable => Span("bad", "Watch dates held back"),
             WorkerStatus.NotConfigured => Span("warn", "Did not start"),
             _ => Span("bad", "Failed"),
         };
@@ -386,6 +387,8 @@ public static class PxarHtmlRenderer
                 Markup.Text($"The ledger file could not be opened ({p.Detail}). No run will write until it can. Shoko's log has the details."),
             ProblemKind.FailedWrites =>
                 Markup.Text(p.Detail + ". ") + (v.Last.RunId is { } runId ? RunLink(runId) : Raw("")),
+            ProblemKind.LedgerUnreadable =>
+                Markup.Text(p.Detail + " ") + (v.Last.RunId is { } heldBack ? RunLink(heldBack) : Raw("")),
             ProblemKind.NotConfigured => NotConfigured(v),
             _ => Markup.Text($"The run stopped on an unexpected error ({p.Detail}). Shoko's log has the details."),
         };

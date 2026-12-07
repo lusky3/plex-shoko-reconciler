@@ -67,6 +67,8 @@ public static class PxarLabels
         [Reasons.PrerequisiteNotApplied] = new("Earlier write not made", "The write this one depends on was not made in this run."),
         [Reasons.Shutdown] = new("Shoko was shutting down", "The run stopped before this write. The next run makes it."),
         [Reasons.ShokoAlreadyWatched] = new("Already watched in Shoko", "Shoko already has a watch date for the file. It is never overwritten."),
+        [Reasons.LedgerRowUnreadable] = new("Held back: ledger row unreadable",
+            "A row of this plugin's ledger cannot be read, so no watch date was written in this run. The status page names the row."),
         [Reasons.ShokoChanged] = new("File changed in Shoko", "The file changed in Shoko between planning and writing, so nothing was written."),
         [Reasons.SnapshotUnavailable] = new("MyList unavailable", "Shoko could not load the AniDB MyList."),
     };

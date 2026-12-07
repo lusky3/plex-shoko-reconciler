@@ -327,6 +327,8 @@ public sealed class ReconcileWorker(
             var failedWrites = result.Counts.GetValueOrDefault("failed");
             if (result.Snapshot == SnapshotState.Unavailable)
                 Finish(result, WorkerStatus.SnapshotUnavailable, result.Detail.Length > 0 ? result.Detail : "The MyList snapshot is unavailable", failed: true);
+            else if (result.UnreadableLedgerRows.Count > 0)
+                Finish(result, WorkerStatus.LedgerUnreadable, LedgerUnreadable(result.UnreadableLedgerRows), failed: true);
             else if (failedWrites > 0)
                 Finish(result, WorkerStatus.Failed, $"{failedWrites} write(s) failed; the run report has the details", failed: true);
             else
@@ -345,6 +347,13 @@ public sealed class ReconcileWorker(
             Finish(null, WorkerStatus.ErrorPrefix + type, safe ? ex.Message : type, failed: true);
             logger.LogError(ex, "run from {Source} failed", request.Source);
         }
+    }
+
+    private static string LedgerUnreadable(IReadOnlyList<long> rowIds)
+    {
+        var others = rowIds.Count > 1 ? $" (and {rowIds.Count - 1} more)" : "";
+        return $"Ledger row {rowIds[0]}{others} cannot be read, so this run wrote no watch date to Shoko or AniDB. "
+            + "Repair or delete the row in the ledger database, then run again.";
     }
 
     /// <summary>Records the end of one attempt as a whole, so the time, result and status always describe the same run.</summary>
@@ -370,7 +379,9 @@ public sealed class ReconcileWorker(
 /// <param name="LastRun">Result of the last attempt; <c>null</c> when it threw or was skipped as not configured.</param>
 /// <param name="LastRunAt">When the last attempt ended, whatever its outcome.</param>
 /// <param name="ConsecutiveFailures">Runs in a row that threw, failed a write or found no snapshot.</param>
-/// <param name="LastStatus"><c>ok</c>, <c>failed</c>, <c>snapshot_unavailable</c>, <c>not_configured</c> or <c>error:Type</c>.</param>
+/// <param name="LastStatus">
+/// <c>ok</c>, <c>failed</c>, <c>snapshot_unavailable</c>, <c>ledger_unreadable</c>, <c>not_configured</c> or <c>error:Type</c>.
+/// </param>
 /// <param name="Heartbeat">Last time the loop was seen alive (start, idle beat or finished run).</param>
 /// <param name="RunStartedAt">Set while a run is active.</param>
 /// <param name="NextPollAt">When the poll timer fires next; <c>null</c> while polling is off.</param>
@@ -408,6 +419,9 @@ public sealed record WorkerStatus(
 
     /// <summary>The <see cref="LastStatus"/> of a run that found no MyList snapshot.</summary>
     public const string SnapshotUnavailable = "snapshot_unavailable";
+
+    /// <summary>The <see cref="LastStatus"/> of a run that held back its watch dates because a ledger row cannot be read.</summary>
+    public const string LedgerUnreadable = "ledger_unreadable";
 
     /// <summary>What <see cref="LastStatus"/> starts with after a run that threw; the exception's type name follows.</summary>
     public const string ErrorPrefix = "error:";

@@ -305,39 +305,50 @@ public class LedgerStore : IDisposable
         return keys;
     }
 
-    /// <summary>
-    /// Applied file watches, in write order (the snapshot may not show them yet). This runs at the start of every
-    /// run, so a row that cannot be read (a carried-over or hand-edited ledger) is skipped with a warning instead of
-    /// failing the run.
-    /// </summary>
-    public IReadOnlyList<PendingWatch> AppliedSets() => Use(ReadAppliedSets);
+    /// <summary>Applied file watches, in write order (the snapshot may not show them yet), without the unreadable ones.</summary>
+    public IReadOnlyList<PendingWatch> AppliedSets() => AppliedSets(out _);
 
-    private List<PendingWatch> ReadAppliedSets(SqliteConnection db)
+    /// <summary>
+    /// Applied file watches, in write order (the snapshot may not show them yet). A row that cannot be read (a
+    /// carried-over or hand-edited ledger) is left out, logged and named in <paramref name="unreadableRowIds"/>:
+    /// the list is then incomplete, and the planner would take a later file of that row's episode for a first watch.
+    /// </summary>
+    public IReadOnlyList<PendingWatch> AppliedSets(out IReadOnlyList<long> unreadableRowIds)
+    {
+        var (watches, unreadable) = Use(ReadAppliedSets);
+        unreadableRowIds = unreadable;
+        return watches;
+    }
+
+    private (List<PendingWatch> Watches, List<long> Unreadable) ReadAppliedSets(SqliteConnection db)
     {
         using var command = Command(
             db,
-            "SELECT id, file_id, fid, eids, when_ts FROM actions WHERE kind = $kind AND status = $status"
-            + " AND file_id IS NOT NULL AND when_ts IS NOT NULL ORDER BY id",
+            "SELECT id, file_id, fid, eids, when_ts FROM actions WHERE kind = $kind AND status = $status ORDER BY id",
             ("$kind", ActionKind.SetFileWatched.Value()),
             ("$status", Status.Applied.Value()));
         using var reader = command.ExecuteReader();
         var watches = new List<PendingWatch>();
+        var unreadable = new List<long>();
         while (reader.Read())
         {
             if (ReadWatch(reader) is { } watch)
+            {
                 watches.Add(watch);
-            else
-                _logger.LogWarning(
-                    "ledger row {RowId} skipped: its file id, AniDB file id, episode ids or time cannot be read",
-                    reader.GetInt64(0));
+                continue;
+            }
+            unreadable.Add(reader.GetInt64(0));
+            _logger.LogWarning(
+                "ledger row {RowId} cannot be read: its file id, AniDB file id, episode ids or time is missing or malformed",
+                reader.GetInt64(0));
         }
-        return watches;
+        return (watches, unreadable);
     }
 
-    /// <summary>The applied watch in the current row of <see cref="AppliedSets"/>, or null when a column is malformed.</summary>
+    /// <summary>The applied watch in the current row, or null when a column is missing or malformed.</summary>
     private static PendingWatch? ReadWatch(SqliteDataReader reader)
     {
-        if (!TryInt32(reader.GetValue(1), out var fileId))
+        if (reader.IsDBNull(1) || reader.IsDBNull(4) || !TryInt32(reader.GetValue(1), out var fileId))
             return null;
         int? fid = null;
         if (!reader.IsDBNull(2))

@@ -530,6 +530,26 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Equal(1, worker.ConsecutiveFailures);
     }
 
+    [Fact]
+    public async Task AnUnreadableLedgerRowFailsTheRunAndNamesTheRow()
+    {
+        _h.NewWatch();
+        var worker = Worker();
+        await worker.RunOneAsync(new TriggerRequest(null, true, "poll"), Ct);
+        Assert.Equal("ok", worker.Status.LastStatus);
+        _h.ExecLedger("UPDATE actions SET when_ts = 'yesterday' WHERE id = 1");
+
+        await worker.RunOneAsync(new TriggerRequest(null, true, "poll"), Ct);
+
+        var status = worker.Status;
+        Assert.Equal(WorkerStatus.LedgerUnreadable, status.LastStatus);
+        Assert.Equal("ledger_unreadable", status.LastStatus);
+        Assert.StartsWith("Ledger row 1 cannot be read", status.LastError);
+        Assert.Equal(1, status.ConsecutiveFailures);
+        Assert.NotNull(status.LastRun);
+        Assert.DoesNotContain(_h.LedgerPath, status.LastError);
+    }
+
     [Theory]
     [InlineData("web_ui")]
     [InlineData("poll")]

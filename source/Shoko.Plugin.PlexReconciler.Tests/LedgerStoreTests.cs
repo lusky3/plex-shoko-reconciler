@@ -139,12 +139,14 @@ public sealed class LedgerStoreTests : IDisposable
     [InlineData("eids = '99999999999'")]
     [InlineData("when_ts = 'yesterday'")]
     [InlineData("when_ts = ''")]
+    [InlineData("when_ts = NULL")]
     [InlineData("file_id = 'seven'")]
     [InlineData("file_id = 99999999999")]
+    [InlineData("file_id = NULL")]
     [InlineData("fid = 'abc'")]
-    public void AppliedSetsSkipAMalformedRowAndWarnWithItsId(string damage)
+    public void AppliedSetsNameAMalformedRowByItsIdAndWarn(string damage)
     {
-        // AppliedSets runs at the start of every run: one bad row in a carried-over ledger must not fail them all.
+        // The row is left out of the list and named, so the caller can hold back what depends on a complete list.
         var p = _tmp.File("l.sqlite");
         var log = new CapturingLogger<LedgerStore>();
         var led = Open(p, log);
@@ -152,11 +154,25 @@ public sealed class LedgerStoreTests : IDisposable
         led.Record("run", Act(ActionKind.SetFileWatched, Rule.R2, "rk3", fileId: 8, fid: null, eids: [60, 61], when: T), Status.Applied);
         Exec(p, $"UPDATE actions SET {damage} WHERE id = 1");
 
-        Assert.Equal([new PendingWatch(8, null, new[] { 60, 61 }, T)], led.AppliedSets());
+        Assert.Equal([new PendingWatch(8, null, new[] { 60, 61 }, T)], led.AppliedSets(out var unreadable));
+        Assert.Equal([1L], unreadable);
 
         var (level, message) = Assert.Single(log.Entries);
         Assert.Equal(LogLevel.Warning, level);
         Assert.Contains("row 1 ", message);
+    }
+
+    [Fact]
+    public void OnlyAppliedSetRowsCanBeUnreadable()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Record("run", R1, Status.Applied);
+        led.Record("run", Set, Status.Failed);
+        Exec(p, "UPDATE actions SET eids = 'x', when_ts = NULL");
+
+        Assert.Empty(led.AppliedSets(out var unreadable));
+        Assert.Empty(unreadable);
     }
 
     [Fact]
@@ -176,7 +192,8 @@ public sealed class LedgerStoreTests : IDisposable
                 new PendingWatch(8, null, Array.Empty<int>(), T),
                 new PendingWatch(9, null, new[] { 60, 61 }, T),
             ],
-            led.AppliedSets());
+            led.AppliedSets(out var unreadable));
+        Assert.Empty(unreadable);
         Assert.Empty(log.Entries);
     }
 

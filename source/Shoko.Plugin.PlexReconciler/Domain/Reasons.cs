@@ -39,6 +39,9 @@ public static class Reasons
     public const string Shutdown = "shutdown";
     public const string ShokoAlreadyWatched = "shoko_already_watched";
 
+    /// <summary>An applied ledger row cannot be read, so no watch date is written in the run.</summary>
+    public const string LedgerRowUnreadable = "ledger_row_unreadable";
+
     /// <summary>The pre-write re-check failed. Also a key of <c>RunResult.Counts</c>.</summary>
     public const string ShokoChanged = "shoko_changed";
 

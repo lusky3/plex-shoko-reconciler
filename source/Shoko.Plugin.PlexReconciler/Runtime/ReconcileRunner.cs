@@ -25,6 +25,12 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// The ledger is read before Plex and Shoko are. When it cannot be opened the run throws
 /// <see cref="LedgerUnavailableException"/> with nothing read, written or reported.
 /// </para>
+/// <para>
+/// When an applied watch in the ledger cannot be read, the run writes no watch date at all: the planner needs every
+/// applied watch to tell a re-watch of a newer release (R2b, gated) from a first watch (R2), and a first-watch date
+/// on the wrong file cannot be taken back. The R2 and R2b actions are listed as skipped. R1 marks still run: a watch
+/// the planner does not know of can only make it plan fewer of them.
+/// </para>
 /// </summary>
 public sealed class ReconcileRunner(
     IPlexClient plex,
@@ -76,7 +82,8 @@ public sealed class ReconcileRunner(
 
         var actions = await PlanAsync(config, snapshot, written, scope, ct).ConfigureAwait(false);
         var executor = new Executor(
-            plex, snapshots, watches, ledger, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct);
+            plex, snapshots, watches, ledger, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct,
+            holdBackSets: written.UnreadableRows.Count > 0);
         var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
         var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
         var meta = Meta(runId, apply, scope, state, source);
@@ -94,11 +101,13 @@ public sealed class ReconcileRunner(
         var reportPath = reports.Publish(meta, outcomes, snapshot.Index.FileState);
         var counts = Tally(outcomes, executor.ShokoChanged);
         LogTally(meta, counts);
-        return new RunResult(runId, counts, reportPath, state);
+        return new RunResult(runId, counts, reportPath, state) { UnreadableLedgerRows = written.UnreadableRows };
     }
 
     /// <summary>What earlier runs wrote, as the planner needs it.</summary>
-    private sealed record LedgerState(IReadOnlySet<string> R1Marked, IReadOnlyList<PendingWatch> AppliedSets);
+    /// <param name="UnreadableRows">Ids of applied watches missing from <paramref name="AppliedSets"/>.</param>
+    private sealed record LedgerState(
+        IReadOnlySet<string> R1Marked, IReadOnlyList<PendingWatch> AppliedSets, IReadOnlyList<long> UnreadableRows);
 
     /// <summary>
     /// Read first: without the ledger a run cannot tell what it already wrote, so it must stop before it has
@@ -108,7 +117,16 @@ public sealed class ReconcileRunner(
     {
         try
         {
-            return new LedgerState(ledger.R1MarkedKeys(), ledger.AppliedSets());
+            var marked = ledger.R1MarkedKeys();
+            var applied = ledger.AppliedSets(out var unreadable);
+            if (unreadable.Count > 0)
+            {
+                logger.LogWarning(
+                    "run {RunId}: ledger row(s) {RowIds} cannot be read; no watch date is written in this run",
+                    runId,
+                    string.Join(", ", unreadable));
+            }
+            return new LedgerState(marked, applied, unreadable);
         }
         catch (LedgerUnavailableException ex)
         {
@@ -233,7 +251,8 @@ public sealed class ReconcileRunner(
         bool apply,
         int budget,
         FileStateLookup fileState,
-        CancellationToken stop)
+        CancellationToken stop,
+        bool holdBackSets)
     {
         private readonly Dictionary<int, Status> _setStatus = [];
 
@@ -267,6 +286,8 @@ public sealed class ReconcileRunner(
         {
             if (ledger.SeenSuccess(action))
                 return new Outcome(action, Status.SkippedLedger);
+            if (holdBackSets && action.Kind == ActionKind.SetFileWatched)
+                return new Outcome(action, Status.Skipped, Reasons.LedgerRowUnreadable);
             if (!PrerequisiteMet(action))
                 return new Outcome(action, Status.Skipped, Reasons.PrerequisiteNotApplied);
             if (!apply)

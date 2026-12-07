@@ -212,6 +212,17 @@ internal sealed class RunnerHarness : IDisposable
         return rows;
     }
 
+    /// <summary>Changes the ledger file behind the store's back, the way a hand edit or a carried-over file would.</summary>
+    public void ExecLedger(string sql)
+    {
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection(
+            new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = LedgerPath, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
     public static DateTimeOffset Ts(string iso) => DateTimeOffset.Parse(iso, System.Globalization.CultureInfo.InvariantCulture);
 
     public static MyListSnapshotEntry Ml(int fid, int eid, string? viewed = null) =>

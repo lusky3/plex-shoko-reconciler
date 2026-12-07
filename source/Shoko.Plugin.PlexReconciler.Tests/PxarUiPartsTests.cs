@@ -86,6 +86,7 @@ public sealed class PxarUiPartsTests
     [InlineData("not_configured", "Not configured: missing Plex token", ProblemKind.NotConfigured)]
     [InlineData("snapshot_unavailable", "MyList unavailable", ProblemKind.SnapshotUnavailable)]
     [InlineData("failed", "1 write(s) failed", ProblemKind.FailedWrites)]
+    [InlineData("ledger_unreadable", "Ledger row 1 cannot be read", ProblemKind.LedgerUnreadable)]
     [InlineData("error:PlexException", "Plex GET /x returned HTTP 401", ProblemKind.PlexTokenRejected)]
     [InlineData("error:PlexException", "Plex GET /x timed out", ProblemKind.PlexUnreachable)]
     [InlineData("error:PlexException", "Plex GET /x failed: SocketException", ProblemKind.PlexUnreachable)]

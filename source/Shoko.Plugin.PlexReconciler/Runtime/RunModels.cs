@@ -38,6 +38,12 @@ public sealed record RunResult(
     SnapshotState Snapshot,
     string Detail = "")
 {
+    /// <summary>
+    /// Ids of applied ledger rows the run could not read. When there are any, the run wrote no watch date: its R2 and
+    /// R2b actions are listed as skipped with <see cref="Reasons.LedgerRowUnreadable"/>.
+    /// </summary>
+    public IReadOnlyList<long> UnreadableLedgerRows { get; init; } = [];
+
     /// <summary>How many outcomes of the run have this status.</summary>
     public int Count(Status status) => Counts.GetValueOrDefault(status.Value());
 

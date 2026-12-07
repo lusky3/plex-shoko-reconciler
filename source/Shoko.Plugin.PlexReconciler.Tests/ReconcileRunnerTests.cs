@@ -561,6 +561,79 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Equal((1, 1), (result.Count(Status.Failed), result.Count(Status.Capped)));
     }
 
+    // an unreadable applied row ---------------------------------------------------------------------------------
+
+    /// <summary>
+    /// File 1 of episode 50 was written by an earlier run and its ledger row is then damaged. Its Plex item is gone,
+    /// the MyList does not show the watch yet, and a second file of the episode has a play: without the row that
+    /// play looks like a first watch. An unplayed item of an episode watched on AniDB (an R1 mark) sits beside it.
+    /// </summary>
+    private async Task ASecondFileBehindAnUnreadableRow()
+    {
+        _h.NewWatch();
+        await _h.Run();
+        Assert.Single(_h.Shoko.Writes);
+        _h.ExecLedger("UPDATE actions SET eids = '50,x' WHERE id = 1");
+        _h.Plex.Items.Clear();
+        _h.Shoko.MyList.Add(Ml(12346, 50));
+        _h.AddFile(2, 12346, 50, "/shoko/a/e1b.mkv");
+        _h.AddItem("rk2", "/plex/a/e1b.mkv", 1, "2026-02-12T20:00:00+00:00");
+        _h.AddPlay("rk2", "2026-02-12T20:00:00+00:00");
+        _h.Shoko.MyList.Add(Ml(2001, 60, "2026-01-05T10:00:00+00:00"));
+        _h.AddFile(3, 2001, 60, "/shoko/b/e1.mkv");
+        _h.AddItem("rk3", "/plex/b/e1.mkv");
+    }
+
+    [Fact]
+    public async Task AnUnreadableAppliedRowHoldsBackEveryShokoWriteOfTheRunAndNamesTheRow()
+    {
+        await ASecondFileBehindAnUnreadableRow();
+
+        var result = await _h.Run();
+
+        Assert.Single(_h.Shoko.Writes); // only the write of the earlier run
+        Assert.Equal([1L], result.UnreadableLedgerRows);
+        Assert.Contains(("R2", "skipped", "new_watch", "ledger_row_unreadable"), Reasons(result));
+        Assert.False(_h.Ledger.SeenSuccess(ActionKind.SetFileWatched, 2));
+        // The Plex mark does not depend on the missing row: fewer known watches can only plan fewer marks.
+        Assert.Equal(["rk3"], _h.Plex.Scrobbles);
+        Assert.Contains(("R1", "applied", "anidb_episode_watched", ""), Reasons(result));
+    }
+
+    [Fact]
+    public async Task ADryRunShowsTheHeldBackWritesTheSameWay()
+    {
+        await ASecondFileBehindAnUnreadableRow();
+
+        var result = await _h.Run(apply: false);
+
+        Assert.Equal([1L], result.UnreadableLedgerRows);
+        Assert.Contains(("R2", "skipped", "new_watch", "ledger_row_unreadable"), Reasons(result));
+        Assert.Contains(("R1", "dry_run", "anidb_episode_watched", ""), Reasons(result));
+        Assert.Empty(_h.Plex.Scrobbles);
+    }
+
+    [Fact]
+    public async Task ShokoWritesResumeOnceTheRowIsRepaired()
+    {
+        await ASecondFileBehindAnUnreadableRow();
+        await _h.Run();
+        _h.ExecLedger("UPDATE actions SET eids = '50' WHERE id = 1");
+
+        var result = await _h.Run();
+
+        Assert.Empty(result.UnreadableLedgerRows);
+        // With the row readable the second file is a re-watch of a newer release, not a first watch.
+        Assert.Contains(("R2b", "applied", "rewatch_new_release", ""), Reasons(result));
+    }
+
+    [Fact]
+    public async Task AReadableLedgerReportsNoUnreadableRows()
+    {
+        _h.NewWatch();
+        Assert.Empty((await _h.Run()).UnreadableLedgerRows);
+    }
+
     [Fact]
     public async Task AnUnavailableLedgerFailsTheRunBeforeAnythingIsReadOrWritten()
     {
