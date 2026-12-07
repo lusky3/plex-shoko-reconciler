@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="source/Shoko.Plugin.PlexReconciler/Shoko.Plugin.PlexReconciler.csproj" />
+  <Project Path="source/Shoko.Plugin.PlexReconciler.Tests/Shoko.Plugin.PlexReconciler.Tests.csproj" />
+</Solution>

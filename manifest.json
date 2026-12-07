@@ -1,0 +1,10 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ShokoAnime/ShokoServer/master/Shoko.BuildTools/manifest.schema.json",
+  "id": "d043353b-3a04-449b-9dd8-71d7c039987b",
+  "type": "package",
+  "name": "Plex AniDB Reconciler",
+  "overview": "Reconciles Plex watch state with AniDB MyList through Shoko, without ever marking anything unwatched.",
+  "authors": "lusky3",
+  "repository_url": "https://github.com/lusky3/plex-shoko-reconciler",
+  "releases": []
+}
