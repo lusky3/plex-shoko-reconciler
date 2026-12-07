@@ -36,4 +36,15 @@ public static class PlexServiceCollectionExtensions
         services.TryAddSingleton<Func<PlexConnection>>(sp => () => connectionFactory(sp));
         return services.AddPlexClient();
     }
+
+    /// <summary>Registers <see cref="IPlexOAuthClient"/> as a typed <see cref="HttpClient"/> for <c>https://plex.tv/</c>.</summary>
+    public static IHttpClientBuilder AddPlexOAuthClient(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        return services.AddHttpClient<IPlexOAuthClient, PlexOAuthClient>(client =>
+        {
+            client.BaseAddress = PlexOAuthClient.BaseAddress;
+            client.Timeout = PlexOAuthClient.DefaultTimeout;
+        });
+    }
 }

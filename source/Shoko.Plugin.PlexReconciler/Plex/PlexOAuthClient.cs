@@ -1,0 +1,128 @@
+using System.Net.Http.Headers;
+using System.Text.Json;
+
+namespace Shoko.Plugin.PlexReconciler.Plex;
+
+/// <summary>
+/// plex.tv client for the PIN link flow and server discovery. Error messages name only the method and path, never a
+/// token or a response body.
+/// </summary>
+public sealed class PlexOAuthClient : IPlexOAuthClient
+{
+    public const string Product = "Shoko Plex Reconciler";
+    public static readonly Uri BaseAddress = new("https://plex.tv/");
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
+
+    private readonly HttpClient _http;
+
+    public PlexOAuthClient(HttpClient http)
+    {
+        ArgumentNullException.ThrowIfNull(http);
+        _http = http;
+        _http.BaseAddress ??= BaseAddress;
+    }
+
+    /// <summary>The page the user opens to approve a PIN.</summary>
+    public static string BuildAuthUrl(string clientId, string code) =>
+        $"https://app.plex.tv/auth#?clientID={Uri.EscapeDataString(clientId)}&code={Uri.EscapeDataString(code)}"
+        + $"&context%5Bdevice%5D%5Bproduct%5D={Uri.EscapeDataString(Product)}";
+
+    public async Task<PlexPin> StartPinAsync(string clientId, CancellationToken ct = default)
+    {
+        using var doc = await SendAsync(HttpMethod.Post, "api/v2/pins?strong=true", clientId, null, ct).ConfigureAwait(false);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("id", out var id) || !id.TryGetInt64(out var pinId)
+            || !root.TryGetProperty("code", out var codeEl) || codeEl.ValueKind != JsonValueKind.String
+            || string.IsNullOrEmpty(codeEl.GetString()))
+            throw new PlexException("plex.tv POST api/v2/pins returned an unexpected payload");
+        var code = codeEl.GetString()!;
+        return new PlexPin(pinId, code, BuildAuthUrl(clientId, code));
+    }
+
+    public async Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default)
+    {
+        using var doc = await SendAsync(
+            HttpMethod.Get, $"api/v2/pins/{pinId.ToString(System.Globalization.CultureInfo.InvariantCulture)}", clientId, null, ct)
+            .ConfigureAwait(false);
+        if (doc.RootElement.ValueKind == JsonValueKind.Object
+            && doc.RootElement.TryGetProperty("authToken", out var token)
+            && token.ValueKind == JsonValueKind.String
+            && !string.IsNullOrEmpty(token.GetString()))
+            return token.GetString();
+        return null;
+    }
+
+    public async Task<IReadOnlyList<PlexServer>> GetResourcesAsync(
+        string token, string clientId, CancellationToken ct = default)
+    {
+        using var doc = await SendAsync(
+            HttpMethod.Get, "api/v2/resources?includeHttps=1&includeRelay=1", clientId, token, ct).ConfigureAwait(false);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            throw new PlexException("plex.tv GET api/v2/resources returned an unexpected payload");
+        var servers = new List<PlexServer>();
+        foreach (var resource in doc.RootElement.EnumerateArray())
+        {
+            if (resource.ValueKind != JsonValueKind.Object || !ProvidesServer(resource))
+                continue;
+            var connections = new List<PlexServerConnection>();
+            if (resource.TryGetProperty("connections", out var list) && list.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var c in list.EnumerateArray())
+                {
+                    if (c.ValueKind == JsonValueKind.Object
+                        && c.TryGetProperty("uri", out var uri) && uri.ValueKind == JsonValueKind.String
+                        && !string.IsNullOrEmpty(uri.GetString()))
+                    {
+                        var local = c.TryGetProperty("local", out var l) && l.ValueKind == JsonValueKind.True;
+                        connections.Add(new PlexServerConnection(uri.GetString()!, local));
+                    }
+                }
+            }
+            var name = resource.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String
+                ? n.GetString() ?? "" : "";
+            servers.Add(new PlexServer(name, connections));
+        }
+        return servers;
+    }
+
+    private static bool ProvidesServer(JsonElement resource) =>
+        resource.TryGetProperty("provides", out var p) && p.ValueKind == JsonValueKind.String
+        && (p.GetString() ?? "").Split(',', StringSplitOptions.TrimEntries).Contains("server", StringComparer.Ordinal);
+
+    private static bool HasNewline(string value) => value.Contains('\r') || value.Contains('\n');
+
+    private async Task<JsonDocument> SendAsync(
+        HttpMethod method, string path, string clientId, string? token, CancellationToken ct)
+    {
+        var label = $"plex.tv {method.Method} {path.Split('?')[0]}";
+        if (HasNewline(clientId) || (token is not null && HasNewline(token)))
+            throw new PlexException($"{label} failed: invalid client identifier or token");
+        using var request = new HttpRequestMessage(method, path);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        request.Headers.TryAddWithoutValidation("X-Plex-Product", Product);
+        request.Headers.TryAddWithoutValidation("X-Plex-Client-Identifier", clientId);
+        if (!string.IsNullOrEmpty(token))
+            request.Headers.TryAddWithoutValidation("X-Plex-Token", token);
+        try
+        {
+            using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                throw new PlexException($"{label} failed with HTTP {(int)response.StatusCode}");
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            return await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        {
+            throw new PlexException($"{label} failed ({ex.GetType().Name})", ex);
+        }
+        catch (JsonException ex)
+        {
+            throw new PlexException($"{label} returned invalid JSON", ex);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new PlexException($"{label} timed out", ex);
+        }
+    }
+}
