@@ -1,9 +1,24 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Storage;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
+
+/// <summary>Collects what a component logs: level and formatted message.</summary>
+internal sealed class CapturingLogger<T> : ILogger<T>
+{
+    public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+    public IDisposable? BeginScope<TState>(TState state)
+        where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+        Entries.Add((logLevel, formatter(state, exception)));
+}
 
 public sealed class LedgerStoreTests : IDisposable
 {
@@ -19,9 +34,9 @@ public sealed class LedgerStoreTests : IDisposable
     private readonly List<LedgerStore> _opened = [];
 
     /// <summary>Open ledgers through this so every connection is closed at teardown.</summary>
-    private LedgerStore Open(string path)
+    private LedgerStore Open(string path, ILogger<LedgerStore>? logger = null, TimeProvider? time = null)
     {
-        var ledger = new LedgerStore(path);
+        var ledger = new LedgerStore(path, logger, time);
         _opened.Add(ledger);
         return ledger;
     }
@@ -115,6 +130,75 @@ public sealed class LedgerStoreTests : IDisposable
         led.Record("run", Act(ActionKind.SetFileWatched, Rule.R2, "rk3", fileId: 8, fid: 99, eids: [60, 61], when: Set.When), Status.Failed);
         Assert.True(led.R1MarkedKeys().SetEquals(["rk1", "rk9"])); // a failed scrobble may still have landed in Plex
         Assert.Equal([new PendingWatch(7, 12345, new[] { 50 }, T)], led.AppliedSets());
+    }
+
+    [Theory]
+    [InlineData("eids = '50,x'")]
+    [InlineData("eids = '50,-1'")]
+    [InlineData("eids = '99999999999'")]
+    [InlineData("when_ts = 'yesterday'")]
+    [InlineData("when_ts = ''")]
+    [InlineData("file_id = 'seven'")]
+    [InlineData("file_id = 99999999999")]
+    [InlineData("fid = 'abc'")]
+    public void AppliedSetsSkipAMalformedRowAndWarnWithItsId(string damage)
+    {
+        // AppliedSets runs at the start of every run: one bad row in a carried-over ledger must not fail them all.
+        var p = _tmp.File("l.sqlite");
+        var log = new CapturingLogger<LedgerStore>();
+        var led = Open(p, log);
+        led.Record("run", Set, Status.Applied);
+        led.Record("run", Act(ActionKind.SetFileWatched, Rule.R2, "rk3", fileId: 8, fid: null, eids: [60, 61], when: T), Status.Applied);
+        Exec(p, $"UPDATE actions SET {damage} WHERE id = 1");
+
+        Assert.Equal([new PendingWatch(8, null, new[] { 60, 61 }, T)], led.AppliedSets());
+
+        var (level, message) = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Contains("row 1 ", message);
+    }
+
+    [Fact]
+    public void AppliedSetsReadWellFormedRowsWithoutWarnings()
+    {
+        var p = _tmp.File("l.sqlite");
+        var log = new CapturingLogger<LedgerStore>();
+        var led = Open(p, log);
+        led.Record("run", Set, Status.Applied);
+        led.Record("run", Act(ActionKind.SetFileWatched, Rule.R2, "rk3", fileId: 8, when: T), Status.Applied);
+        led.Record("run", Act(ActionKind.SetFileWatched, Rule.R2, "rk4", fileId: 9, eids: [60, 61], when: T), Status.Applied);
+        Exec(p, "UPDATE actions SET eids = '60, 61' WHERE id = 3"); // a hand-edited list with a space still reads
+
+        Assert.Equal(
+            [
+                new PendingWatch(7, 12345, new[] { 50 }, T),
+                new PendingWatch(8, null, Array.Empty<int>(), T),
+                new PendingWatch(9, null, new[] { 60, 61 }, T),
+            ],
+            led.AppliedSets());
+        Assert.Empty(log.Entries);
+    }
+
+    [Fact]
+    public void CreatedAtComesFromTheTimeProvider()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p, time: new FixedTime(new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.Zero)));
+        led.Record("run", Set, Status.Applied);
+        led.Start("run", R1);
+        Assert.Equal(
+            ["2026-03-04T05:06:07+00:00", "2026-03-04T05:06:07+00:00"],
+            Query(p, "SELECT created_at FROM actions ORDER BY id").Select(r => (string)r[0]!));
+    }
+
+    [Fact]
+    public void ANonFinalStatusIsRejectedWithWhatTheLedgerRecords()
+    {
+        var led = Open(_tmp.File("l.sqlite"));
+        var ex = Assert.Throws<ArgumentException>(() => led.Record("run", R1, Status.DryRun));
+        Assert.Contains("only applied or failed writes", ex.Message);
+        Assert.Contains("DryRun", ex.Message);
+        Assert.DoesNotContain("unknown", ex.Message);
     }
 
     [Fact]

@@ -1,4 +1,7 @@
+using System.Globalization;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Shoko.Plugin.PlexReconciler.Domain;
 
 namespace Shoko.Plugin.PlexReconciler.Storage;
@@ -55,9 +58,13 @@ public class LedgerStore : IDisposable
 
     private readonly SqliteConnection _db;
     private readonly string _connectionString;
+    private readonly ILogger _logger;
+    private readonly TimeProvider _time;
 
-    public LedgerStore(string path)
+    public LedgerStore(string path, ILogger<LedgerStore>? logger = null, TimeProvider? time = null)
     {
+        _logger = logger ?? (ILogger)NullLogger.Instance;
+        _time = time ?? TimeProvider.System;
         var directory = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
@@ -66,7 +73,9 @@ public class LedgerStore : IDisposable
         _db.Open();
         Execute(Schema);
         AddMissingColumns();
-        // rows from versions that also stored planned/skipped actions: the ledger only audits writes
+        // A ledger carried over from a PXAR container that still stored every planned action holds dry_run,
+        // capped, skipped and reported rows. The plugin has never written such rows (see RequireFinal), so this
+        // can go once carrying over a PXAR ledger is no longer supported.
         Execute(
             "DELETE FROM actions WHERE status NOT IN ($applied, $failed, $pending)",
             ("$applied", Status.Applied.Value()),
@@ -101,7 +110,7 @@ public class LedgerStore : IDisposable
         using var db = OpenReader();
         using var command = db.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM actions";
-        return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
     /// <summary>
@@ -138,7 +147,7 @@ public class LedgerStore : IDisposable
         return rows;
     }
 
-    private static string Text(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? "" : Convert.ToString(reader.GetValue(i), System.Globalization.CultureInfo.InvariantCulture) ?? "";
+    private static string Text(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? "" : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture) ?? "";
 
     private SqliteConnection OpenReader()
     {
@@ -196,11 +205,15 @@ public class LedgerStore : IDisposable
         return keys;
     }
 
-    /// <summary>Applied file watches, in write order (the snapshot may not show them yet).</summary>
+    /// <summary>
+    /// Applied file watches, in write order (the snapshot may not show them yet). This runs at the start of every
+    /// run, so a row that cannot be read (a carried-over or hand-edited ledger) is skipped with a warning instead of
+    /// failing the run.
+    /// </summary>
     public IReadOnlyList<PendingWatch> AppliedSets()
     {
         using var command = Command(
-            "SELECT file_id, fid, eids, when_ts FROM actions WHERE kind = $kind AND status = $status"
+            "SELECT id, file_id, fid, eids, when_ts FROM actions WHERE kind = $kind AND status = $status"
             + " AND file_id IS NOT NULL AND when_ts IS NOT NULL ORDER BY id",
             ("$kind", ActionKind.SetFileWatched.Value()),
             ("$status", Status.Applied.Value()));
@@ -208,14 +221,51 @@ public class LedgerStore : IDisposable
         var watches = new List<PendingWatch>();
         while (reader.Read())
         {
-            var eids = reader.IsDBNull(2) ? "" : reader.GetString(2);
-            watches.Add(new PendingWatch(
-                reader.GetInt32(0),
-                reader.IsDBNull(1) ? null : reader.GetInt32(1),
-                eids.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToArray(),
-                IsoTime.Parse(reader.GetString(3))));
+            if (ReadWatch(reader) is { } watch)
+                watches.Add(watch);
+            else
+                _logger.LogWarning(
+                    "ledger row {RowId} skipped: its file id, AniDB file id, episode ids or time cannot be read",
+                    reader.GetInt64(0));
         }
         return watches;
+    }
+
+    /// <summary>The applied watch in the current row of <see cref="AppliedSets"/>, or null when a column is malformed.</summary>
+    private static PendingWatch? ReadWatch(SqliteDataReader reader)
+    {
+        if (!TryInt32(reader.GetValue(1), out var fileId))
+            return null;
+        int? fid = null;
+        if (!reader.IsDBNull(2))
+        {
+            if (!TryInt32(reader.GetValue(2), out var value))
+                return null;
+            fid = value;
+        }
+        var eids = new List<int>();
+        foreach (var part in Text(reader, 3).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out var eid))
+                return null;
+            eids.Add(eid);
+        }
+        // Same reading as IsoTime.Parse (no offset means UTC), without the exception.
+        if (!DateTimeOffset.TryParse(Text(reader, 4), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var when))
+            return null;
+        return new PendingWatch(fileId, fid, eids.ToArray(), when);
+    }
+
+    /// <summary>SQLite hands an integer column back as <see cref="long"/>, and as text when the stored value is not a number.</summary>
+    private static bool TryInt32(object value, out int result)
+    {
+        if (value is long number and >= int.MinValue and <= int.MaxValue)
+        {
+            result = (int)number;
+            return true;
+        }
+        result = 0;
+        return false;
     }
 
     /// <summary>Store a pending R1 row before its scrobble is sent and return its id for <see cref="Finish"/>.</summary>
@@ -262,7 +312,7 @@ public class LedgerStore : IDisposable
     private static void RequireFinal(Status status)
     {
         if (!FinalStatuses.Contains(status))
-            throw new ArgumentException($"unknown ledger status: {status}", nameof(status));
+            throw new ArgumentException($"the ledger records only applied or failed writes, not {status}", nameof(status));
     }
 
     private static string? JsonOrNull(IReadOnlyDictionary<string, object?>? value) =>
@@ -291,13 +341,13 @@ public class LedgerStore : IDisposable
             ("$when_ts", when == "" ? null : when),
             ("$status", status.Value()),
             ("$detail", detail),
-            ("$created_at", IsoTime.Utc(DateTimeOffset.UtcNow)),
+            ("$created_at", IsoTime.Utc(_time.GetUtcNow())),
             ("$before", JsonOrNull(before)),
             ("$after", JsonOrNull(after)));
         var id = ExecuteInsert(command);
         return id is null or DBNull
             ? throw new InvalidOperationException("ledger insert returned no row id")
-            : Convert.ToInt64(id, System.Globalization.CultureInfo.InvariantCulture);
+            : Convert.ToInt64(id, CultureInfo.InvariantCulture);
     }
 
     /// <summary>Runs an INSERT ... RETURNING id and returns the new row id (a seam for tests).</summary>
