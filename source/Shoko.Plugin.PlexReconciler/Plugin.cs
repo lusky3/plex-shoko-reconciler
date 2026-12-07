@@ -37,7 +37,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
     [
         new PluginPage
         {
-            Name = "Plex Reconciler",
+            Name = "Plex AniDB Reconciler",
             Url = "/pxar",
             CanEmbed = true,
             Visibility = PluginPageVisibility.Admin,
