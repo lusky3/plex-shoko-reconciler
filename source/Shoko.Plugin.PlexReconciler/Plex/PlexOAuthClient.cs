@@ -32,7 +32,7 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
         using var doc = await SendAsync(HttpMethod.Post, "api/v2/pins?strong=true", clientId, null, ct).ConfigureAwait(false);
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object
-            || !root.TryGetProperty("id", out var id) || !id.TryGetInt64(out var pinId)
+            || !root.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var pinId)
             || !root.TryGetProperty("code", out var codeEl) || codeEl.ValueKind != JsonValueKind.String
             || string.IsNullOrEmpty(codeEl.GetString()))
             throw new PlexException("plex.tv POST api/v2/pins returned an unexpected payload");
@@ -63,7 +63,7 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
         var servers = new List<PlexServer>();
         foreach (var resource in doc.RootElement.EnumerateArray())
         {
-            if (resource.ValueKind != JsonValueKind.Object || !ProvidesServer(resource))
+            if (resource.ValueKind != JsonValueKind.Object || !ProvidesServer(resource) || !IsOwned(resource))
                 continue;
             var connections = new List<PlexServerConnection>();
             if (resource.TryGetProperty("connections", out var list) && list.ValueKind == JsonValueKind.Array)
@@ -89,6 +89,13 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
     private static bool ProvidesServer(JsonElement resource) =>
         resource.TryGetProperty("provides", out var p) && p.ValueKind == JsonValueKind.String
         && (p.GetString() ?? "").Split(',', StringSplitOptions.TrimEntries).Contains("server", StringComparer.Ordinal);
+
+    /// <summary>
+    /// The account token is sent to the server the admin picks, so only servers the account owns are offered: a
+    /// server shared by another user would receive a token that is valid for the whole account.
+    /// </summary>
+    private static bool IsOwned(JsonElement resource) =>
+        resource.TryGetProperty("owned", out var owned) && owned.ValueKind == JsonValueKind.True;
 
     private static bool HasNewline(string value) => value.Contains('\r') || value.Contains('\n');
 

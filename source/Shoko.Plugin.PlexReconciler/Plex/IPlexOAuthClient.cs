@@ -17,5 +17,6 @@ public interface IPlexOAuthClient
     /// <summary>The auth token once the user approved the PIN; <c>null</c> while it is still pending.</summary>
     Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default);
 
+    /// <summary>The Plex Media Servers the account owns. Servers shared by other accounts are left out.</summary>
     Task<IReadOnlyList<PlexServer>> GetResourcesAsync(string token, string clientId, CancellationToken ct = default);
 }

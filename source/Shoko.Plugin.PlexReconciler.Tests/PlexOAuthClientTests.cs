@@ -73,11 +73,11 @@ public sealed class PlexOAuthClientTests
     {
         var (client, handler) = Make("""
             [
-              {"name":"Home","provides":"server","connections":[
+              {"name":"Home","provides":"server","owned":true,"connections":[
                 {"uri":"http://10.0.0.2:32400","local":true},
                 {"uri":"https://relay.plex.direct:443","local":false}]},
-              {"name":"Phone","provides":"player,client","connections":[{"uri":"http://10.0.0.9","local":true}]},
-              {"name":"Both","provides":"client, server","connections":[]}
+              {"name":"Phone","provides":"player,client","owned":true,"connections":[{"uri":"http://10.0.0.9","local":true}]},
+              {"name":"Both","provides":"client, server","owned":true,"connections":[]}
             ]
             """);
 
@@ -90,6 +90,43 @@ public sealed class PlexOAuthClientTests
         Assert.Equal(
             [new PlexServerConnection("http://10.0.0.2:32400", true), new PlexServerConnection("https://relay.plex.direct:443", false)],
             servers[0].Connections);
+    }
+
+    [Fact]
+    public async Task ResourcesLeaveOutServersTheAccountDoesNotOwn()
+    {
+        // The account token goes to whichever server is picked, so a server shared by someone else must not be offered.
+        var (client, _) = Make("""
+            [
+              {"name":"Mine","provides":"server","owned":true,"connections":[{"uri":"http://10.0.0.2:32400","local":true}]},
+              {"name":"Shared","provides":"server","owned":false,"connections":[{"uri":"https://friend.example:32400","local":false}]},
+              {"name":"NoOwnedField","provides":"server","connections":[{"uri":"https://unknown.example:32400","local":false}]},
+              {"name":"OwnedAsText","provides":"server","owned":"true","connections":[]},
+              {"name":"OwnedAsNumber","provides":"server","owned":1,"connections":[]},
+              {"name":"OwnedNull","provides":"server","owned":null,"connections":[]}
+            ]
+            """);
+
+        var servers = await client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken);
+
+        Assert.Equal(["Mine"], servers.Select(s => s.Name));
+    }
+
+    [Theory]
+    [InlineData("""{"id":"123","code":"AB12"}""")]
+    [InlineData("""{"id":null,"code":"AB12"}""")]
+    [InlineData("""{"id":1.5,"code":"AB12"}""")]
+    [InlineData("""{"id":true,"code":"AB12"}""")]
+    [InlineData("""{"code":"AB12"}""")]
+    [InlineData("""{"id":7}""")]
+    [InlineData("""{"id":7,"code":""}""")]
+    [InlineData("""[1]""")]
+    public async Task StartPinRejectsAnUnexpectedPayloadWithAPlexException(string body)
+    {
+        var (client, _) = Make(body);
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.StartPinAsync("cid", TestContext.Current.CancellationToken));
+        Assert.Contains("unexpected payload", ex.Message);
     }
 
     [Fact]
