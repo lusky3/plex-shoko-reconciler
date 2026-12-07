@@ -119,7 +119,7 @@ public sealed class ReportWriterTests : IDisposable
     }
 
     [Fact]
-    public void PruneFailuresLoggedAtDebug()
+    public void PruneFailuresLoggedAtWarning()
     {
         for (var d = 1; d < 4; d++)
             Touch($"2026010{d}T000000Z-a.csv");
@@ -130,7 +130,7 @@ public sealed class ReportWriterTests : IDisposable
             .Setup(l => l.Log(It.IsAny<LogLevel>(), It.IsAny<EventId>(), It.IsAny<It.IsAnyType>(), It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()))
             .Callback(new InvocationAction(i => messages.Add(((LogLevel)i.Arguments[0]!, i.Arguments[2]!.ToString()!))));
         new UndeletableReportWriter(_tmp.Path, 1, logger.Object).Prune();
-        Assert.Equal(2, messages.Count(m => m.Level == LogLevel.Debug && m.Message == "old report not removed (UnauthorizedAccessException)"));
+        Assert.Equal(2, messages.Count(m => m.Level == LogLevel.Warning && m.Message == "old report not removed (UnauthorizedAccessException)"));
         Assert.DoesNotContain(messages, m => m.Message.Contains("secret path"));
         Assert.Equal(3, Names().Count);
     }
@@ -344,16 +344,49 @@ public sealed class ReportWriterTests : IDisposable
         Assert.DoesNotContain(Names(), n => n.EndsWith(".partial", StringComparison.Ordinal) || n.EndsWith(".csv", StringComparison.Ordinal));
     }
 
-    private sealed class FailingHtmlReportWriter(string directory) : ReportWriter(directory)
+    private sealed class FailingHtmlReportWriter(string directory, int keep, Exception error, ILogger<ReportWriter>? logger = null)
+        : ReportWriter(directory, keep, logger)
     {
-        protected override void WriteHtml(IReadOnlyList<Outcome> outcomes, string path, FileStateLookup fileState) =>
-            throw new IOException("disk full");
+        protected override void WriteHtml(IReadOnlyList<Outcome> outcomes, string path, FileStateLookup fileState) => throw error;
+    }
+
+    /// <summary>An older run without an HTML twin: with keep = 1, pruning removes both of its files.</summary>
+    private void TouchOlderRun()
+    {
+        foreach (var extension in new[] { ".csv", ".json" })
+            Touch("20260101T000000Z-aaaaaa" + extension);
+    }
+
+    [Theory]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    public void AFailedHtmlWriteKeepsTheCsvAndThePublishStillSucceedsAndPrunes(Type error)
+    {
+        // The CSV and meta are published and the writes ledgered by now: a missing HTML twin must not turn the run
+        // into a failed one.
+        TouchOlderRun();
+        var log = new CapturingLogger<ReportWriter>();
+        var failure = (Exception)Activator.CreateInstance(error, "disk full at /secret/path")!;
+
+        var csv = new FailingHtmlReportWriter(_tmp.Path, 1, failure, log).Publish(Meta, SomeOutcomes());
+
+        Assert.Equal(_tmp.File(Meta.RunId + ".csv"), csv);
+        Assert.Equal([Meta.RunId + ".csv", Meta.RunId + ".json"], Names()); // kept, and the older run was pruned
+        var (level, message) = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Contains(Meta.RunId, message);
+        Assert.Contains(error.Name, message);
+        Assert.DoesNotContain("/secret/path", message);
     }
 
     [Fact]
-    public void AFailedHtmlWriteKeepsTheCsv()
+    public void AnUnexpectedHtmlFailureStillPrunesBeforeItSurfaces()
     {
-        Assert.Throws<IOException>(() => new FailingHtmlReportWriter(_tmp.Path).Publish(Meta, SomeOutcomes()));
+        TouchOlderRun();
+        var writer = new FailingHtmlReportWriter(_tmp.Path, 1, new InvalidOperationException("bug"));
+
+        Assert.Throws<InvalidOperationException>(() => writer.Publish(Meta, SomeOutcomes()));
+
         Assert.Equal([Meta.RunId + ".csv", Meta.RunId + ".json"], Names());
     }
 

@@ -77,8 +77,9 @@ public class ReportWriter
     /// <summary>
     /// Write the CSV, the run meta and the HTML twin of a run, then keep only the newest <see cref="Keep"/> of each.
     /// The CSV goes to a temporary name and is renamed into place after the meta file exists, so a reader that lists
-    /// <c>*.csv</c> (the web UI) never sees a half-written report or one without its meta. The HTML comes last: if
-    /// it fails, the CSV is already there.
+    /// <c>*.csv</c> (the web UI) never sees a half-written report or one without its meta. The HTML comes last and
+    /// is optional: by then the run's writes are ledgered and its CSV is published, so a failure to write it is
+    /// logged and the publish still succeeds.
     /// </summary>
     /// <returns>The path of the published CSV.</returns>
     public string Publish(RunMeta meta, IReadOnlyList<Outcome> outcomes, FileStateLookup? fileState = null)
@@ -97,8 +98,18 @@ public class ReportWriter
             if (File.Exists(partial))
                 RemoveFile(partial);
         }
-        WriteHtml(outcomes, Path.ChangeExtension(reportPath, ".html"), fileState);
-        Prune();
+        try
+        {
+            WriteHtml(outcomes, Path.ChangeExtension(reportPath, ".html"), fileState);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("HTML report of run {RunId} not written ({Error})", meta.RunId, ex.GetType().Name);
+        }
+        finally
+        {
+            Prune();
+        }
         return reportPath;
     }
 
@@ -318,7 +329,7 @@ public class ReportWriter
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogDebug("reports not pruned: cannot list them ({Error})", ex.GetType().Name);
+            _logger.LogWarning("reports not pruned: cannot list them ({Error})", ex.GetType().Name);
             return;
         }
         foreach (var old in reports.Take(Math.Max(reports.Count - keep, 0)))
@@ -329,7 +340,7 @@ public class ReportWriter
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                _logger.LogDebug("old report not removed ({Error})", ex.GetType().Name);
+                _logger.LogWarning("old report not removed ({Error})", ex.GetType().Name);
             }
         }
     }
