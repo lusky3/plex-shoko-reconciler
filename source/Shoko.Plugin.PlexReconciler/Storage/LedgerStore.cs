@@ -12,7 +12,8 @@ namespace Shoko.Plugin.PlexReconciler.Storage;
 /// It stores only <c>applied</c> and <c>failed</c> rows, plus <c>pending</c> R1 rows: an R1 row is written before the
 /// Plex scrobble is sent and finished right after, so a crash in between still leaves a record that the reconciler
 /// may have marked that item. Planned/skipped/capped/reported actions go to the per-run CSV report alone, so the
-/// ledger grows with real writes, not with every poll.
+/// ledger grows with real writes, not with every poll. A write that fails the same way run after run keeps one row:
+/// each repeat raises that row's <c>attempts</c> and sets its <c>last_attempt_at</c>.
 /// </para>
 /// The schema is the one of the PXAR container's <c>ledger.sqlite</c>, so an existing ledger can be carried over.
 /// <para>
@@ -38,7 +39,9 @@ public class LedgerStore : IDisposable
             detail TEXT,
             created_at TEXT,
             before TEXT,
-            after TEXT
+            after TEXT,
+            attempts INT,
+            last_attempt_at TEXT
         );
         CREATE INDEX IF NOT EXISTS ix_actions_kind_status_rk ON actions (kind, status, rating_key);
         CREATE INDEX IF NOT EXISTS ix_actions_kind_status_file ON actions (kind, status, file_id);
@@ -49,14 +52,22 @@ public class LedgerStore : IDisposable
     {
         ["before"] = "ALTER TABLE actions ADD COLUMN before TEXT",
         ["after"] = "ALTER TABLE actions ADD COLUMN after TEXT",
+        ["attempts"] = "ALTER TABLE actions ADD COLUMN attempts INT",
+        ["last_attempt_at"] = "ALTER TABLE actions ADD COLUMN last_attempt_at TEXT",
     };
 
     // Static queries only: the key column depends on the action kind.
-    private static readonly IReadOnlyDictionary<ActionKind, string> SeenSuccessQuery = new Dictionary<ActionKind, string>
-    {
-        [ActionKind.MarkPlexPlayed] = "SELECT 1 FROM actions WHERE kind = $kind AND rating_key = $key AND status = $status LIMIT 1",
-        [ActionKind.SetFileWatched] = "SELECT 1 FROM actions WHERE kind = $kind AND file_id = $key AND status = $status LIMIT 1",
-    };
+    private const string SeenRatingKeyQuery =
+        "SELECT 1 FROM actions WHERE kind = $kind AND rating_key = $key AND status = $status LIMIT 1";
+
+    private const string SeenFileIdQuery =
+        "SELECT 1 FROM actions WHERE kind = $kind AND file_id = $key AND status = $status LIMIT 1";
+
+    private const string NewestForRatingKeyQuery =
+        "SELECT id, status, detail FROM actions WHERE kind = $kind AND rating_key = $key AND id < $before ORDER BY id DESC LIMIT 1";
+
+    private const string NewestForFileIdQuery =
+        "SELECT id, status, detail FROM actions WHERE kind = $kind AND file_id = $key AND id < $before ORDER BY id DESC LIMIT 1";
 
     /// <summary>Final states of a write.</summary>
     public static readonly IReadOnlyList<Status> FinalStatuses = [Status.Applied, Status.Failed];
@@ -198,7 +209,8 @@ public class LedgerStore : IDisposable
     {
         using var command = Command(
             db,
-            "SELECT id, run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at, before, after"
+            "SELECT id, run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at, before, after,"
+            + " COALESCE(attempts, 1), COALESCE(last_attempt_at, created_at)"
             + " FROM actions ORDER BY id DESC LIMIT $limit OFFSET $offset",
             ("$limit", Math.Max(limit, 0)),
             ("$offset", Math.Max(offset, 0)));
@@ -219,13 +231,18 @@ public class LedgerStore : IDisposable
                 Text(reader, 10),
                 Text(reader, 11),
                 Text(reader, 12),
-                Text(reader, 13)));
+                Text(reader, 13),
+                TryInt32(reader.GetValue(14), out var attempts) ? attempts : 1,
+                Text(reader, 15)));
         return rows;
     }
 
     private static string Text(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? "" : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture) ?? "";
 
-    /// <summary>Add the before/after audit columns to a ledger created before they existed (old rows: NULL).</summary>
+    /// <summary>
+    /// Add the columns a ledger created before they existed lacks: the before/after audit state and the attempt
+    /// counter. Old rows hold NULL in them.
+    /// </summary>
     private static void AddMissingColumns(SqliteConnection db)
     {
         var present = new HashSet<string>(StringComparer.Ordinal);
@@ -242,20 +259,28 @@ public class LedgerStore : IDisposable
         }
     }
 
-    /// <summary>
-    /// True when an action of this kind was already applied for the key (rating key for MarkPlexPlayed, Shoko file
-    /// id for SetFileWatched).
-    /// </summary>
-    public bool SeenSuccess(ActionKind kind, object? key)
+    /// <summary>True when this write was already applied: an R1 for its rating key, a SET for its Shoko file id.</summary>
+    public bool SeenSuccess(ReconcileAction action) => action switch
     {
-        if (!SeenSuccessQuery.TryGetValue(kind, out var query))
-            return false;
-        return Use(db =>
+        { Kind: ActionKind.MarkPlexPlayed, RatingKey: { } ratingKey } => SeenSuccess(action.Kind, ratingKey),
+        { Kind: ActionKind.SetFileWatched, FileId: { } fileId } => SeenSuccess(action.Kind, fileId),
+        _ => false,
+    };
+
+    /// <summary>True when Plex item <paramref name="ratingKey"/> was already marked played. Other kinds have no rating key.</summary>
+    public bool SeenSuccess(ActionKind kind, string ratingKey) =>
+        kind == ActionKind.MarkPlexPlayed && Seen(SeenRatingKeyQuery, kind, ratingKey);
+
+    /// <summary>True when Shoko file <paramref name="fileId"/> was already set watched. Other kinds have no file id.</summary>
+    public bool SeenSuccess(ActionKind kind, int fileId) =>
+        kind == ActionKind.SetFileWatched && Seen(SeenFileIdQuery, kind, fileId);
+
+    private bool Seen(string query, ActionKind kind, object key) =>
+        Use(db =>
         {
             using var command = Command(db, query, ("$kind", kind.Value()), ("$key", key), ("$status", Status.Applied.Value()));
             return command.ExecuteScalar() is not null;
         });
-    }
 
     /// <summary>
     /// Rating keys the reconciler marked played in Plex (R1), or may have: applied, pending and failed rows. A failed
@@ -351,10 +376,13 @@ public class LedgerStore : IDisposable
     {
         if (action.Kind != ActionKind.MarkPlexPlayed)
             throw new ArgumentException("only R1 writes get a pending ledger row", nameof(action));
-        return Insert(runId, action, Status.Pending, "", null, null);
+        return Use(db => Insert(db, runId, action, Status.Pending, "", null, null));
     }
 
-    /// <summary>Turn a pending row into the write's final state (applied or failed).</summary>
+    /// <summary>
+    /// Turn a pending row into the write's final state (applied or failed). A failure that repeats the item's
+    /// previous one is counted on that earlier row, and the pending row goes away in the same transaction.
+    /// </summary>
     public void Finish(
         long rowId,
         Status status,
@@ -365,6 +393,8 @@ public class LedgerStore : IDisposable
         RequireFinal(status);
         Use(db =>
         {
+            if (status == Status.Failed && MergeIntoEarlierFailure(db, rowId, detail))
+                return true;
             Execute(
                 db,
                 "UPDATE actions SET status = $status, detail = $detail, before = $before, after = $after"
@@ -379,7 +409,10 @@ public class LedgerStore : IDisposable
         });
     }
 
-    /// <summary>Store one applied or failed write; before/after (JSON) are the audited state around it.</summary>
+    /// <summary>
+    /// Store one applied or failed write; before/after (JSON) are the audited state around it. A failure that
+    /// repeats the previous one of the same write is counted on that row and adds none.
+    /// </summary>
     public void Record(
         string runId,
         ReconcileAction action,
@@ -389,7 +422,74 @@ public class LedgerStore : IDisposable
         IReadOnlyDictionary<string, object?>? after = null)
     {
         RequireFinal(status);
-        Insert(runId, action, status, detail, before, after);
+        Use(db =>
+        {
+            if (status == Status.Failed && RepeatedFailure(db, action, detail) is { } earlier)
+                CountAttempt(db, earlier);
+            else
+                Insert(db, runId, action, status, detail, before, after);
+            return true;
+        });
+    }
+
+    // ---- repeated failures -----------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The row to count another attempt on: the newest row of the same write (older than <paramref name="beforeId"/>)
+    /// when it is a failure with the same detail. Null when the write last succeeded, failed differently or has no row.
+    /// </summary>
+    private static long? RepeatedFailure(SqliteConnection db, ReconcileAction action, string detail, long beforeId = long.MaxValue)
+    {
+        var (query, key) = action switch
+        {
+            { Kind: ActionKind.MarkPlexPlayed, RatingKey: { } ratingKey } => (NewestForRatingKeyQuery, (object)ratingKey),
+            { Kind: ActionKind.SetFileWatched, FileId: { } fileId } => (NewestForFileIdQuery, fileId),
+            _ => (null, null),
+        };
+        return query is null ? null : RepeatedFailure(db, query, action.Kind, key!, detail, beforeId);
+    }
+
+    private static long? RepeatedFailure(SqliteConnection db, string query, ActionKind kind, object key, string detail, long beforeId)
+    {
+        using var command = Command(db, query, ("$kind", kind.Value()), ("$key", key), ("$before", beforeId));
+        using var reader = command.ExecuteReader();
+        if (!reader.Read() || Text(reader, 1) != Status.Failed.Value() || Text(reader, 2) != detail)
+            return null;
+        return reader.GetInt64(0);
+    }
+
+    private void CountAttempt(SqliteConnection db, long rowId) =>
+        Execute(
+            db,
+            "UPDATE actions SET attempts = COALESCE(attempts, 1) + 1, last_attempt_at = $now WHERE id = $id",
+            ("$now", IsoTime.Utc(_time.GetUtcNow())),
+            ("$id", rowId));
+
+    /// <summary>
+    /// An R1 that failed the way its previous attempt did: count it on the earlier row and drop the pending one.
+    /// Both happen in one transaction, so the rating key has a row at every moment and stays marked.
+    /// </summary>
+    private bool MergeIntoEarlierFailure(SqliteConnection db, long pendingId, string detail)
+    {
+        string ratingKey;
+        using (var command = Command(
+            db,
+            "SELECT rating_key FROM actions WHERE id = $id AND kind = $kind AND status = $pending AND rating_key IS NOT NULL",
+            ("$id", pendingId),
+            ("$kind", ActionKind.MarkPlexPlayed.Value()),
+            ("$pending", Status.Pending.Value())))
+        {
+            if (command.ExecuteScalar() is not string found)
+                return false;
+            ratingKey = found;
+        }
+        if (RepeatedFailure(db, NewestForRatingKeyQuery, ActionKind.MarkPlexPlayed, ratingKey, detail, pendingId) is not { } earlier)
+            return false;
+        using var transaction = db.BeginTransaction();
+        CountAttempt(db, earlier);
+        Execute(db, "DELETE FROM actions WHERE id = $id", ("$id", pendingId));
+        transaction.Commit();
+        return true;
     }
 
     private static void RequireFinal(Status status)
@@ -400,15 +500,6 @@ public class LedgerStore : IDisposable
 
     private static string? JsonOrNull(IReadOnlyDictionary<string, object?>? value) =>
         value is null ? null : PythonJson.Dumps(value);
-
-    private long Insert(
-        string runId,
-        ReconcileAction action,
-        Status status,
-        string detail,
-        IReadOnlyDictionary<string, object?>? before,
-        IReadOnlyDictionary<string, object?>? after) =>
-        Use(db => Insert(db, runId, action, status, detail, before, after));
 
     private long Insert(
         SqliteConnection db,
@@ -423,8 +514,8 @@ public class LedgerStore : IDisposable
         using var command = Command(
             db,
             "INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail,"
-            + " created_at, before, after) VALUES ($run_id, $rule, $kind, $rating_key, $file_id, $fid, $eids, $when_ts,"
-            + " $status, $detail, $created_at, $before, $after) RETURNING id",
+            + " created_at, before, after, attempts) VALUES ($run_id, $rule, $kind, $rating_key, $file_id, $fid, $eids,"
+            + " $when_ts, $status, $detail, $created_at, $before, $after, 1) RETURNING id",
             ("$run_id", runId),
             ("$rule", action.Rule.Value()),
             ("$kind", action.Kind.Value()),
@@ -449,6 +540,8 @@ public class LedgerStore : IDisposable
 }
 
 /// <summary>One ledger row as the web UI shows it; absent text columns are empty strings.</summary>
+/// <param name="Attempts">How often the write was tried with this result: above 1 only for a failure that repeated.</param>
+/// <param name="LastAttemptAt">When it was last tried; the same as <paramref name="CreatedAt"/> for a single attempt.</param>
 public sealed record LedgerRow(
     long Id,
     string RunId,
@@ -463,4 +556,6 @@ public sealed record LedgerRow(
     string Detail,
     string CreatedAt,
     string Before,
-    string After);
+    string After,
+    int Attempts = 1,
+    string LastAttemptAt = "");

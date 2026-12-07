@@ -474,6 +474,93 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Equal("shoko_event", RunnerHarness.Meta(result)?.Source);
     }
 
+    // ---- a write that keeps failing ---------------------------------------------------------------------------
+
+    [Fact]
+    public async Task AShokoSaveThatFailsEveryRunKeepsOneLedgerRow()
+    {
+        _h.NewWatch();
+        _h.Shoko.ThrowOnWrite[1] = new ShokoException("save failed");
+
+        for (var run = 0; run < 3; run++)
+            Assert.Contains(("R2", "failed", "new_watch", "save failed"), Reasons(await _h.Run()));
+
+        var row = Assert.Single(_h.Ledger.Page(0, 10));
+        Assert.Equal(("failed", "save failed", 3), (row.Status, row.Detail, row.Attempts));
+    }
+
+    [Fact]
+    public async Task AShokoChangedFileKeepsOneLedgerRowOverThreeRuns()
+    {
+        _h.NewWatch();
+        _h.Shoko.Live[1] = _h.Shoko.Files[1] with { AniDBFileId = 99999 };
+
+        for (var run = 0; run < 3; run++)
+            Assert.Equal(1, (await _h.Run()).ShokoChanged);
+
+        var row = Assert.Single(_h.Ledger.Page(0, 10));
+        Assert.Equal(("failed", "shoko_changed", 3), (row.Status, row.Detail, row.Attempts));
+        Assert.Empty(_h.Shoko.Writes);
+    }
+
+    [Fact]
+    public async Task AScrobbleThatFailsEveryRunKeepsOneLedgerRowAndTheKeyStaysMarked()
+    {
+        AnidbWatched();
+        _h.Plex.FailFor.Add("rk1");
+
+        for (var run = 0; run < 3; run++)
+            await _h.Run();
+
+        var row = Assert.Single(_h.Ledger.Page(0, 10));
+        Assert.Equal(("failed", "scrobble failed", 3), (row.Status, row.Detail, row.Attempts));
+        Assert.Contains("rk1", _h.Ledger.R1MarkedKeys());
+    }
+
+    [Fact]
+    public async Task AWriteThatSucceedsAfterFailuresIsRecordedAsApplied()
+    {
+        _h.NewWatch();
+        _h.Shoko.ThrowOnWrite[1] = new ShokoException("save failed");
+        await _h.Run();
+        await _h.Run();
+        _h.Shoko.ThrowOnWrite.Clear();
+
+        var result = await _h.Run();
+
+        Assert.Equal(1, result.Count(Status.Applied));
+        Assert.Equal([("failed", 2), ("applied", 1)], _h.Ledger.Page(0, 10).Reverse().Select(r => (r.Status, r.Attempts)));
+        Assert.True(_h.Ledger.SeenSuccess(ActionKind.SetFileWatched, 1));
+    }
+
+    [Fact]
+    public async Task AShokoChangedFileDoesNotUseTheWriteCap()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        _h.NewWatch(2, 1002, 52, "rk2");
+        _h.Shoko.Live[1] = _h.Shoko.Files[1] with { AniDBFileId = 99999 }; // fails the re-check: nothing is written
+        _h.Config.MaxWrites = 1;
+
+        var result = await _h.Run();
+
+        Assert.Equal([2], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.Equal((1, 1, 0), (result.ShokoChanged, result.Count(Status.Applied), result.Count(Status.Capped)));
+    }
+
+    [Fact]
+    public async Task AFailedSaveStillUsesTheWriteCap()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        _h.NewWatch(2, 1002, 52, "rk2");
+        _h.Shoko.ThrowOnWrite[1] = new ShokoException("save failed");
+        _h.Config.MaxWrites = 1;
+
+        var result = await _h.Run();
+
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Equal((1, 1), (result.Count(Status.Failed), result.Count(Status.Capped)));
+    }
+
     [Fact]
     public async Task AnUnavailableLedgerFailsTheRunBeforeAnythingIsReadOrWritten()
     {

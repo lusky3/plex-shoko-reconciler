@@ -220,8 +220,9 @@ public sealed class ReconcileRunner(
 
     /// <summary>
     /// Decides each executable action's status in order, writing (apply) under the cap. Applied and failed writes are
-    /// committed to the ledger before the next write starts. A write that turns out unnecessary at the last moment
-    /// (Shoko already has a date) shows up in the report and nowhere else.
+    /// committed to the ledger before the next write starts (a failure that repeats the last one is counted on its
+    /// existing row). A write that turns out unnecessary at the last moment (Shoko already has a date) shows up in
+    /// the report and nowhere else.
     /// </summary>
     private sealed class Executor(
         IPlexClient plex,
@@ -264,8 +265,7 @@ public sealed class ReconcileRunner(
         /// <summary>The outcome of an action that is not written this run, or <c>null</c> if it should be written.</summary>
         private Outcome? WithoutWrite(ReconcileAction action)
         {
-            object? key = action.Kind == ActionKind.MarkPlexPlayed ? action.RatingKey : action.FileId;
-            if (ledger.SeenSuccess(action.Kind, key))
+            if (ledger.SeenSuccess(action))
                 return new Outcome(action, Status.SkippedLedger);
             if (!PrerequisiteMet(action))
                 return new Outcome(action, Status.Skipped, Reasons.PrerequisiteNotApplied);
@@ -291,9 +291,12 @@ public sealed class ReconcileRunner(
                 : await SetWatchedAsync(action).ConfigureAwait(false);
             if (outcome.Status == Status.Skipped)
                 return outcome; // nothing was written: no cap use, no ledger row
-            budget--;
+            // A file that fails the re-check was never sent to Shoko, so it does not use the cap. Every other
+            // failure does: the cap then also bounds the failures of one run while Shoko or Plex is down.
             if (outcome.Detail == Reasons.ShokoChanged)
                 ShokoChanged++;
+            else
+                budget--;
             outcome = outcome with { Before = AuditBefore(outcome) };
             if (pending is { } row)
                 ledger.Finish(row, outcome.Status, outcome.Detail, outcome.Before, outcome.After);
