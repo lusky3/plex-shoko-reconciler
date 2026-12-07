@@ -1,69 +1,305 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Shoko.Abstractions.User;
 using Shoko.Abstractions.User.Enums;
 using Shoko.Abstractions.User.Events;
 using Shoko.Abstractions.Video;
+using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Domain;
+using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
 using Shoko.Plugin.PlexReconciler.Shoko;
+using Shoko.Plugin.PlexReconciler.Storage;
 using static Shoko.Plugin.PlexReconciler.Tests.RunnerHarness;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
 
 public sealed class ReconcileWorkerTests : IDisposable
 {
-    private readonly RunnerHarness _h = new();
+    private static readonly DateTimeOffset Start = new(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
 
-    public void Dispose() => _h.Dispose();
-
-    private ReconcileWorker Worker() =>
-        new(_h.Runner, new FakeSettings(_h.Config), NullLogger<ReconcileWorker>.Instance);
-
-    private static async Task Eventually(Func<bool> condition)
+    /// <summary>The harness Plex double plus two switches: fail the read on purpose, or hold it until released.</summary>
+    private sealed class ControlledPlex(FakePlex inner) : IPlexClient
     {
-        for (var i = 0; i < 200 && !condition(); i++)
-            await Task.Delay(25, TestContext.Current.CancellationToken);
-        Assert.True(condition());
+        public Exception? Throw { get; set; }
+        public Task? Hold { get; set; }
+
+        public Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct) => inner.GetSectionsAsync(ct);
+
+        public async Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct)
+        {
+            if (Hold is { } hold)
+                await hold.WaitAsync(ct);
+            if (Throw is { } failure)
+                throw failure;
+            return await inner.ListEpisodesAsync(section, ct);
+        }
+
+        public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct) =>
+            inner.GetHistoryAsync(section, ct);
+
+        public Task MarkPlayedAsync(string ratingKey, CancellationToken ct) => inner.MarkPlayedAsync(ratingKey, ct);
+    }
+
+    private sealed class CapturingLogger : ILogger<ReconcileWorker>
+    {
+        public List<(LogLevel Level, Exception? Exception, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (Entries)
+                Entries.Add((logLevel, exception, formatter(state, exception)));
+        }
+    }
+
+    private readonly RunnerHarness _h = new();
+    private readonly TempDirectory _tmp = new();
+    private readonly FakeTimeProvider _time = new(Start);
+    private readonly CapturingLogger _log = new();
+    private readonly ControlledPlex _plex;
+    private readonly FakeSettings _settings;
+    private readonly ReconcileRunner _runner;
+
+    public ReconcileWorkerTests()
+    {
+        _h.Config.PlexUrl = "http://plex:32400";
+        _h.Config.PlexToken = "plex-token";
+        _plex = new ControlledPlex(_h.Plex);
+        _settings = new FakeSettings(_h.Config);
+        _runner = new ReconcileRunner(
+            _plex, _h.Shoko, _h.Shoko, _h.Ledger, new ReportWriter(_tmp.File("reports")), _settings, new FixedTime(Now),
+            NullLogger<ReconcileRunner>.Instance);
+    }
+
+    public void Dispose()
+    {
+        _tmp.Dispose();
+        _h.Dispose();
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private ReconcileWorker Worker() => new(_runner, _settings, _log, _time);
+
+    /// <summary>Completes as soon as the worker's status satisfies <paramref name="condition"/>; no polling, no sleeping.</summary>
+    private static async Task Until(ReconcileWorker worker, Func<WorkerStatus, bool> condition)
+    {
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Check(WorkerStatus status)
+        {
+            if (condition(status))
+                reached.TrySetResult();
+        }
+
+        worker.StatusChanged += Check;
+        try
+        {
+            Check(worker.Status);
+            await reached.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        }
+        finally
+        {
+            worker.StatusChanged -= Check;
+        }
+    }
+
+    private static List<string> Keys(int from, int count) =>
+        Enumerable.Range(from, count).Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
+
+    private static TriggerRequest Dequeue(ReconcileWorker worker)
+    {
+        Assert.True(worker.TryDequeue(out var request));
+        return request!;
+    }
+
+    // ---- queue -------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFullRunCoalescesIntoAWaitingFullRunOfTheSameMode(bool apply)
+    {
+        var worker = Worker(); // not started: nothing drains the queue
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(null, apply, "first")));
+        Assert.Equal(EnqueueOutcome.Coalesced, worker.TryEnqueue(new TriggerRequest(null, apply, "second")));
+        Assert.Equal(EnqueueOutcome.Coalesced, worker.TryEnqueue(new TriggerRequest([], apply, "third")));
+
+        Assert.Equal(1, worker.Status.QueuedRequests);
+        Assert.Equal("first", Dequeue(worker).Source);
+        Assert.False(worker.TryDequeue(out _));
     }
 
     [Fact]
-    public async Task QueuedTriggersRunSerializedAndShutdownStopsTheLoop()
+    public void FullRunsOfDifferentModesBothWait()
     {
-        _h.Config.PollMinutes = 0;
+        var worker = Worker();
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(null, true, "apply")));
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(null, false, "dry")));
+        Assert.Equal(2, worker.Status.QueuedRequests);
+    }
+
+    [Fact]
+    public void AFullRunCanBeQueuedAgainOnceTheWaitingOneWasTaken()
+    {
+        var worker = Worker();
+        worker.TryEnqueue(new TriggerRequest(null, true, "first"));
+        Dequeue(worker);
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(null, true, "second")));
+    }
+
+    [Fact]
+    public void AScopedRequestMergesIntoAWaitingScopedRequestOfTheSameMode()
+    {
+        var worker = Worker();
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(["1", "1"], true, "plex_webhook")));
+        Assert.Equal(EnqueueOutcome.Coalesced, worker.TryEnqueue(new TriggerRequest(["2", "1"], true, "trigger_token")));
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(["3"], false, "trigger_token")));
+
+        Assert.Equal(2, worker.Status.QueuedRequests);
+        var merged = Dequeue(worker);
+        Assert.Equal(["1", "2"], merged.RatingKeys);
+        Assert.True(merged.Apply);
+        Assert.Equal("plex_webhook", merged.Source);
+        Assert.Equal(new TriggerRequest(["3"], false, "trigger_token"), Dequeue(worker), TriggerRequestComparer.Instance);
+    }
+
+    [Fact]
+    public void AScopedRequestIsNotMergedIntoAFullRun()
+    {
+        var worker = Worker();
+        worker.TryEnqueue(new TriggerRequest(null, true, "poll"));
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(["1"], true, "plex_webhook")));
+        Assert.Null(Dequeue(worker).RatingKeys);
+        Assert.Equal(["1"], Dequeue(worker).RatingKeys);
+    }
+
+    [Fact]
+    public void ARequestWithTooManyRatingKeysIsRejected()
+    {
+        var worker = Worker();
+        var atLimit = Keys(1, ReconcileWorker.MaxRatingKeysPerRequest);
+        Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest([.. atLimit, "999999"], true, "t")));
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(atLimit, true, "t")));
+    }
+
+    [Fact]
+    public void AMergeThatWouldPassTheKeyLimitTakesANewPlace()
+    {
+        var worker = Worker();
+        worker.TryEnqueue(new TriggerRequest(Keys(1, ReconcileWorker.MaxRatingKeysPerRequest), true, "t"));
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(["999999"], true, "t")));
+        Assert.Equal(ReconcileWorker.MaxRatingKeysPerRequest, Dequeue(worker).RatingKeys!.Count);
+        Assert.Equal(["999999"], Dequeue(worker).RatingKeys);
+    }
+
+    [Fact]
+    public void TheQueueIsBoundedButAFullRunAlwaysFits()
+    {
+        var worker = Worker();
+        var size = ReconcileWorker.MaxRatingKeysPerRequest;
+        for (var i = 0; i < ReconcileWorker.MaxQueuedScopedRequests; i++)
+            Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(Keys(i * size, size), true, "t")));
+
+        Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest(["99999999"], true, "t")));
+        Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest(["99999999"], false, "t")));
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(null, true, "poll")));
+        Assert.Equal(ReconcileWorker.MaxQueuedScopedRequests + 1, worker.Status.QueuedRequests);
+    }
+
+    [Fact]
+    public void EnqueueReturnsTrueOnlyForANewQueueEntry()
+    {
+        var worker = Worker();
+        Assert.True(worker.Enqueue(new TriggerRequest(null, true, "shoko_event")));
+        Assert.False(worker.Enqueue(new TriggerRequest(null, true, "shoko_event")));
+        Assert.True(worker.Enqueue(new TriggerRequest(["1"], true, "plex_webhook")));
+        Assert.False(worker.Enqueue(new TriggerRequest(["1"], true, "plex_webhook")));
+        Assert.False(worker.Enqueue(new TriggerRequest(Keys(1, ReconcileWorker.MaxRatingKeysPerRequest + 1), true, "t")));
+    }
+
+    // ---- loop --------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task QueuedTriggersRunOneAfterAnotherAndShutdownStopsTheLoop()
+    {
         _h.NewWatch(1, 1001, 51, "rk1");
         _h.NewWatch(2, 1002, 52, "rk2");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _plex.Hold = release.Task;
         var worker = Worker();
-        await worker.StartAsync(TestContext.Current.CancellationToken);
+        await worker.StartAsync(Ct);
 
         Assert.True(worker.Enqueue(new TriggerRequest(["rk1"], true, "plex_webhook")));
+        await Until(worker, s => s.RunStartedAt is not null);
         Assert.True(worker.Enqueue(new TriggerRequest(["rk2"], true, "plex_webhook")));
-        await Eventually(() => _h.Shoko.Writes.Count == 2);
+        Assert.Equal(1, worker.Status.QueuedRequests);
+        Assert.Empty(_h.Shoko.Writes);
+
+        release.SetResult();
+        await Until(worker, s => s is { QueuedRequests: 0, RunStartedAt: null } && _h.Shoko.Writes.Count == 2);
 
         Assert.Equal([1, 2], _h.Shoko.Writes.Select(w => w.FileId));
-        await worker.StopAsync(TestContext.Current.CancellationToken);
+        await worker.StopAsync(Ct);
+        Assert.False(worker.Status.LoopRunning);
         Assert.Equal(0, worker.ConsecutiveFailures);
         Assert.NotNull(worker.LastRun);
     }
 
     [Fact]
-    public async Task FullRunTriggersCoalesceWhileOneIsWaiting()
+    public async Task AnActiveRunShowsItsModeAndSourceAndWhatWaitsBehindIt()
     {
-        var worker = Worker(); // not started: nothing drains the queue
-        Assert.True(worker.Enqueue(new TriggerRequest(null, true, "shoko_event")));
-        Assert.False(worker.Enqueue(new TriggerRequest(null, true, "shoko_event")));
-        Assert.True(worker.Enqueue(new TriggerRequest(["rk1"], true, "plex_webhook"))); // scoped ones are never dropped
-        await Task.CompletedTask;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _plex.Hold = release.Task;
+        var worker = Worker();
+        await worker.StartAsync(Ct);
+        Assert.Null(worker.Status.ActiveApply);
+        Assert.Null(worker.Status.ActiveSource);
+
+        worker.Enqueue(new TriggerRequest(null, false, "web_ui"));
+        await Until(worker, s => s.RunStartedAt is not null);
+        worker.Enqueue(new TriggerRequest(null, true, "poll"));
+
+        var active = worker.Status;
+        Assert.Equal(Start, active.RunStartedAt);
+        Assert.False(active.ActiveApply);
+        Assert.Equal("web_ui", active.ActiveSource);
+        Assert.Equal(1, active.QueuedRequests);
+
+        release.SetResult();
+        await Until(worker, s => s is { QueuedRequests: 0, RunStartedAt: null, LastStatus: "ok" } && _h.Plex.Reads == 2); // both ran
+        Assert.Null(worker.Status.ActiveApply);
+        Assert.Null(worker.Status.ActiveSource);
+        await worker.StopAsync(Ct);
     }
 
     [Fact]
-    public async Task PollingRunsOnStartupWhenEnabled()
+    public async Task PollingRunsOnStartupAndAgainEveryInterval()
     {
         _h.Config.PollMinutes = 15;
         _h.NewWatch();
         var worker = Worker();
-        await worker.StartAsync(TestContext.Current.CancellationToken);
-        await Eventually(() => _h.Shoko.Writes.Count == 1);
-        await worker.StopAsync(TestContext.Current.CancellationToken);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s is { LoopRunning: true, LastStatus: "ok" });
+
+        Assert.Equal(15, worker.Status.EffectivePollMinutes);
+        Assert.Equal(Start + TimeSpan.FromMinutes(15), worker.Status.NextPollAt);
+        Assert.Equal(Start, worker.Status.LastRunAt);
+        Assert.Single(_h.Shoko.Writes);
+        var readsAfterStartup = _h.Plex.Reads;
+
+        _time.Advance(TimeSpan.FromMinutes(15));
+        await Until(worker, s => s.LastRunAt == Start + TimeSpan.FromMinutes(15));
+
+        Assert.Equal(Start + TimeSpan.FromMinutes(30), worker.Status.NextPollAt);
+        Assert.Equal(readsAfterStartup * 2, _h.Plex.Reads);
+        await worker.StopAsync(Ct);
     }
 
     [Fact]
@@ -72,95 +308,222 @@ public sealed class ReconcileWorkerTests : IDisposable
         _h.Config.PollMinutes = 0;
         _h.NewWatch();
         var worker = Worker();
-        await worker.StartAsync(TestContext.Current.CancellationToken);
-        await Task.Delay(300, TestContext.Current.CancellationToken);
-        await worker.StopAsync(TestContext.Current.CancellationToken);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LoopRunning);
+
+        _time.Advance(TimeSpan.FromDays(2));
+        await Until(worker, s => s.Heartbeat == Start + TimeSpan.FromDays(2)); // the timers were serviced
+
+        Assert.Equal(0, worker.Status.EffectivePollMinutes);
+        Assert.Null(worker.Status.NextPollAt);
+        Assert.Equal(0, worker.Status.QueuedRequests);
+        await worker.StopAsync(Ct);
         Assert.Equal(0, _h.Plex.Reads);
         Assert.Empty(_h.Shoko.Writes);
-        Assert.Null(worker.LastRun);
+        Assert.Null(worker.Status.LastRunAt);
     }
 
     [Fact]
-    public async Task AFailingRunIsCountedNotThrown()
+    public async Task TheIdleLoopBeatsEveryMinute()
     {
-        _h.Config.PollMinutes = 0;
-        _h.Plex.Items.Add(null!); // the Plex double throws while planning
         var worker = Worker();
-        await worker.RunOneAsync(new TriggerRequest(null, false, "test"), TestContext.Current.CancellationToken);
-        Assert.Equal(1, worker.ConsecutiveFailures);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LoopRunning);
+        Assert.Equal(Start, worker.Status.Heartbeat);
+
+        _time.Advance(ReconcileWorker.HeartbeatInterval);
+        await Until(worker, s => s.Heartbeat == Start + ReconcileWorker.HeartbeatInterval);
+        _time.Advance(ReconcileWorker.HeartbeatInterval);
+        await Until(worker, s => s.Heartbeat == Start + 2 * ReconcileWorker.HeartbeatInterval);
+
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task AStoredPollIntervalAboveTheCeilingIsClampedNotFatal()
+    {
+        _h.Config.PollMinutes = int.MaxValue;
+        var worker = Worker();
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s is { LoopRunning: true, LastStatus: "ok" });
+
+        Assert.Equal(PlexReconcilerConfig.MaxPollMinutes, worker.Status.EffectivePollMinutes);
+        Assert.Equal(Start + TimeSpan.FromMinutes(PlexReconcilerConfig.MaxPollMinutes), worker.Status.NextPollAt);
+        await worker.StopAsync(Ct);
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
     }
 
     [Fact]
     public async Task ShutdownMidRunLeavesNoPendingRow()
     {
-        _h.Config.PollMinutes = 0;
         _h.Shoko.MyList.Add(Ml(12345, 50, "2026-02-01T10:00:00+00:00"));
         _h.AddFile(1, 12345, 50, "/shoko/a/e1.mkv");
         _h.AddItem("rk1", "/plex/a/e1.mkv");
         var worker = Worker();
-        Task? stopping = null;
-        _h.Plex.OnScrobble = _ => stopping = worker.StopAsync(CancellationToken.None); // cancels the token, then waits for this run
-        await worker.StartAsync(TestContext.Current.CancellationToken);
+        var stopping = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // cancels the token, then waits for this run
+        _h.Plex.OnScrobble = _ => stopping.TrySetResult(worker.StopAsync(CancellationToken.None));
+        await worker.StartAsync(Ct);
         worker.Enqueue(new TriggerRequest(null, true, "test"));
-        await Eventually(() => Volatile.Read(ref stopping) is not null);
-        await stopping!;
+        await await stopping.Task.WaitAsync(Ct);
         Assert.Equal(["rk1"], _h.Plex.Scrobbles);
         Assert.Empty(_h.Ledger.R1MarkedKeys().Except(["rk1"]));
-        Assert.True(_h.Ledger.SeenSuccess(Domain.ActionKind.MarkPlexPlayed, "rk1"));
-    }
-
-    [Fact]
-    public async Task SnapshotUnavailableFailedWriteAndThrownRunsAreCountedAndRecoveryResets()
-    {
-        _h.Config.PollMinutes = 0;
-        var worker = Worker();
-        var ct = TestContext.Current.CancellationToken;
-
-        _h.Shoko.Unavailable = true;
-        await worker.RunOneAsync(new TriggerRequest(null, false, "t"), ct);
-        Assert.Equal("snapshot_unavailable", worker.Status.LastStatus);
-        Assert.Equal(1, worker.ConsecutiveFailures);
-
-        _h.Shoko.Unavailable = false;
-        _h.Shoko.MyList.Add(Ml(12345, 50, "2026-02-01T10:00:00+00:00"));
-        _h.AddFile(1, 12345, 50, "/shoko/a/e1.mkv");
-        _h.AddItem("rk1", "/plex/a/e1.mkv");
-        _h.Plex.FailFor.Add("rk1");
-        await worker.RunOneAsync(new TriggerRequest(null, true, "t"), ct);
-        Assert.Equal("failed", worker.Status.LastStatus);
-        Assert.Equal(2, worker.ConsecutiveFailures);
-
-        var lastRun = worker.LastRun;
-        Assert.NotNull(lastRun);
-        _h.Plex.Items.Add(null!);
-        await worker.RunOneAsync(new TriggerRequest(null, false, "t"), ct);
-        Assert.StartsWith("error:", worker.Status.LastStatus);
-        Assert.Equal(3, worker.ConsecutiveFailures);
-        Assert.Same(lastRun, worker.LastRun);
-
-        _h.Plex.Items.Clear();
-        _h.Plex.FailFor.Clear();
-        await worker.RunOneAsync(new TriggerRequest(null, false, "t"), ct);
-        Assert.Equal("ok", worker.Status.LastStatus);
-        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.True(_h.Ledger.SeenSuccess(ActionKind.MarkPlexPlayed, "rk1"));
     }
 
     [Fact]
     public async Task ConsumerLoopExitMakesTheWorkerStale()
     {
-        _h.Config.PollMinutes = 15;
-        _h.NewWatch();
         var worker = Worker();
-        await worker.StartAsync(TestContext.Current.CancellationToken);
-        await Eventually(() => worker.Status.LoopRunning);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LoopRunning);
 
         worker.CompleteQueue();
-        await Eventually(() => !worker.Status.LoopRunning);
+        await Until(worker, s => !s.LoopRunning);
 
-        var report = Web.PxarHealth.Evaluate(worker.Status, 15, DateTimeOffset.UtcNow);
+        var report = Web.PxarHealth.Evaluate(worker.Status, 15, _time.GetUtcNow());
         Assert.Equal("stale", report.Loop);
-        await worker.StopAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest(null, true, "late")));
+        await worker.StopAsync(Ct);
     }
+
+    // ---- outcomes ----------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task APlexFailureIsCountedLoggedWithTheExceptionAndKeepsItsMessage()
+    {
+        var failure = new PlexException("Plex answered 503 for /library/sections/4/all");
+        _plex.Throw = failure;
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(null, false, "test"), Ct);
+
+        var status = worker.Status;
+        Assert.Equal(1, status.ConsecutiveFailures);
+        Assert.Equal("error:PlexException", status.LastStatus);
+        Assert.Equal("Plex answered 503 for /library/sections/4/all", status.LastError);
+        Assert.Null(status.RunStartedAt);
+        var entry = Assert.Single(_log.Entries, e => e.Level == LogLevel.Error);
+        Assert.Same(failure, entry.Exception);
+        Assert.Contains("test", entry.Message);
+    }
+
+    [Fact]
+    public async Task AnUnexpectedFailureShowsOnlyItsTypeName()
+    {
+        _plex.Throw = new InvalidOperationException("connection string with a password");
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(null, false, "test"), Ct);
+
+        Assert.Equal("error:InvalidOperationException", worker.Status.LastStatus);
+        Assert.Equal("InvalidOperationException", worker.Status.LastError);
+    }
+
+    [Fact]
+    public async Task AThrownRunLeavesNoResultBesideItsFailureTime()
+    {
+        var worker = Worker();
+        await worker.RunOneAsync(new TriggerRequest(null, false, "t"), Ct);
+        Assert.NotNull(worker.LastRun);
+
+        _time.Advance(TimeSpan.FromMinutes(3));
+        _plex.Throw = new PlexException("boom");
+        await worker.RunOneAsync(new TriggerRequest(null, false, "t"), Ct);
+
+        Assert.Null(worker.LastRun);
+        Assert.Equal(Start + TimeSpan.FromMinutes(3), worker.LastRunAt);
+    }
+
+    [Fact]
+    public async Task AnUnavailableSnapshotIsCountedWithItsReason()
+    {
+        _h.Shoko.Unavailable = true;
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(null, false, "t"), Ct);
+
+        Assert.Equal("snapshot_unavailable", worker.Status.LastStatus);
+        Assert.Equal("MyList unavailable", worker.Status.LastError);
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        Assert.NotNull(worker.LastRun);
+    }
+
+    [Fact]
+    public async Task AFailedWriteIsCounted()
+    {
+        _h.Shoko.MyList.Add(Ml(12345, 50, "2026-02-01T10:00:00+00:00"));
+        _h.AddFile(1, 12345, 50, "/shoko/a/e1.mkv");
+        _h.AddItem("rk1", "/plex/a/e1.mkv");
+        _h.Plex.FailFor.Add("rk1");
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(null, true, "t"), Ct);
+
+        Assert.Equal("failed", worker.Status.LastStatus);
+        Assert.StartsWith("1 write(s) failed", worker.Status.LastError);
+        Assert.Equal(1, worker.ConsecutiveFailures);
+    }
+
+    [Fact]
+    public async Task FailuresAddUpAndACleanRunResetsThem()
+    {
+        var worker = Worker();
+        _h.Shoko.Unavailable = true;
+        await worker.RunOneAsync(new TriggerRequest(null, false, "t"), Ct);
+        _h.Shoko.Unavailable = false;
+        _plex.Throw = new PlexException("boom");
+        await worker.RunOneAsync(new TriggerRequest(null, false, "t"), Ct);
+        Assert.Equal(2, worker.ConsecutiveFailures);
+
+        _plex.Throw = null;
+        await worker.RunOneAsync(new TriggerRequest(null, false, "t"), Ct);
+
+        Assert.Equal("ok", worker.Status.LastStatus);
+        Assert.Null(worker.Status.LastError);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.NotNull(worker.LastRun);
+    }
+
+    [Theory]
+    [InlineData("token", "Plex token")]
+    [InlineData("url", "Plex URL")]
+    [InlineData("sections", "Plex library sections")]
+    public async Task ARunWithoutPlexSetUpIsSkippedAndSaysWhatIsMissing(string unset, string named)
+    {
+        _h.NewWatch();
+        var worker = Worker();
+        _plex.Throw = new PlexException("boom");
+        await worker.RunOneAsync(new TriggerRequest(null, true, "t"), Ct);
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        _plex.Throw = null;
+        if (unset == "token")
+            _h.Config.PlexToken = "";
+        else if (unset == "url")
+            _h.Config.PlexUrl = " ";
+        else
+            _h.Config.PlexSections = [];
+
+        await worker.RunOneAsync(new TriggerRequest(null, true, "poll"), Ct);
+
+        var status = worker.Status;
+        Assert.Equal(WorkerStatus.NotConfigured, status.LastStatus);
+        Assert.Equal("not_configured", status.LastStatus);
+        Assert.Equal("Not configured: missing " + named, status.LastError);
+        Assert.Equal(0, status.ConsecutiveFailures);
+        Assert.Null(status.LastRun);
+        Assert.Equal(Start, status.LastRunAt);
+        Assert.Null(status.RunStartedAt);
+        Assert.Equal(0, _h.Plex.Reads);
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.True(Web.PxarHealth.Evaluate(status with { LoopRunning = true, Heartbeat = Start }, 0, Start).Ok);
+    }
+
+    [Fact]
+    public void EverythingMissingIsListedTogether() =>
+        Assert.Equal(
+            ["Plex token", "Plex URL", "Plex library sections"],
+            ReconcileWorker.MissingSettings(new PlexReconcilerConfig()));
 
     // Shoko event hook ------------------------------------------------------------------------------------------
     private static VideoUserDataSavedEventArgs Saved(VideoUserDataSaveReason reason, bool watched, int videoId = 1)
@@ -173,25 +536,53 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Fact]
-    public void WatchedEventQueuesAFullRunButOnlyWhenEnabled()
+    public void AWatchedEventQueuesNothingWhileTheTriggerIsOff()
     {
         var worker = Worker();
-        var settings = new FakeSettings(_h.Config);
         _h.Config.EnableR1EventTrigger = false;
-        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.PlaybackEnd, true), worker, settings, _ => false);
-        _h.Config.EnableR1EventTrigger = true;
-        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.PlaybackEnd, false), worker, settings, _ => false);
-        Assert.True(worker.Enqueue(new TriggerRequest(null, true, "probe"))); // nothing was queued before this
+        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.PlaybackEnd, true), worker, _settings, _ => false);
+        Assert.False(worker.TryDequeue(out _));
+    }
 
-        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.UserInteraction, true), worker, settings, _ => false);
-        Assert.False(worker.Enqueue(new TriggerRequest(null, true, "probe"))); // the event queued one (coalesced)
+    [Fact]
+    public void AnUnwatchedEventQueuesNothing()
+    {
+        var worker = Worker();
+        _h.Config.EnableR1EventTrigger = true;
+        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.PlaybackEnd, false), worker, _settings, _ => false);
+        Assert.False(worker.TryDequeue(out _));
+    }
+
+    [Fact]
+    public void AWatchedEventQueuesOneFullApplyRun()
+    {
+        var worker = Worker();
+        _h.Config.EnableR1EventTrigger = true;
+        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.UserInteraction, true), worker, _settings, _ => false);
+        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.UserInteraction, true, videoId: 2), worker, _settings, _ => false);
+
+        Assert.Equal(new TriggerRequest(null, true, "shoko_event"), Dequeue(worker));
+        Assert.False(worker.TryDequeue(out _));
     }
 
     [Fact]
     public void TheReconcilersOwnWritesDoNotRetrigger()
     {
         var worker = Worker();
-        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.None, true, videoId: 5), worker, new FakeSettings(_h.Config), id => id == 5);
-        Assert.True(worker.Enqueue(new TriggerRequest(null, true, "probe")));
+        _h.Config.EnableR1EventTrigger = true;
+        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.None, true, videoId: 5), worker, _settings, id => id == 5);
+        Assert.False(worker.TryDequeue(out _));
+    }
+
+    /// <summary>Record equality compares the key lists by reference; this compares their contents.</summary>
+    private sealed class TriggerRequestComparer : IEqualityComparer<TriggerRequest>
+    {
+        public static readonly TriggerRequestComparer Instance = new();
+
+        public bool Equals(TriggerRequest? x, TriggerRequest? y) =>
+            x is not null && y is not null && x.Apply == y.Apply && x.Source == y.Source
+            && (x.RatingKeys ?? []).SequenceEqual(y.RatingKeys ?? []);
+
+        public int GetHashCode(TriggerRequest obj) => HashCode.Combine(obj.Apply, obj.Source);
     }
 }
