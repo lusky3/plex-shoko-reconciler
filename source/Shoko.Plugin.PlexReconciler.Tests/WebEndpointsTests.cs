@@ -24,57 +24,9 @@ public sealed class WebEndpointsTests : IAsyncDisposable
 {
     private const string Token = "hook-secret";
 
-    private sealed class FakeOAuth : IPlexOAuthClient
-    {
-        public string? PollToken { get; set; }
-        public bool Fail { get; set; }
-        public List<string> StartedWith { get; } = [];
-        public List<long> Polled { get; } = [];
-        public List<(string Token, string ClientId)> ResourceCalls { get; } = [];
-
-        public Task<PlexPin> StartPinAsync(string clientId, CancellationToken ct = default)
-        {
-            if (Fail)
-                throw new PlexException("plex.tv POST failed secret-token");
-            StartedWith.Add(clientId);
-            return Task.FromResult(new PlexPin(99, "CODE", PlexOAuthClient.BuildAuthUrl(clientId, "CODE")));
-        }
-
-        public Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default)
-        {
-            Polled.Add(pinId);
-            return Fail ? throw new PlexException("plex.tv GET failed secret-token") : Task.FromResult(PollToken);
-        }
-
-        public Task<IReadOnlyList<PlexServer>> GetResourcesAsync(string token, string clientId, CancellationToken ct = default)
-        {
-            ResourceCalls.Add((token, clientId));
-            return Task.FromResult<IReadOnlyList<PlexServer>>(
-                [new PlexServer("Home", [new PlexServerConnection("http://plex:32400", true)])]);
-        }
-    }
-
-    /// <summary>Header <c>X-Test-Auth</c>: <c>admin</c> or <c>apikey</c> authenticates; anything else is anonymous.</summary>
-    private sealed class TestAuthHandler(
-        IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
-        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
-    {
-        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
-        {
-            if (!Request.Headers.TryGetValue("X-Test-Auth", out var who))
-                return Task.FromResult(AuthenticateResult.NoResult());
-            var claims = new List<Claim> { new(ClaimTypes.Name, who.ToString()) };
-            if (who == "admin")
-                claims.Add(new Claim(ClaimTypes.Role, "Admin"));
-            var identity = new ClaimsIdentity(claims, "Test");
-            return Task.FromResult(AuthenticateResult.Success(
-                new AuthenticationTicket(new ClaimsPrincipal(identity), "Test")));
-        }
-    }
-
     private readonly RunnerHarness _h = new();
     private readonly TempDirectory _tmp = new();
-    private readonly FakeOAuth _oauth = new();
+    private readonly FakePlexOAuth _oauth = new();
     private readonly PlexReconcilerConfig _config;
     private readonly ReconcileRunner _runner;
     private readonly ReconcileWorker _worker;
@@ -95,22 +47,17 @@ public sealed class WebEndpointsTests : IAsyncDisposable
             NullLogger<ReconcileRunner>.Instance);
         _worker = new ReconcileWorker(_runner, _settings, NullLogger<ReconcileWorker>.Instance);
 
-        var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateBuilder();
-        builder.WebHost.UseTestServer();
-        builder.Services.AddSingleton<IReconcileSettings>(_settings);
-        builder.Services.AddSingleton<IPlexOAuthClient>(_oauth);
-        builder.Services.AddSingleton<PlexLinkService>();
-        builder.Services.AddSingleton(reports);
-        builder.Services.AddSingleton<ReportReader>();
-        builder.Services.AddSingleton(_worker);
-        builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", null);
-        builder.Services.AddAuthorization(o => o.AddPolicy("Admin", p => p.RequireRole("Admin")));
-        _app = builder.Build();
-        _app.UseRouting();
-        _app.UseAuthentication();
-        _app.UseAuthorization();
-        _app.MapPxarEndpoints();
-        _app.StartAsync().GetAwaiter().GetResult();
+        _app = PxarTestHost.Start(
+            services =>
+            {
+                services.AddSingleton<IReconcileSettings>(_settings);
+                services.AddSingleton<IPlexOAuthClient>(_oauth);
+                services.AddSingleton<PlexLinkService>();
+                services.AddSingleton(reports);
+                services.AddSingleton<ReportReader>();
+                services.AddSingleton(_worker);
+            },
+            app => app.MapPxarEndpoints());
         _client = _app.GetTestClient();
     }
 
