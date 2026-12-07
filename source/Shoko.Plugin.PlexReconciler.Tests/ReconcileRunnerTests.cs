@@ -3,6 +3,7 @@ using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
 using Shoko.Plugin.PlexReconciler.Shoko;
+using Shoko.Plugin.PlexReconciler.Storage;
 using static Shoko.Plugin.PlexReconciler.Tests.RunnerHarness;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
@@ -471,6 +472,41 @@ public sealed class ReconcileRunnerTests : IDisposable
 
         Assert.Equal(SnapshotState.Unavailable, result.Snapshot);
         Assert.Equal("shoko_event", RunnerHarness.Meta(result)?.Source);
+    }
+
+    [Fact]
+    public async Task AnUnavailableLedgerFailsTheRunBeforeAnythingIsReadOrWritten()
+    {
+        _h.NewWatch(); // an R2 for Shoko
+        _h.Shoko.MyList.Add(RunnerHarness.Ml(2002, 60, "2026-01-01T00:00:00+00:00"));
+        _h.AddFile(2, 2002, 60, "/shoko/a/e2.mkv");
+        _h.AddItem("rk2", "/plex/a/e2.mkv"); // an R1 for Plex
+        var garbage = new byte[8192];
+        new Random(7).NextBytes(garbage);
+        File.WriteAllBytes(_h.LedgerPath, garbage);
+
+        var ex = await Assert.ThrowsAsync<LedgerUnavailableException>(() => _h.Run());
+
+        Assert.Equal(LedgerUnavailableException.Corrupt, ex.Cause);
+        Assert.Empty(_h.Plex.Scrobbles);
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Equal(0, _h.Plex.Reads);
+        Assert.False(Directory.Exists(_h.ReportsPath) && Directory.EnumerateFiles(_h.ReportsPath).Any());
+        Assert.Equal(garbage, File.ReadAllBytes(_h.LedgerPath));
+    }
+
+    [Fact]
+    public async Task TheRunWorksAgainOnceTheLedgerCanBeOpened()
+    {
+        _h.NewWatch();
+        File.WriteAllBytes(_h.LedgerPath, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+        await Assert.ThrowsAsync<LedgerUnavailableException>(() => _h.Run());
+
+        File.Delete(_h.LedgerPath);
+        var result = await _h.Run();
+
+        Assert.Equal(1, result.Count(Status.Applied));
+        Assert.Single(_h.Shoko.Writes);
     }
 
     [Fact]

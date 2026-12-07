@@ -21,6 +21,10 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// An exception out of one Plex or Shoko write fails that action and the run goes on. A failing ledger stops the run,
 /// because nothing would remember further writes; the outcomes up to then are still published before it throws.
 /// </para>
+/// <para>
+/// The ledger is read before Plex and Shoko are. When it cannot be opened the run throws
+/// <see cref="LedgerUnavailableException"/> with nothing read, written or reported.
+/// </para>
 /// </summary>
 public sealed class ReconcileRunner(
     IPlexClient plex,
@@ -58,6 +62,7 @@ public sealed class ReconcileRunner(
     {
         var config = settings.Current;
         var runId = NewRunId(time.GetUtcNow());
+        var written = ReadLedger(runId);
 
         ShokoSnapshot snapshot;
         try
@@ -69,7 +74,7 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var actions = await PlanAsync(config, snapshot, scope, ct).ConfigureAwait(false);
+        var actions = await PlanAsync(config, snapshot, written, scope, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, ledger, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct);
         var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
@@ -92,9 +97,29 @@ public sealed class ReconcileRunner(
         return new RunResult(runId, counts, reportPath, state);
     }
 
+    /// <summary>What earlier runs wrote, as the planner needs it.</summary>
+    private sealed record LedgerState(IReadOnlySet<string> R1Marked, IReadOnlyList<PendingWatch> AppliedSets);
+
+    /// <summary>
+    /// Read first: without the ledger a run cannot tell what it already wrote, so it must stop before it has
+    /// planned anything.
+    /// </summary>
+    private LedgerState ReadLedger(string runId)
+    {
+        try
+        {
+            return new LedgerState(ledger.R1MarkedKeys(), ledger.AppliedSets());
+        }
+        catch (LedgerUnavailableException ex)
+        {
+            logger.LogWarning("run {RunId} not started: {Reason}", runId, ex.Message);
+            throw;
+        }
+    }
+
     /// <summary>Every action a full run would plan, cut down to the ones the scope lists.</summary>
     private async Task<List<ReconcileAction>> PlanAsync(
-        PlexReconcilerConfig config, ShokoSnapshot snapshot, RunScope scope, CancellationToken ct)
+        PlexReconcilerConfig config, ShokoSnapshot snapshot, LedgerState written, RunScope scope, CancellationToken ct)
     {
         var (items, history) = await FetchPlexAsync(config, ct).ConfigureAwait(false);
         return ReconcilePlanner.Plan(
@@ -104,8 +129,8 @@ public sealed class ReconcileRunner(
             snapshot.Index,
             config.R2bPolicy,
             snapshot.Fresh,
-            ledger.R1MarkedKeys(),
-            ledger.AppliedSets()).Where(scope.Lists).ToList();
+            written.R1Marked,
+            written.AppliedSets).Where(scope.Lists).ToList();
     }
 
     /// <summary>Outcomes per status wire value, plus how many of the failures were <c>shoko_changed</c>.</summary>

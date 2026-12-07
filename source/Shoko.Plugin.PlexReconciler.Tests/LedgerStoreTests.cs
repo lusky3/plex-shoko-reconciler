@@ -114,9 +114,10 @@ public sealed class LedgerStoreTests : IDisposable
     public void OldNonAuditRowsAreDroppedOnOpen()
     {
         var p = _tmp.File("l.sqlite");
-        Open(p).Dispose();
+        using (var first = Open(p))
+            Assert.Equal(0, first.Count()); // the first use creates the schema
         Exec(p, "INSERT INTO actions (status, kind) VALUES ('reported', 'report'), ('dry_run', 'report')");
-        Open(p);
+        Assert.Equal(0, Open(p).Count());
         Assert.Equal(0L, Query(p, "SELECT COUNT(*) FROM actions")[0][0]);
     }
 
@@ -230,13 +231,13 @@ public sealed class LedgerStoreTests : IDisposable
         var p = _tmp.File("l.sqlite");
         Exec(p, OldSchema);
         var led = Open(p);
+        Assert.Equal([new PendingWatch(7, 12345, new[] { 50 }, T)], led.AppliedSets()); // the first use migrates
         var columns = Query(p, "PRAGMA table_info(actions)").Select(r => (string)r[1]!).ToList();
-        Assert.Equal(["before", "after"], columns[^2..]);
-        Assert.Equal([new PendingWatch(7, 12345, new[] { 50 }, T)], led.AppliedSets());
+        Assert.Equal(["before", "after"], columns[12..14]);
         Assert.True(led.SeenSuccess(ActionKind.SetFileWatched, 7));
         led.Record("run", R1, Status.Applied, before: D(("plex_view_count", 0)), after: D(("plex_played", true)));
         led.Dispose();
-        Open(p); // opening a migrated ledger again is a no-op
+        Assert.Equal(2, Open(p).Count()); // opening a migrated ledger again is a no-op
         Assert.Equal([2L, 1L], Query(p, "SELECT COUNT(*), COUNT(before) FROM actions")[0]);
     }
 
@@ -308,6 +309,133 @@ public sealed class LedgerStoreTests : IDisposable
         led.Record("run-1", Act(ActionKind.SetFileWatched, Rule.R2b, "rk", fileId: 3, fid: 33, eids: [5, 6], when: new DateTimeOffset(2026, 2, 1, 21, 0, 0, TimeSpan.FromHours(1))), Status.Applied);
         var row = Query(p, "SELECT run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail FROM actions").Single();
         Assert.Equal(["run-1", "R2b", "set_file_watched", "rk", 3L, 33L, "5,6", "2026-02-01T20:00:00+00:00", "applied", ""], row);
+    }
+
+    // --- a ledger that cannot be opened ---
+
+    [Fact]
+    public void ConstructingAStoreTouchesNeitherTheFileNorItsDirectory()
+    {
+        var directory = _tmp.File("not-yet");
+
+        Open(Path.Combine(directory, "l.sqlite"));
+
+        Assert.False(Directory.Exists(directory));
+    }
+
+    private static byte[] Garbage()
+    {
+        var bytes = new byte[8192];
+        new Random(7).NextBytes(bytes);
+        return bytes;
+    }
+
+    private static IEnumerable<Action<LedgerStore>> EveryOperation() =>
+    [
+        led => led.Count(),
+        led => led.Page(0, 10),
+        led => led.SeenSuccess(ActionKind.MarkPlexPlayed, "rk1"),
+        led => led.R1MarkedKeys(),
+        led => led.AppliedSets(),
+        led => led.Start("run", R1),
+        led => led.Finish(1, Status.Applied),
+        led => led.Record("run", Set, Status.Applied),
+    ];
+
+    [Fact]
+    public void AFileOfGarbageMakesEveryOperationThrowLedgerUnavailableAndIsLeftAlone()
+    {
+        var p = _tmp.File("l.sqlite");
+        File.WriteAllBytes(p, Garbage());
+        var log = new CapturingLogger<LedgerStore>();
+        var led = Open(p, log);
+
+        foreach (var operation in EveryOperation())
+        {
+            var ex = Assert.Throws<LedgerUnavailableException>(() => operation(led));
+            Assert.Equal(LedgerUnavailableException.Corrupt, ex.Cause);
+            Assert.Contains("corrupt", ex.Message);
+            Assert.DoesNotContain(_tmp.Path, ex.ToString());
+        }
+
+        Assert.Equal(Garbage(), File.ReadAllBytes(p));
+        var (level, message) = Assert.Single(log.Entries); // one warning, not one per attempt
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Contains("corrupt", message);
+        Assert.DoesNotContain(_tmp.Path, message);
+    }
+
+    [Fact]
+    public void TheSameStoreWorksOnceTheFileIsReplacedWithAValidLedger()
+    {
+        var p = _tmp.File("l.sqlite");
+        var good = _tmp.File("good.sqlite");
+        using (var other = new LedgerStore(good))
+            other.Record("run", Set, Status.Applied);
+        File.WriteAllBytes(p, Garbage());
+        var led = Open(p);
+        Assert.Throws<LedgerUnavailableException>(() => led.Count());
+
+        File.Copy(good, p, overwrite: true);
+
+        Assert.Equal(1, led.Count());
+        Assert.True(led.SeenSuccess(ActionKind.SetFileWatched, 7));
+        led.Record("run", R1, Status.Applied);
+        Assert.Equal(2, led.Count());
+    }
+
+    [Fact]
+    public void APathThatCannotBeOpenedIsReportedAsInaccessible()
+    {
+        var p = _tmp.File("l.sqlite");
+        Directory.CreateDirectory(p); // a directory where the file should be
+
+        var ex = Assert.Throws<LedgerUnavailableException>(() => Open(p).Count());
+
+        Assert.Equal(LedgerUnavailableException.Inaccessible, ex.Cause);
+        Assert.DoesNotContain(_tmp.Path, ex.ToString());
+    }
+
+    [Theory]
+    [InlineData(26, "corrupt")]
+    [InlineData(11, "corrupt")]
+    [InlineData(5, "locked")]
+    [InlineData(6, "locked")]
+    [InlineData(8, "read-only")]
+    [InlineData(14, "inaccessible")]
+    [InlineData(10, "inaccessible")]
+    public void SqliteErrorsAboutTheFileMapToACause(int code, string cause)
+    {
+        var failure = new SqliteException("unable to use /secret/path/ledger.sqlite", code);
+
+        var opening = LedgerUnavailableException.For(failure, opening: true);
+        var later = LedgerUnavailableException.For(failure, opening: false);
+
+        Assert.Equal((cause, cause), (opening?.Cause, later?.Cause));
+        Assert.DoesNotContain("secret", opening!.ToString());
+    }
+
+    [Fact]
+    public void OtherErrorsAreUnavailableOnlyWhileOpening()
+    {
+        var sqlError = new SqliteException("near x: syntax error", 1);
+
+        Assert.Equal(LedgerUnavailableException.Unknown, LedgerUnavailableException.For(sqlError, opening: true)?.Cause);
+        Assert.Null(LedgerUnavailableException.For(sqlError, opening: false));
+        Assert.Null(LedgerUnavailableException.For(new InvalidOperationException("bug"), opening: true));
+        Assert.Equal(LedgerUnavailableException.Inaccessible, LedgerUnavailableException.For(new IOException("/secret"), opening: true)?.Cause);
+    }
+
+    [Fact]
+    public void ADisposedStoreDoesNotReopen()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Record("run", Set, Status.Applied);
+        led.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => led.Count());
+        Assert.Throws<ObjectDisposedException>(() => led.Record("run", R1, Status.Applied));
     }
 
     private sealed class NoRowIdLedger(string path) : LedgerStore(path)
