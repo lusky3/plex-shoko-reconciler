@@ -87,8 +87,10 @@ rows, report columns for titles, PIN expiry mapping, `RunMeta` fields, and any f
 
 No behaviour change unless stated.
 
-- Every `PlexException` built from a caught exception carries it as `InnerException`. Messages and `ToString()`
-  stay token-free.
+- A `PlexException` for a timeout or a malformed body carries the caught exception as `InnerException`. One for a
+  transport failure (`HttpRequestException`, `IOException`) in `PlexClient` does not: the HTTP stack writes that
+  message, and `PlexException.ToString()` must not repeat request details
+  (`PlexClientTests.TransportErrorHidesDetails`). Messages stay token-free.
 - One shared header-newline check and one shared "malformed body" exception filter.
 - The unused public `PlexClient(HttpClient, ...)` constructor is removed.
 - `PlexOAuthClient` no longer changes the injected client's `BaseAddress`; it resolves request paths against the
