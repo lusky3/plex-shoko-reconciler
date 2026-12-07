@@ -826,6 +826,27 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
+    public void R2bBlockedWhenOneEpisodeHasBothADatedAndAnUndatedWatch()
+    {
+        // the undated watch of episode 50 could be later than the dated one, so T1 is no safe cutoff
+        var acts = Simple(
+            entries: [Entry(999, 50, T1), new MyListSnapshotEntry(998, 50, 1, null, "HDD", IsViewed: true)],
+            history: History(("a", [T2]))).Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+    }
+
+    [Fact]
+    public void WatchStateMaxWatchIsNullForAnEpisodeWithADatedAndAnUndatedEntry()
+    {
+        var index = new MyListIndex([Entry(1, 50, T1), new MyListSnapshotEntry(2, 50, 1, null, "HDD", IsViewed: true), Entry(3, 51, T2)]);
+        var state = new WatchState(index, []);
+        Assert.Null(state.MaxWatch([50]));
+        Assert.Null(state.MaxWatch([51, 50]));
+        Assert.Equal(T2, state.MaxWatch([51]));
+    }
+
+    [Fact]
     public void WatchStatePlannedPrerequisitesMatchesOnlyPlannedWatches()
     {
         var state = new WatchState(

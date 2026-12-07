@@ -5,6 +5,7 @@ public sealed class MyListIndex
 {
     private readonly HashSet<int> _watchedFids = [];
     private readonly HashSet<int> _watchedEids = [];
+    private readonly HashSet<int> _undatedEids = [];
     private readonly HashSet<int> _allFids = [];
     private readonly Dictionary<int, List<DateTimeOffset>> _views = [];
     private readonly Dictionary<int, HashSet<int>> _fidEids = [];
@@ -30,6 +31,8 @@ public sealed class MyListIndex
                 _watchedEids.Add(eid);
                 if (entry.ViewedAt is { } viewedAt)
                     GetOrAdd(_views, eid).Add(viewedAt);
+                else
+                    _undatedEids.Add(eid);
             }
         }
     }
@@ -77,7 +80,8 @@ public sealed class MyListIndex
 
     internal bool EpisodeWatched(int eid) => _watchedEids.Contains(eid);
 
-    internal bool HasUndatedWatch(int eid) => _watchedEids.Contains(eid) && !_views.ContainsKey(eid);
+    /// <summary>Any watched entry of the episode lacks a view date, whether or not another entry has one.</summary>
+    internal bool HasUndatedWatch(int eid) => _undatedEids.Contains(eid);
 
     internal DateTimeOffset? MaxWatchForEpisode(int eid)
     {
@@ -99,7 +103,7 @@ public sealed class MyListIndex
     public DateTimeOffset? MaxWatch(IEnumerable<int> eids)
     {
         var list = eids.ToList();
-        if (list.Any(eid => _watchedEids.Contains(eid) && !_views.ContainsKey(eid)))
+        if (list.Any(HasUndatedWatch))
             return null;
         var dates = list.SelectMany(eid => _views.GetValueOrDefault(eid) ?? []).ToList();
         return dates.Count == 0 ? null : dates.Max();
