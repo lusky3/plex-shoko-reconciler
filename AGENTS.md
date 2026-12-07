@@ -11,6 +11,7 @@ This repository operates as an AI Agent Software Factory. Every agent working in
 ## 2. Anti-Cheating Guardrails (`scripts/factory-guardrails.mjs`)
 
 Agents instructed to make CI pass must never take shortcuts that degrade test or type safety. Specifically:
+
 - Never delete existing tests or reduce net test count unless a human maintainer has applied the `human:allow-test-removal` label.
 - Never add `.skip(`, `.only(`, `@ts-ignore`, `oxlint-disable`, `eslint-disable`, or `@SuppressWarnings` markup.
 - Never downgrade a dependency version to silence a breaking upgrade; update call sites to match the new API contract.

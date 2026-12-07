@@ -25,6 +25,7 @@ In Shoko Server 6, file recognition moved from the legacy `AniDB_File` model (`i
 - `source/Shoko.Plugin.PlexReconciler.Tests/ShokoAdapterTests.cs`
 
 No changes are required to `ShokoWatchWriter`, `Plugin`, `IMylistService` usage, or `ReconcilePlanner`:
+
 - `IUserDataService.SaveVideoUserData` and `VideoUserDataSaved` match Shoko Server 6's `UserDataService`.
 - `IMylistService.GetEntriesAsync(MylistFetchMode.Auto, ct)` and `MylistEntry` match Shoko Server 6's `MylistService`.
 - `IVideo.CrossReferences`, `IVideo.IsManuallyLinked`, and `IVideo.ImportedAt` match `VideoLocal` and `CrossRef_File_Episode`.
