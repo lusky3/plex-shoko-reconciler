@@ -68,9 +68,13 @@ public enum Rule
 /// Outcome of one action in a run (CSV <c>status</c> column). The ledger holds Applied and Failed rows, plus
 /// Pending for an R1 whose scrobble was sent but whose result never got recorded (a crash in between).
 /// </summary>
+/// <remarks>
+/// Numbered from 1 so that <c>default(Status)</c> is no member: a status that was never set cannot read as
+/// <see cref="Applied"/>. Only the <see cref="Wire"/> strings are stored, never these numbers.
+/// </remarks>
 public enum Status
 {
-    Applied,
+    Applied = 1,
     Failed,
     DryRun,
     Reported,

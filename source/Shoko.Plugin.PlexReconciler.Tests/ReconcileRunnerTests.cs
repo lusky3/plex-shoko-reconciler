@@ -281,6 +281,25 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Contains(("R2b", "skipped", "rewatch_new_release", "prerequisite_not_applied"), Reasons(result));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task R2bIsSkippedWhenTheScopeLeavesItsPrerequisiteOut(bool apply)
+    {
+        // a trigger for rk2 alone: the R2 of file 1 (rk1) is not part of this run, so the re-watch date of file 2
+        // must not be written ahead of the first-watch date
+        TwoFilesOneEpisode();
+        var result = await _h.Run(apply, scope: new RunScope(RatingKeys: new HashSet<string> { "rk2" }));
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Equal([("R2b", "skipped", "rewatch_new_release", "prerequisite_not_applied")], Reasons(result));
+        Assert.False(_h.Ledger.SeenSuccess(ActionKind.SetFileWatched, 2));
+    }
+
+    [Fact]
+    public void NoStatusIsTheDefaultValue() =>
+        // a status that was never recorded (default) must not read as any real outcome, least of all Applied
+        Assert.False(Enum.IsDefined(default(Status)));
+
     [Fact]
     public void ExecutionOrderPutsR1ThenR2ThenR2b()
     {

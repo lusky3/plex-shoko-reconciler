@@ -193,9 +193,10 @@ public sealed class ReconcileRunner(
             return budget <= 0 ? new Outcome(action, Status.Capped) : null;
         }
 
+        /// <summary>A prerequisite SET that never ran in this run (out of scope) has no status and is not met.</summary>
         private bool PrerequisiteMet(ReconcileAction action) =>
             action.DependsOnFileId is not { } dependency
-            || _setStatus.GetValueOrDefault(dependency) == (apply ? Status.Applied : Status.DryRun);
+            || _setStatus.TryGetValue(dependency, out var status) && status == (apply ? Status.Applied : Status.DryRun);
 
         private async Task<Outcome> WriteAsync(ReconcileAction action)
         {
