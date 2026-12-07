@@ -241,7 +241,10 @@ public sealed class PlexClient : IPlexClient
             output.AddRange(items);
             start += items.Count;
 
-            if (items.Count < _pageSize || (total is not null && start >= total.Value))
+            // A server may cap pages below the requested size, so a short page ends paging only when the server
+            // gave no totalSize to count against.
+            var done = total is { } totalSize ? start >= totalSize : items.Count < _pageSize;
+            if (done)
                 return output;
         }
 

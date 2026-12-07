@@ -305,6 +305,62 @@ public sealed class PlexClientTests
     }
 
     [Fact]
+    public async Task ListEpisodesKeepsPagingWhenTheServerCapsPagesBelowTheRequestedSize()
+    {
+        const int serverCap = 2;
+        const int total = 5;
+        var handler = new FakeHttpMessageHandler(req =>
+        {
+            var start = int.Parse(req.Headers.GetValues("X-Plex-Container-Start").Single());
+            var count = Math.Min(serverCap, total - start);
+            return JsonResponse(new
+            {
+                MediaContainer = new
+                {
+                    size = count,
+                    totalSize = total,
+                    Metadata = Enumerable.Range(start, count).Select(i => new { ratingKey = i.ToString() }).ToArray(),
+                },
+            });
+        });
+
+        var items = await MakeClient(handler).ListEpisodesAsync(5, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["0", "1", "2", "3", "4"], items.Select(i => i.RatingKey));
+        Assert.Equal(["0", "2", "4"], handler.Requests.Select(r => Header(r, "X-Plex-Container-Start")));
+    }
+
+    [Fact]
+    public async Task ListEpisodesStopsOnShortPageWithoutTotal()
+    {
+        var page = JsonResponse(new
+        {
+            MediaContainer = new { Metadata = new[] { new { ratingKey = "1" }, new { ratingKey = "2" } } },
+        });
+        var handler = new FakeHttpMessageHandler(page);
+
+        var items = await MakeClient(handler).ListEpisodesAsync(5, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, items.Count);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ListEpisodesStopsOnEmptyPageEvenWhenTotalSizeSaysMoreRemain()
+    {
+        var first = JsonResponse(new
+        {
+            MediaContainer = new { totalSize = 5, Metadata = new[] { new { ratingKey = "1" }, new { ratingKey = "2" } } },
+        });
+        var handler = new FakeHttpMessageHandler(first, JsonResponse("""{"MediaContainer": {"totalSize": 5}}"""));
+
+        var items = await MakeClient(handler).ListEpisodesAsync(5, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, items.Count);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
     public async Task ListEpisodesStopsOnEmptyPageWithoutTotal()
     {
         var full = JsonResponse(new
