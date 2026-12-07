@@ -785,4 +785,43 @@ public class ReconcilePlannerTests
         Assert.Empty(Sets(acts));
         Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
     }
+
+    [Fact]
+    public void WatchStatePlannedPrerequisitesMatchesOnlyPlannedWatches()
+    {
+        var state = new WatchState(
+            new MyListIndex([]),
+            pending: [new PendingWatch(10, 100, new[] { 50 }, T1)],
+            planned:
+            [
+                new PendingWatch(20, 200, new[] { 51, 52 }, T1),
+                new PendingWatch(30, 300, new[] { 52, 53 }, T2),
+            ]);
+
+        Assert.Empty(state.PlannedPrerequisites([50]));
+        Assert.Empty(state.PlannedPrerequisites([999]));
+        Assert.Empty(state.PlannedPrerequisites([]));
+        Assert.Equal([20], state.PlannedPrerequisites([51]).Order());
+        Assert.Equal([20, 30], state.PlannedPrerequisites([51, 52, 53]).Order());
+    }
+
+    [Fact]
+    public void WatchStatePlannedPrerequisitesScalesLinearly()
+    {
+        const int n = 5000;
+        var planned = Enumerable.Range(0, n)
+            .Select(i => new PendingWatch(i + 1, i + 1, new[] { 10_000 + i }, T1))
+            .ToList();
+        var state = new WatchState(new MyListIndex([]), [], planned);
+
+        var stopwatch = Stopwatch.StartNew();
+        for (var i = 0; i < n; i++)
+        {
+            var prereqs = state.PlannedPrerequisites([10_000 + i]);
+            Assert.Equal(i + 1, Assert.Single(prereqs));
+        }
+        stopwatch.Stop();
+
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromMilliseconds(250), $"PlannedPrerequisites took {stopwatch.Elapsed.TotalMilliseconds:F1}ms");
+    }
 }

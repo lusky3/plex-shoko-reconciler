@@ -62,6 +62,9 @@ public sealed class MyListIndex
     public IReadOnlySet<int> EidsForFid(int? fid) =>
         fid is { } f and not 0 && _fidEids.TryGetValue(f, out var eids) ? eids.ToHashSet() : new HashSet<int>();
 
+    internal IReadOnlySet<int>? TryGetEidsForFidView(int? fid) =>
+        fid is { } f and not 0 && _fidEids.TryGetValue(f, out var eids) ? eids : null;
+
     /// <summary>State, latest view date and anime id of a file in the snapshot (for reports), or null.</summary>
     public MyListFileState? FileState(int? fid) => fid is { } f and not 0 ? _fileStates.GetValueOrDefault(f) : null;
 
@@ -70,7 +73,24 @@ public sealed class MyListIndex
 
     public IReadOnlySet<int> WatchedEids() => _watchedEids.ToHashSet();
 
+    internal IReadOnlySet<int> WatchedEidsView => _watchedEids;
+
     internal bool EpisodeWatched(int eid) => _watchedEids.Contains(eid);
+
+    internal bool HasUndatedWatch(int eid) => _watchedEids.Contains(eid) && !_views.ContainsKey(eid);
+
+    internal DateTimeOffset? MaxWatchForEpisode(int eid)
+    {
+        if (!_views.TryGetValue(eid, out var dates) || dates.Count == 0)
+            return null;
+        var max = dates[0];
+        for (var i = 1; i < dates.Count; i++)
+        {
+            if (dates[i] > max)
+                max = dates[i];
+        }
+        return max;
+    }
 
     /// <summary>
     /// The latest watch date over these episodes, or null when none has one. Also null when any of them is watched
