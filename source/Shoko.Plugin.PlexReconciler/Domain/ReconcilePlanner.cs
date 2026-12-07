@@ -1,3 +1,5 @@
+using System.Collections.Frozen;
+
 namespace Shoko.Plugin.PlexReconciler.Domain;
 
 /// <summary>
@@ -11,7 +13,7 @@ public sealed class WatchState
     private readonly MyListIndex _snapshot;
     private readonly HashSet<int> _fids = [];
     private readonly Dictionary<int, List<DateTimeOffset>> _views = [];
-    private readonly List<PendingWatch> _planned;
+    private readonly Dictionary<int, List<int>> _plannedByEid = [];
     private readonly HashSet<int> _watchedEids;
 
     /// <param name="pending">Watches already written (ledger) that the snapshot may not show yet.</param>
@@ -19,19 +21,36 @@ public sealed class WatchState
     public WatchState(MyListIndex snapshot, IEnumerable<PendingWatch> pending, IEnumerable<PendingWatch>? planned = null)
     {
         _snapshot = snapshot;
-        _planned = planned?.ToList() ?? [];
-        foreach (var watch in pending.Concat(_planned))
+        foreach (var watch in pending)
+            AddWatch(watch);
+        if (planned is not null)
         {
-            if (watch.Fid is { } fid and not 0)
-                _fids.Add(fid);
-            foreach (var eid in watch.Eids)
+            foreach (var watch in planned)
             {
-                if (!_views.TryGetValue(eid, out var dates))
-                    _views[eid] = dates = [];
-                dates.Add(watch.When);
+                AddWatch(watch);
+                foreach (var eid in watch.Eids)
+                {
+                    if (!_plannedByEid.TryGetValue(eid, out var fileIds))
+                        _plannedByEid[eid] = fileIds = [];
+                    fileIds.Add(watch.FileId);
+                }
             }
         }
-        _watchedEids = [.. snapshot.WatchedEids(), .. _views.Keys];
+        var watched = new HashSet<int>(snapshot.WatchedEidsView);
+        watched.UnionWith(_views.Keys);
+        _watchedEids = watched;
+    }
+
+    private void AddWatch(PendingWatch watch)
+    {
+        if (watch.Fid is { } fid and not 0)
+            _fids.Add(fid);
+        foreach (var eid in watch.Eids)
+        {
+            if (!_views.TryGetValue(eid, out var dates))
+                _views[eid] = dates = [];
+            dates.Add(watch.When);
+        }
     }
 
     public bool FidWatched(int? fid) => _snapshot.FidWatched(fid) || fid is { } f and not 0 && _fids.Contains(f);
@@ -44,8 +63,18 @@ public sealed class WatchState
     /// </summary>
     public IReadOnlySet<int> PlannedPrerequisites(IEnumerable<int> eids)
     {
-        var wanted = eids.ToHashSet();
-        return _planned.Where(w => w.Eids.Any(wanted.Contains)).Select(w => w.FileId).ToHashSet();
+        if (_plannedByEid.Count == 0)
+            return FrozenSet<int>.Empty;
+        HashSet<int>? result = null;
+        foreach (var eid in eids)
+        {
+            if (!_plannedByEid.TryGetValue(eid, out var fileIds))
+                continue;
+            result ??= [];
+            foreach (var fileId in fileIds)
+                result.Add(fileId);
+        }
+        return result ?? (IReadOnlySet<int>)FrozenSet<int>.Empty;
     }
 
     /// <summary>
@@ -54,13 +83,23 @@ public sealed class WatchState
     /// </summary>
     public DateTimeOffset? MaxWatch(IEnumerable<int> eids)
     {
-        var list = eids.ToList();
-        if (list.Any(e => _snapshot.EpisodeWatched(e) && _snapshot.EpisodeWatchedAt(e).Count == 0))
-            return null;
-        var dates = list.SelectMany(e => _views.GetValueOrDefault(e) ?? []).ToList();
-        if (_snapshot.MaxWatch(list) is { } latestInSnapshot)
-            dates.Add(latestInSnapshot);
-        return dates.Count == 0 ? null : dates.Max();
+        DateTimeOffset? max = null;
+        foreach (var eid in eids)
+        {
+            if (_snapshot.HasUndatedWatch(eid))
+                return null;
+            if (_views.TryGetValue(eid, out var pendingDates))
+            {
+                foreach (var date in pendingDates)
+                {
+                    if (max is null || date > max.Value)
+                        max = date;
+                }
+            }
+            if (_snapshot.MaxWatchForEpisode(eid) is { } snapshotDate && (max is null || snapshotDate > max.Value))
+                max = snapshotDate;
+        }
+        return max;
     }
 }
 
@@ -208,11 +247,9 @@ public static class ReconcilePlanner
         return new Resolution(matches, null);
     }
 
-    private static bool EidMismatch(ShokoVideoEntry file, MyListIndex snapshot)
-    {
-        var anidbEids = snapshot.EidsForFid(file.AniDBFileId);
-        return anidbEids.Count > 0 && !anidbEids.SetEquals(file.EpisodeIds);
-    }
+    private static bool EidMismatch(ShokoVideoEntry file, MyListIndex snapshot) =>
+        snapshot.TryGetEidsForFidView(file.AniDBFileId) is { Count: > 0 } anidbEids
+        && !anidbEids.SetEquals(file.EpisodeIds);
 
     private static List<ReconcileAction> PlanR1(string ratingKey, EquatableArray<int> eids, WatchState watchState)
     {

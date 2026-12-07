@@ -67,21 +67,115 @@ public sealed class ShokoSnapshotReader(
             AniDbFileId(release),
             new EquatableArray<int>(episodeIds),
             video.IsManuallyLinked,
-            new EquatableArray<string>(video.Files.Select(file => file.Path)),
+            new EquatableArray<string>(video.Files.Select(TryGetPath).OfType<string>()),
             video.ImportedAt is { } imported ? ToOffset(imported) : null,
             animeId == 0 ? null : animeId,
-            release?.Group is { } group ? (string.IsNullOrEmpty(group.ShortName) ? group.Name : group.ShortName) : null);
+            ReleaseGroupName(release?.Group));
     }
 
-    /// <summary>The AniDB file id of a release, or <c>null</c> when AniDB did not identify the file.</summary>
+    /// <summary>
+    /// The AniDB file id of a release, or <c>null</c> when the release does not identify an AniDB file.
+    /// Shoko 6's built-in <c>AnidbReleaseProvider</c> stores <c>anidb://&lt;ed2k&gt;+&lt;size&gt;</c> in
+    /// <see cref="global::Shoko.Abstractions.Video.Release.IReleaseInfo.ID"/> and places the AniDB file id in
+    /// <see cref="global::Shoko.Abstractions.Video.Release.IReleaseInfo.ReleaseURI"/>
+    /// (<c>https://anidb.net/file/&lt;fid&gt;</c>).
+    /// </summary>
     internal static int? AniDbFileId(global::Shoko.Abstractions.Video.Release.IReleaseInfo? release)
     {
-        if (release is null || !string.Equals(release.ProviderName, "AniDB", StringComparison.OrdinalIgnoreCase))
+        if (release is null)
             return null;
-        if (int.TryParse(release.ID, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0)
+        if (TryParseAniDbFileUri(release.ReleaseURI, out var uriFileId))
+            return uriFileId;
+        if (!string.IsNullOrWhiteSpace(release.ReleaseURI))
+            return null;
+        if (HasProviderName(release.ProviderName, "AniDB")
+            && int.TryParse(release.ID, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+            && id > 0)
             return id;
-        var tail = release.ReleaseURI?.TrimEnd('/').Split('/', '?', '=')[^1];
-        return int.TryParse(tail, NumberStyles.None, CultureInfo.InvariantCulture, out id) && id > 0 ? id : null;
+        return null;
+    }
+
+    private static bool TryParseAniDbFileUri(string? releaseUri, out int fileId)
+    {
+        fileId = 0;
+        if (string.IsNullOrWhiteSpace(releaseUri))
+            return false;
+        if (!Uri.TryCreate(releaseUri.Trim(), UriKind.Absolute, out var uri))
+            return false;
+        if (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            && !uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!uri.Host.Equals("anidb.net", StringComparison.OrdinalIgnoreCase)
+            && !uri.Host.Equals("www.anidb.net", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 2 && segments[0].Equals("file", StringComparison.OrdinalIgnoreCase))
+            return int.TryParse(segments[1], NumberStyles.None, CultureInfo.InvariantCulture, out fileId) && fileId > 0;
+
+        if (segments.Length == 2
+            && segments[0].Equals("perl-bin", StringComparison.OrdinalIgnoreCase)
+            && segments[1].Equals("animedb.pl", StringComparison.OrdinalIgnoreCase))
+        {
+            var isFileShow = false;
+            var parsedFid = 0;
+            foreach (var part in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = part.IndexOf('=');
+                if (eq <= 0)
+                    continue;
+                var key = part[..eq];
+                var value = part[(eq + 1)..];
+                if (key.Equals("show", StringComparison.OrdinalIgnoreCase) && value.Equals("file", StringComparison.OrdinalIgnoreCase))
+                    isFileShow = true;
+                else if (key.Equals("fid", StringComparison.OrdinalIgnoreCase)
+                    && int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var fid)
+                    && fid > 0)
+                    parsedFid = fid;
+            }
+
+            if (isFileShow && parsedFid > 0)
+            {
+                fileId = parsedFid;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasProviderName(string? providerName, string target)
+    {
+        if (string.IsNullOrWhiteSpace(providerName))
+            return false;
+        foreach (var token in providerName.Split('+', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (token.Equals(target, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static string? TryGetPath(IVideoFile file)
+    {
+        try
+        {
+            var path = file.Path;
+            return string.IsNullOrEmpty(path) ? null : path;
+        }
+        catch (NullReferenceException)
+        {
+            return null;
+        }
+    }
+
+    private static string? ReleaseGroupName(global::Shoko.Abstractions.Video.Release.IReleaseGroup? group)
+    {
+        if (group is null)
+            return null;
+        if (!string.IsNullOrWhiteSpace(group.ShortName))
+            return group.ShortName.Trim();
+        return string.IsNullOrWhiteSpace(group.Name) ? null : group.Name.Trim();
     }
 
     private static DateTimeOffset ToOffset(DateTime value) =>
