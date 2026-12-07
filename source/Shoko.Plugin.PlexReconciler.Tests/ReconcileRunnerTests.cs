@@ -451,17 +451,21 @@ public sealed class ReconcileRunnerTests : IDisposable
     public async Task ConcurrentRunsAreSerialized()
     {
         _h.NewWatch();
-        var running = 0;
-        var overlap = false;
-        _h.Shoko.OnWrite = _ =>
+        var inWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _h.Shoko.OnWriteAsync = async _ =>
         {
-            if (Interlocked.Increment(ref running) > 1)
-                overlap = true;
-            Thread.Sleep(50);
-            Interlocked.Decrement(ref running);
+            inWrite.TrySetResult();
+            await release.Task;
         };
-        await Task.WhenAll(_h.Run(), _h.Run());
-        Assert.False(overlap);
+        var first = _h.Run();
+        await inWrite.Task; // the first run is held inside its write
+        var second = _h.Run();
+        Assert.False(second.IsCompleted);
+        Assert.Equal(1, _h.Plex.Reads); // the second run has not even started reading
+        release.SetResult();
+        await Task.WhenAll(first, second);
+        Assert.Equal(2, _h.Plex.Reads);
         Assert.Single(_h.Shoko.Writes); // the second run found the ledger row
     }
 }
