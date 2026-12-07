@@ -356,6 +356,45 @@ public class ReconcilePlannerTests
         Assert.Equal([(ActionKind.MarkPlexPlayed, Rule.R1)], SR1AlreadyFidWatched().Run().Select(a => (a.Kind, a.Rule)));
     }
 
+    // --- viewCount 0 with a history play: the user un-marked an item they did play, so it is not "unwatched" ---
+
+    [Fact]
+    public void UnmarkedItemWithHistoryIsNotMarkedPlayedAgain()
+    {
+        var acts = Simple(
+            items: [Item("a", "/p/x.mkv", views: 0)],
+            entries: [Entry(12345, 50, T1)],
+            history: History(("a", [T2]))).Run();
+        Assert.Empty(acts); // no R1; the file itself is watched on AniDB, so no SET either
+    }
+
+    [Fact]
+    public void UnmarkedItemWithHistoryGoesThroughTheRewatchGateNotR1()
+    {
+        var sc = SReupload(); // episode watched on AniDB through another release at T1
+        sc.History = History(("a", [T2]));
+        var acts = sc.Run();
+        Assert.DoesNotContain(acts, a => a.Kind == ActionKind.MarkPlexPlayed);
+        var set = Assert.Single(Sets(acts));
+        Assert.Equal((Rule.R2b, (DateTimeOffset?)T2, (int?)0), (set.Rule, set.When, set.PlexViewCount));
+    }
+
+    [Fact]
+    public void UnmarkedItemWithHistoryRecordsThePlayWhenAnidbIsUnwatched()
+    {
+        var acts = Simple(items: [Item("a", "/p/x.mkv", views: 0)], history: History(("a", [T2, T1]))).Run();
+        var set = Assert.Single(acts);
+        Assert.Equal((ActionKind.SetFileWatched, Rule.R2, (DateTimeOffset?)T1), (set.Kind, set.Rule, set.When));
+    }
+
+    [Fact]
+    public void UnwatchedItemWithAnEmptyHistoryRowStillFollowsR1()
+    {
+        var sc = SReupload();
+        sc.History = History(("a", []));
+        Assert.Equal([ActionKind.MarkPlexPlayed], sc.Run().Select(a => a.Kind));
+    }
+
     [Fact]
     public void OutputSortedByRatingKeyThenFileId()
     {

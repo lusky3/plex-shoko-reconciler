@@ -366,7 +366,10 @@ public static class ReconcilePlanner
         var mismatched = files.Where(f => EidMismatch(f, ctx.Snapshot)).DistinctBy(f => f.VideoId).ToList();
         if (mismatched.Count > 0)
             return mismatched.Select(f => Report(Rule.R4, "eid_mismatch", ratingKey, f)).ToList();
-        if (item.ViewCount == 0)
+        // Unwatched means never played: viewCount 0 with a history play is an item the user un-marked, which R1 must
+        // not mark again and whose play still counts for R2/R2b.
+        var neverPlayed = item.ViewCount == 0 && ctx.History.GetValueOrDefault(ratingKey) is not { Count: > 0 };
+        if (neverPlayed)
             return PlanR1(ratingKey, files.SelectMany(f => f.EpisodeIds).Distinct().Order().ToArray(), ctx.WatchState);
         var distinct = files.DistinctBy(f => f.VideoId).ToList();
         if (distinct.Count > 1)
