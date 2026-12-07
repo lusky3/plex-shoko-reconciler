@@ -38,7 +38,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     {
         _config = _h.Config;
         _config.WebhookToken = Token;
-        _config.PlexSections = [];
+        _config.PlexSections = [4];
         _config.PollMinutes = 15;
         _settings = new FakeSettings(_config);
         var reports = new ReportWriter(_tmp.File("reports"));
@@ -416,12 +416,44 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         Assert.Equal(ReconcileWorker.MaxQueuedScopedRequests, _worker.Status.QueuedRequests);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(new int[0])]
+    public async Task AScrobbleWhileNoLibraryIsSelectedIsIgnoredNotQueued(int[]? libraries)
+    {
+        // The worker would skip the run as not configured, so "queued" would be untrue.
+        _config.PlexSections = libraries?.ToList()!;
+
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "555", 4)));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var body = await Json(response);
+        Assert.False(body.GetProperty("queued").GetBoolean());
+        Assert.True(body.GetProperty("ignored").GetBoolean());
+        Assert.Equal("not_configured", body.GetProperty("reason").GetString());
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task AWhitespaceOnlyWebhookTokenIsNoToken()
+    {
+        _config.WebhookToken = "  ";
+
+        var hook = await Send(HttpMethod.Post, "/pxar/webhook/plex?token=%20%20", content: Form(Scrobble("media.scrobble", "555", 4)));
+        var trigger = await Send(HttpMethod.Post, "/pxar/trigger?token=%20%20");
+
+        await AssertError(hook, HttpStatusCode.Unauthorized, "unauthorized");
+        await AssertError(trigger, HttpStatusCode.Unauthorized, "unauthorized");
+        Assert.Null(Dequeued());
+    }
+
     [Fact]
     public async Task NonScrobbleEventsAreAcceptedButIgnored()
     {
         var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.play", "555", 4)));
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal("not_a_scrobble", (await Json(response)).GetProperty("reason").GetString());
         Assert.True((await Json(response)).GetProperty("ignored").GetBoolean());
         Assert.Null(Dequeued());
     }
@@ -433,6 +465,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
 
         var other = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "1", 9)));
         Assert.Equal(HttpStatusCode.Accepted, other.StatusCode);
+        Assert.Equal("other_library", (await Json(other)).GetProperty("reason").GetString());
         Assert.Null(Dequeued());
 
         var mine = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "2", 4)));
@@ -1001,6 +1034,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         Assert.Equal(new[] { dry.RunId, scoped.RunId }.Order(), runs.Keys.Order());
         var listed = runs[dry.RunId];
         Assert.Equal("plan", listed.GetProperty("mode").GetString());
+        Assert.Equal(JsonValueKind.Null, listed.GetProperty("source").ValueKind);
         Assert.True(listed.GetProperty("full").GetBoolean());
         Assert.False(runs[scoped.RunId].GetProperty("full").GetBoolean());
         Assert.Equal("ok", listed.GetProperty("snapshot").GetString());
@@ -1021,6 +1055,33 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         Assert.True(row.TryGetProperty("releaseGroup", out _));
         Assert.True(row.TryGetProperty("anidbViewdate", out _));
         Assert.False(row.TryGetProperty("rating_key", out _));
+    }
+
+    [Fact]
+    public async Task RunApiSaysWhatStartedARun()
+    {
+        _h.NewWatch();
+        var run = await _runner.RunAsync(false, ct: Ct, source: RunSources.TriggerToken);
+
+        var list = await Json(await Send(HttpMethod.Get, "/pxar/api/runs", "admin"));
+        var detail = await Json(await Send(HttpMethod.Get, "/pxar/api/runs/" + run.RunId, "admin"));
+
+        Assert.Equal("trigger_token", list.GetProperty("runs")[0].GetProperty("source").GetString());
+        Assert.Equal("trigger_token", detail.GetProperty("run").GetProperty("source").GetString());
+    }
+
+    [Fact]
+    public void TheRunSourcesAreTheRecordedWireValues()
+    {
+        Assert.Equal(
+            ["poll", "shoko_event", "plex_webhook", "trigger_token", "trigger_api_key", "web_ui"],
+            new[]
+            {
+                RunSources.Poll, RunSources.ShokoEvent, RunSources.PlexWebhook, RunSources.TriggerToken,
+                RunSources.TriggerApiKey, RunSources.WebUi,
+            });
+        foreach (var source in typeof(RunSources).GetFields().Select(f => (string)f.GetRawConstantValue()!))
+            Assert.NotEqual(source, PxarLabels.ForSource(source)); // each has words on the pages
     }
 
     [Theory]
@@ -1080,12 +1141,38 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         Assert.Contains("3 consecutive failed runs", body.GetProperty("unhealthy").GetString());
     }
 
+    [Theory]
+    [InlineData(600, 0, 10, HttpStatusCode.ServiceUnavailable)] // the setting was raised after start: the loop still allows 5 minutes
+    [InlineData(0, 15, 20, HttpStatusCode.OK)] // the setting was turned off after start: the loop still polls every 15
+    public async Task HealthzUsesThePollIntervalTheLoopRunsWith(int configured, int effective, int beatAgeMinutes, HttpStatusCode expected)
+    {
+        _config.PollMinutes = configured;
+        _worker.Update(s => s with
+        {
+            LoopRunning = true,
+            EffectivePollMinutes = effective,
+            Heartbeat = DateTimeOffset.UtcNow - TimeSpan.FromMinutes(beatAgeMinutes),
+        });
+
+        Assert.Equal(expected, (await _client.GetAsync("/pxar/healthz", Ct)).StatusCode);
+    }
+
+    [Fact]
+    public async Task HealthzAnswersWhileTheSettingsCannotBeLoaded()
+    {
+        _settings.Throw = new InvalidOperationException("stored configuration is invalid");
+        _worker.Update(s => s with { LoopRunning = true, EffectivePollMinutes = 0, Heartbeat = DateTimeOffset.UtcNow });
+
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/pxar/healthz", Ct)).StatusCode);
+    }
+
     [Fact]
     public async Task HealthzIsStaleWhenTheHeartbeatIsOld()
     {
         _worker.Update(s => s with
         {
             LoopRunning = true,
+            EffectivePollMinutes = 15,
             Heartbeat = DateTimeOffset.UtcNow - TimeSpan.FromMinutes(2 * 15 + 6),
         });
 

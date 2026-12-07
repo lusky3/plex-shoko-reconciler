@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging;
 using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
 using Shoko.Plugin.PlexReconciler.Storage;
@@ -165,17 +166,26 @@ public static class PxarEndpoints
         {
             case WebhookEvent.Invalid invalid:
                 return BadRequest(invalid.Code, invalid.Message);
-            case WebhookEvent.Scrobble scrobble when InConfiguredSections(config, scrobble.Section):
-                var outcome = worker.TryEnqueue(new TriggerRequest([scrobble.RatingKey], true, "plex_webhook"));
+            case WebhookEvent.Scrobble when config.PlexSections is not { Count: > 0 }:
+                // The worker would skip the run as not configured, so answering "queued" would be untrue.
+                return Ignored("not_configured");
+            case WebhookEvent.Scrobble scrobble when !InConfiguredSections(config, scrobble.Section):
+                return Ignored("other_library");
+            case WebhookEvent.Scrobble scrobble:
+                var outcome = worker.TryEnqueue(new TriggerRequest([scrobble.RatingKey], true, RunSources.PlexWebhook));
                 return outcome == EnqueueOutcome.Rejected
                     ? QueueFull(ctx)
                     : Results.Json(
                         new { queued = outcome == EnqueueOutcome.Queued, coalesced = outcome == EnqueueOutcome.Coalesced },
                         statusCode: StatusCodes.Status202Accepted);
             default:
-                return Results.Json(new { queued = false, ignored = true }, statusCode: StatusCodes.Status202Accepted);
+                return Ignored("not_a_scrobble");
         }
     }
+
+    /// <summary>202 for an event that was understood and queues nothing. Plex does not read the answer; people do.</summary>
+    private static IResult Ignored(string reason) =>
+        Results.Json(new { queued = false, ignored = true, reason }, statusCode: StatusCodes.Status202Accepted);
 
     /// <summary>The multipart <c>payload</c> field of a Plex webhook, or the error response for a body that has none.</summary>
     private static async Task<(string? Payload, IResult? Error)> ReadWebhookPayloadAsync(HttpContext ctx)
@@ -258,12 +268,11 @@ public static class PxarEndpoints
         }
     }
 
-    /// <summary>With sections configured, only a scrobble that names one of them counts.</summary>
+    /// <summary>Only a scrobble that names one of the selected libraries counts.</summary>
     private static bool InConfiguredSections(PlexReconcilerConfig config, string? section) =>
-        config.PlexSections.Count == 0
-        || (section is not null
-            && int.TryParse(section, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
-            && config.PlexSections.Contains(id));
+        section is not null
+        && int.TryParse(section, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+        && config.PlexSections.Contains(id);
 
     // ---- trigger -------------------------------------------------------------------------------------------
 
@@ -275,7 +284,7 @@ public static class PxarEndpoints
     {
         string source;
         if (TokenGuard.Matches(settings.Current.WebhookToken, ctx.Request))
-            source = "trigger_token";
+            source = RunSources.TriggerToken;
         else
         {
             switch (await AdminApiKeyAsync(ctx, authorization))
@@ -285,7 +294,7 @@ public static class PxarEndpoints
                     // check as the admin pages. The token branch does not: the secret is the authorisation.
                     if (!SameOrigin.IsSameOrigin(ctx.Request))
                         return CrossOrigin();
-                    source = "trigger_api_key";
+                    source = RunSources.TriggerApiKey;
                     break;
                 case ApiKeyCaller.NotAdmin:
                     return Error(StatusCodes.Status403Forbidden, "forbidden", "an admin API key is required");
@@ -473,6 +482,7 @@ public static class PxarEndpoints
         mode = run.Meta.Mode,
         full = run.Meta.Full,
         snapshot = run.Meta.Snapshot,
+        source = run.Meta.Source,
         rules = run.Meta.Rules is { } rules ? rules.ToArray() : null,
         fileId = run.Meta.FileId,
         rows = run.Rows,
@@ -495,10 +505,11 @@ public static class PxarEndpoints
 
     // ---- health --------------------------------------------------------------------------------------------
 
-    private static IResult Healthz(
-        IReconcileSettings settings, ReconcileWorker worker, [FromServices] TimeProvider? clock = null)
+    private static IResult Healthz(ReconcileWorker worker, [FromServices] TimeProvider? clock = null)
     {
-        var report = PxarHealth.Evaluate(worker.Status, settings.Current.PollMinutes, (clock ?? TimeProvider.System).GetUtcNow());
+        // The interval the loop runs with, not the setting: a change to the setting only applies after a restart.
+        var status = worker.Status;
+        var report = PxarHealth.Evaluate(status, status.EffectivePollMinutes ?? 0, (clock ?? TimeProvider.System).GetUtcNow());
         return Results.Json(
             new
             {

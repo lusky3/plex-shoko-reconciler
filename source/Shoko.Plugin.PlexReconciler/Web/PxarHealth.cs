@@ -30,6 +30,7 @@ public static class PxarHealth
     /// <summary>Consecutive failed runs after which the service reports unhealthy.</summary>
     public const int MaxFailedRuns = 3;
 
+    /// <param name="pollMinutes">The poll interval the loop runs with (<see cref="WorkerStatus.EffectivePollMinutes"/>).</param>
     public static HealthReport Evaluate(WorkerStatus s, int pollMinutes, DateTimeOffset now)
     {
         var loopOk = s.LoopRunning && s.Heartbeat is { } beat
