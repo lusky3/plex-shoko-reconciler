@@ -4,6 +4,7 @@ using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Shoko;
+using Shoko.Plugin.PlexReconciler.Storage;
 
 namespace Shoko.Plugin.PlexReconciler.Runtime;
 
@@ -274,14 +275,14 @@ public sealed class ReconcileWorker(
         Update(s => s with { RunStartedAt = _clock.GetUtcNow(), ActiveApply = request.Apply, ActiveSource = request.Source });
         try
         {
-            var result = await runner.RunAsync(request.Apply, scope: scope, ct: ct).ConfigureAwait(false);
+            var result = await runner.RunAsync(request.Apply, scope: scope, ct: ct, source: request.Source).ConfigureAwait(false);
             var failedWrites = result.Counts.GetValueOrDefault("failed");
             if (result.Snapshot == SnapshotState.Unavailable)
-                Finish(result, "snapshot_unavailable", result.Detail.Length > 0 ? result.Detail : "The MyList snapshot is unavailable", failed: true);
+                Finish(result, WorkerStatus.SnapshotUnavailable, result.Detail.Length > 0 ? result.Detail : "The MyList snapshot is unavailable", failed: true);
             else if (failedWrites > 0)
-                Finish(result, "failed", $"{failedWrites} write(s) failed; the run report has the details", failed: true);
+                Finish(result, WorkerStatus.Failed, $"{failedWrites} write(s) failed; the run report has the details", failed: true);
             else
-                Finish(result, "ok", null, failed: false);
+                Finish(result, WorkerStatus.Ok, null, failed: false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -291,8 +292,9 @@ public sealed class ReconcileWorker(
         catch (Exception ex)
         {
             var type = ex.GetType().Name;
-            // Only these two exception types promise a message without secrets.
-            Finish(null, "error:" + type, ex is PlexException or ShokoException ? ex.Message : type, failed: true);
+            // Only these exception types promise a message without secrets or paths.
+            var safe = ex is PlexException or ShokoException or LedgerUnavailableException;
+            Finish(null, WorkerStatus.ErrorPrefix + type, safe ? ex.Message : type, failed: true);
             logger.LogError(ex, "run from {Source} failed", request.Source);
         }
     }
@@ -349,6 +351,18 @@ public sealed record WorkerStatus(
 {
     /// <summary>The <see cref="LastStatus"/> of an attempt skipped because Plex is not set up yet.</summary>
     public const string NotConfigured = "not_configured";
+
+    /// <summary>The <see cref="LastStatus"/> of a run that ended without a failed write.</summary>
+    public const string Ok = "ok";
+
+    /// <summary>The <see cref="LastStatus"/> of a run in which at least one write failed.</summary>
+    public const string Failed = "failed";
+
+    /// <summary>The <see cref="LastStatus"/> of a run that found no MyList snapshot.</summary>
+    public const string SnapshotUnavailable = "snapshot_unavailable";
+
+    /// <summary>What <see cref="LastStatus"/> starts with after a run that threw; the exception's type name follows.</summary>
+    public const string ErrorPrefix = "error:";
 
     public static readonly WorkerStatus Initial = new(null, null, 0);
 }

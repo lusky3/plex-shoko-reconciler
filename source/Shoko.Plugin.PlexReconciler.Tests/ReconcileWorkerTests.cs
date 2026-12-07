@@ -421,6 +421,32 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task AnUnavailableLedgerSaysWhyWithoutNamingThePath()
+    {
+        File.WriteAllText(_h.LedgerPath, new string('x', 4096));
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(null, true, "test"), Ct);
+
+        Assert.Equal("error:LedgerUnavailableException", worker.Status.LastStatus);
+        Assert.StartsWith("the ledger is unavailable: corrupt", worker.Status.LastError);
+        Assert.DoesNotContain(_h.LedgerPath, worker.Status.LastError);
+        Assert.Equal(1, worker.ConsecutiveFailures);
+    }
+
+    [Theory]
+    [InlineData("web_ui")]
+    [InlineData("poll")]
+    public async Task TheRunRecordsWhatAskedForIt(string source)
+    {
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(null, false, source), Ct);
+
+        Assert.Equal(source, Meta(worker.LastRun!)!.Source);
+    }
+
+    [Fact]
     public async Task AThrownRunLeavesNoResultBesideItsFailureTime()
     {
         var worker = Worker();
