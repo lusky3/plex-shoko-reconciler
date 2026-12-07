@@ -1,0 +1,39 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace Shoko.Plugin.PlexReconciler.Plex;
+
+public static class PlexServiceCollectionExtensions
+{
+    /// <summary>
+    /// Registers the named <see cref="HttpClient"/> (<see cref="PlexClient.HttpClientName"/>) with an infinite client
+    /// timeout so <see cref="PlexClient"/> enforces separate per-request read (60s) and write (25s) timeouts, and
+    /// registers <see cref="IPlexClient"/> backed by <see cref="IHttpClientFactory"/>.
+    /// </summary>
+    public static IHttpClientBuilder AddPlexClient(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        var builder = services.AddHttpClient(PlexClient.HttpClientName, client =>
+        {
+            client.Timeout = Timeout.InfiniteTimeSpan;
+        });
+        services.TryAddSingleton<IPlexClient>(sp => new PlexClient(
+            sp.GetRequiredService<IHttpClientFactory>(),
+            sp.GetRequiredService<Func<PlexConnection>>()));
+        return builder;
+    }
+
+    /// <summary>
+    /// Registers <see cref="PlexClient"/> and its named <see cref="HttpClient"/>, reading <see cref="PlexConnection"/>
+    /// dynamically from <paramref name="connectionFactory"/> on each request.
+    /// </summary>
+    public static IHttpClientBuilder AddPlexClient(
+        this IServiceCollection services,
+        Func<IServiceProvider, PlexConnection> connectionFactory)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(connectionFactory);
+        services.TryAddSingleton<Func<PlexConnection>>(sp => () => connectionFactory(sp));
+        return services.AddPlexClient();
+    }
+}

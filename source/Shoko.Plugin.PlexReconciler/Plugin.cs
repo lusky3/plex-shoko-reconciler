@@ -1,15 +1,82 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Shoko.Abstractions.Config;
+using Shoko.Abstractions.Config.Services;
+using Shoko.Abstractions.Metadata.Anidb.Services;
 using Shoko.Abstractions.Plugin;
+using Shoko.Abstractions.User.Events;
+using Shoko.Abstractions.User.Services;
+using Shoko.Abstractions.Video.Services;
+using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Plex;
+using Shoko.Plugin.PlexReconciler.Runtime;
+using Shoko.Plugin.PlexReconciler.Shoko;
+using Shoko.Plugin.PlexReconciler.Storage;
 
 namespace Shoko.Plugin.PlexReconciler;
 
 /// <summary>
-/// Plugin entry point. Shoko instantiates it through the public parameterless constructor, so it holds no state.
-/// Service registration, the settings page and the embedded web UI arrive in later phases.
+/// Plugin entry point. Shoko instantiates it twice through the public parameterless constructor (discovery, then
+/// load), so it holds no state; everything lives in the services registered here.
 /// </summary>
-public class Plugin : IPlugin
+public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration
 {
     /// <summary>Must match the <c>id</c> in <c>manifest.json</c>.</summary>
-    public Guid ID => new("d043353b-3a04-449b-9dd8-71d7c039987b");
+    public static readonly Guid PluginId = new("d043353b-3a04-449b-9dd8-71d7c039987b");
+
+    public Guid ID => PluginId;
 
     public string Name => "Plex AniDB Reconciler";
+
+    public static void RegisterServices(IServiceCollection services, IApplicationPaths applicationPaths)
+    {
+        var dataDirectory = Path.Combine(applicationPaths.DataPath, "plugins", PluginId.ToString());
+        Directory.CreateDirectory(dataDirectory);
+
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<ConfigurationProvider<PlexReconcilerConfig>>(
+            sp => sp.GetRequiredService<IConfigurationService>().CreateProvider<PlexReconcilerConfig>());
+        services.AddSingleton<IReconcileSettings, ProviderReconcileSettings>();
+        services.AddPlexClient(sp =>
+        {
+            var config = sp.GetRequiredService<IReconcileSettings>().Current;
+            return new PlexConnection(config.PlexUrl, config.PlexToken, config.PlexClientIdentifier);
+        });
+        services.AddSingleton(_ => new LedgerStore(Path.Combine(dataDirectory, "ledger.sqlite")));
+        services.AddSingleton(sp => new ReportWriter(
+            Path.Combine(dataDirectory, "reports"),
+            ReportWriter.DefaultKeep,
+            sp.GetService<Microsoft.Extensions.Logging.ILogger<ReportWriter>>()));
+        services.AddSingleton<ShokoSnapshotReader>();
+        services.AddSingleton<IShokoSnapshotReader>(sp => sp.GetRequiredService<ShokoSnapshotReader>());
+        services.AddSingleton<ShokoWatchWriter>();
+        services.AddSingleton<IShokoWatchWriter>(sp => sp.GetRequiredService<ShokoWatchWriter>());
+        services.AddSingleton<ReconcileRunner>();
+        services.AddSingleton<ReconcileWorker>();
+        services.AddHostedService(sp => sp.GetRequiredService<ReconcileWorker>());
+    }
+
+    public void Setup(IServiceProvider serviceProvider)
+    {
+        var worker = serviceProvider.GetRequiredService<ReconcileWorker>();
+        var settings = serviceProvider.GetRequiredService<IReconcileSettings>();
+        var writer = serviceProvider.GetRequiredService<ShokoWatchWriter>();
+        serviceProvider.GetRequiredService<IUserDataService>().VideoUserDataSaved +=
+            (_, e) => OnVideoUserDataSaved(e, worker, settings, writer.IsWriting);
+    }
+
+    /// <summary>
+    /// A video saved as watched in Shoko may be an R1 (AniDB to Plex) source: queue a full run. The reconciler's own
+    /// writes (<paramref name="isOwnWrite"/>) are ignored, so a run never triggers itself.
+    /// </summary>
+    internal static void OnVideoUserDataSaved(
+        VideoUserDataSavedEventArgs e,
+        ReconcileWorker worker,
+        IReconcileSettings settings,
+        Func<int, bool> isOwnWrite)
+    {
+        if (!settings.Current.EnableR1EventTrigger || !e.UserData.IsWatched || isOwnWrite(e.Video.LocalID))
+            return;
+        worker.Enqueue(new TriggerRequest(null, true, "shoko_event"));
+    }
 }

@@ -1,0 +1,36 @@
+using Shoko.Plugin.PlexReconciler.Domain;
+
+namespace Shoko.Plugin.PlexReconciler.Shoko;
+
+/// <summary>Shoko could not give or take what the reconciler asked for (the Shoko-side twin of PlexException).</summary>
+public sealed class ShokoException(string message, Exception? inner = null) : Exception(message, inner);
+
+/// <summary>Everything one run reads from Shoko: its files and the AniDB MyList index.</summary>
+/// <param name="FetchedAt">When the MyList was obtained; <c>null</c> when it never was (empty or unknown).</param>
+/// <param name="Fresh">Whether the MyList is recent enough for R2/R2b writes.</param>
+public sealed record ShokoSnapshot(
+    IReadOnlyList<ShokoVideoEntry> Files,
+    MyListIndex Index,
+    DateTimeOffset? FetchedAt,
+    bool Fresh);
+
+/// <summary>Read side of Shoko, behind a seam so the runner is testable without Shoko.</summary>
+public interface IShokoSnapshotReader
+{
+    /// <exception cref="ShokoException">The MyList could not be read.</exception>
+    Task<ShokoSnapshot> ReadAsync(CancellationToken ct);
+
+    /// <summary>Re-reads one video right now, for the pre-write check; <c>null</c> when Shoko no longer has it.</summary>
+    ShokoVideoEntry? GetVideo(int videoId);
+}
+
+/// <summary>Write side of Shoko: the reconciled user's watch data of one video.</summary>
+public interface IShokoWatchWriter
+{
+    /// <exception cref="ShokoException">No such video or user.</exception>
+    ShokoUserStats ReadStats(int videoId);
+
+    /// <summary>Saves <paramref name="when"/> (whole seconds, UTC) as the video's last played time.</summary>
+    /// <exception cref="ShokoException">The save failed.</exception>
+    Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct);
+}
