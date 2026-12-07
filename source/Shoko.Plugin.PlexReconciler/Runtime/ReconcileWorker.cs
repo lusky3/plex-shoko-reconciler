@@ -261,7 +261,7 @@ public sealed class ReconcileWorker(
             using var timer = new PeriodicTimer(interval, _clock);
             do
             {
-                TryEnqueue(new TriggerRequest(null, true, "poll"));
+                TryEnqueue(new TriggerRequest(null, true, RunSources.Poll));
                 Update(s => s with { NextPollAt = _clock.GetUtcNow() + interval });
             }
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
@@ -388,7 +388,7 @@ public sealed class ReconcileWorker(
 /// <param name="NextPollAt">When the poll timer fires next; <c>null</c> while polling is off.</param>
 /// <param name="LastError">Why the last attempt did not end <c>ok</c>, safe to show to an admin; <c>null</c> after a clean run.</param>
 /// <param name="ActiveApply">While a run is active: true for an apply run, false for a dry run.</param>
-/// <param name="ActiveSource">While a run is active: what asked for it (<c>poll</c>, <c>web_ui</c>, <c>plex_webhook</c> and so on).</param>
+/// <param name="ActiveSource">While a run is active: what asked for it (a <see cref="RunSources"/> value).</param>
 /// <param name="QueuedRequests">Requests waiting behind the active run.</param>
 /// <param name="EffectivePollMinutes">
 /// The poll interval the loop started with (0: polling off); <c>null</c> before the loop starts. A later change to

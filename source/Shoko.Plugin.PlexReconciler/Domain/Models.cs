@@ -237,8 +237,8 @@ public sealed record Outcome(
 /// <param name="Mode"><c>apply</c> or <c>plan</c>.</param>
 /// <param name="Snapshot">A <see cref="SnapshotState"/> wire value.</param>
 /// <param name="Source">
-/// What started the run (<c>poll</c>, <c>webhook</c>, <c>trigger</c>, <c>ui</c>, <c>shoko_event</c>, ...), as the
-/// caller named it; null when it did not say, and for runs recorded before the field existed.
+/// What started the run, as the caller named it: one of the <see cref="RunSources"/> values for a run the plugin
+/// started itself. Null when the caller did not say, and for runs recorded before the field existed.
 /// </param>
 public sealed record RunMeta(
     string RunId,
@@ -248,6 +248,30 @@ public sealed record RunMeta(
     EquatableArray<string>? Rules = null,
     int? FileId = null,
     string? Source = null);
+
+/// <summary>
+/// What can ask for a run. The values are stored in run meta files and returned by the run API, so they never change.
+/// </summary>
+public static class RunSources
+{
+    /// <summary>The poll timer.</summary>
+    public const string Poll = "poll";
+
+    /// <summary>A file was marked watched in Shoko.</summary>
+    public const string ShokoEvent = "shoko_event";
+
+    /// <summary>A Plex webhook scrobble.</summary>
+    public const string PlexWebhook = "plex_webhook";
+
+    /// <summary><c>/pxar/trigger</c>, authorised by the webhook token.</summary>
+    public const string TriggerToken = "trigger_token";
+
+    /// <summary><c>/pxar/trigger</c>, authorised by a Shoko admin.</summary>
+    public const string TriggerApiKey = "trigger_api_key";
+
+    /// <summary>A button on the admin pages.</summary>
+    public const string WebUi = "web_ui";
+}
 
 /// <summary>Timestamps as the Python reference implementation writes them (<c>datetime.isoformat()</c> in UTC).</summary>
 public static class IsoTime

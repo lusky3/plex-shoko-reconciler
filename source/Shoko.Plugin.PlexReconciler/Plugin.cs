@@ -101,7 +101,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
     {
         if (!e.UserData.IsWatched || isOwnWrite(e.Video.LocalID) || !TriggerEnabled(settings))
             return;
-        worker.Enqueue(new TriggerRequest(null, true, "shoko_event"));
+        worker.Enqueue(new TriggerRequest(null, true, Domain.RunSources.ShokoEvent));
     }
 
     /// <summary>This runs inside Shoko's own save, which must not fail because the plugin settings cannot be loaded.</summary>

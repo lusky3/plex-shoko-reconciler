@@ -45,7 +45,7 @@ public sealed class ReconcileRunner(
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    /// <param name="source">What started the run (<c>poll</c>, <c>webhook</c>, ...); kept in the run's meta file.</param>
+    /// <param name="source">What started the run (a <see cref="RunSources"/> value); kept in the run's meta file.</param>
     public async Task<RunResult> RunAsync(
         bool apply,
         int? limit = null,

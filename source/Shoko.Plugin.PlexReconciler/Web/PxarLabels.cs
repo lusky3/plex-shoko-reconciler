@@ -85,11 +85,11 @@ public static class PxarLabels
     private static readonly Dictionary<string, string> Sources = new(StringComparer.Ordinal)
     {
         [RunSources.WebUi] = "web UI",
-        ["poll"] = "automatic poll",
-        ["plex_webhook"] = "Plex webhook",
-        ["trigger_token"] = "trigger URL",
-        ["trigger_api_key"] = "trigger with API key",
-        ["shoko_event"] = "Shoko watch event",
+        [RunSources.Poll] = "automatic poll",
+        [RunSources.PlexWebhook] = "Plex webhook",
+        [RunSources.TriggerToken] = "trigger URL",
+        [RunSources.TriggerApiKey] = "trigger with API key",
+        [RunSources.ShokoEvent] = "Shoko watch event",
     };
 
     /// <summary>The label of a status wire value; <c>null</c> for one this version does not know.</summary>
@@ -116,10 +116,4 @@ public static class RunModes
 {
     public const string Apply = "apply";
     public const string DryRun = "plan";
-}
-
-/// <summary>Run sources this assembly's web pages record.</summary>
-public static class RunSources
-{
-    public const string WebUi = "web_ui";
 }

@@ -53,4 +53,5 @@ public sealed record RunResult(
 
 /// <summary>A request to run, from the poll timer, a Shoko event, a Plex webhook, Tautulli or the web UI.</summary>
 /// <param name="RatingKeys"><c>null</c> or empty: a full run; otherwise scoped to these Plex items.</param>
+/// <param name="Source">A <see cref="RunSources"/> value.</param>
 public sealed record TriggerRequest(IReadOnlyList<string>? RatingKeys, bool Apply, string Source);
