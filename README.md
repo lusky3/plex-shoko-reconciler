@@ -16,7 +16,8 @@ This template pairs a deterministic GitHub Actions pipeline with an always-on Ta
 ## Quick Setup for New Repositories
 
 1. **Create a repository from this template:**
-   ```bash
+
+   ``` bash
    gh repo create lusky3/<new-repo> --template lusky3/software-factory-template --private --clone
    cd <new-repo>
    bash scripts/bootstrap-repo-labels.sh
@@ -29,6 +30,7 @@ This template pairs a deterministic GitHub Actions pipeline with an always-on Ta
    Add `GEMINI_API_KEY` to Repository Settings -> Secrets and variables -> Actions if you want `factory-adversarial-review.yml` to run on GitHub-hosted runners. Otherwise, the workflow logs a clean step summary note and you can run adversarial reviews through Antigravity (`agy`) on `agent-factory`.
 
 4. **Connect to the `agent-factory` Control Plane (`eos` LXC 128 over Tailscale):**
+
    - **Paperclip (`http://100.114.52.112:3100`):** Feature Wall, backlog, issue monitors, budget caps, and scheduled routines.
    - **T3 Code (`http://100.114.52.112:3773`):** Multi-repo worktree threads, mobile/desktop/web pairing, and durable Effect v4 workflows (`idea-to-pr` and `bug-to-pr`) driving Claude Code (`claude`) and Antigravity (`agy`).
 
@@ -36,19 +38,20 @@ This template pairs a deterministic GitHub Actions pipeline with an always-on Ta
 
 The .NET 10 Shoko Server plugin port of PXAR lives in `source/` (see `SPEC.md` and `specs/`). Build and test it with:
 
-```bash
+``` bash
 dotnet build -c Release Shoko.Plugin.PlexReconciler.slnx
 dotnet test --solution Shoko.Plugin.PlexReconciler.slnx
 ```
 
 ## Local Verification Commands
 
-```bash
+``` bash
 pnpm install
 pnpm run check
 ```
 
 `pnpm run check` executes:
+
 - `pnpm run lint` (`oxlint`)
 - `pnpm run typecheck` (`tsc --noEmit`)
 - `pnpm run test` (`vitest run --coverage`)

@@ -7,6 +7,7 @@ Convert **PXAR (`plex-anidb-reconciler`)** from a standalone Python 3.14 Docker 
 The plugin must preserve **all** of PXAR's reconciliation semantics and safety guarantees while making the Shoko/AniDB side native in-process, adding **Plex OAuth PIN linking**, exposing **settings in Shoko's Settings UI**, embedding **PXAR's read-only Web UI** inside Shoko's Web UI (`PluginPage`), and maintaining full compatibility with both **Plex (Plex Pass webhooks)** and **Tautulli** (`/trigger`).
 
 ### Non-Goals
+
 - Shoko 5.x compatibility (`Shoko.Abstractions` v6 / `.NET 10` targets Shoko 6+).
 - Coupling to `Shoko.Server` internals or `Shoko.Plugin.LegacyPlex` (the plugin uses `Shoko.Abstractions` only and implements its own Plex OAuth PIN flow).
 - Marking anything unwatched in Plex or AniDB, or overwriting an existing AniDB/Shoko watched timestamp.
@@ -17,7 +18,7 @@ The plugin must preserve **all** of PXAR's reconciliation semantics and safety g
 
 Initialize from `ShokoAnime/Plugin-Template`:
 
-```text
+``` text
 Shoko.Plugin.PlexReconciler/
 ├── .config/dotnet-tools.json
 ├── .github/workflows/release.yml       # Plugin-Template release workflow -> metadata branch
@@ -67,12 +68,15 @@ Shoko.Plugin.PlexReconciler/
 ## 3. Plugin Entrypoint & Shoko DI / Lifecycle
 
 ### `Plugin.cs`
+
 Implements:
+
 - `IPlugin<PlexReconcilerConfig>`
 - `IPluginServiceRegistration`
 - `IPluginApplicationRegistration`
 
 Key requirements from `Shoko.Abstractions`:
+
 - `Plugin` must have a **public parameterless constructor** (Shoko instantiates it twice during discovery/load).
 - `ID` (`Guid`) must match `manifest.json`.
 - `Name`: `"Plex AniDB Reconciler"`.
@@ -89,7 +93,8 @@ Key requirements from `Shoko.Abstractions`:
   - Map `/pxar/*` endpoints (see Section 6).
 - `GetPages()`:
   - Return a single `PluginPage`:
-    ```csharp
+
+    ``` csharp
     new PluginPage
     {
         Name = "Plex Reconciler",
@@ -105,27 +110,29 @@ Key requirements from `Shoko.Abstractions`:
 
 Implements `IPluginConfiguration, IVisibleConfiguration` so Shoko renders it natively in the Settings UI.
 
-| Property | Type | Default | Purpose |
-| --- | --- | --- | --- |
-| `PlexUrl` | `string` | `""` | Base URL of Plex Media Server (e.g. `http://plex:32400`). Set via OAuth discovery or manually. |
-| `PlexToken` | `string` | `""` | Plex X-Plex-Token (secret/masked in UI, never logged). Set via OAuth PIN flow or manually. |
-| `PlexClientIdentifier` | `string` | auto-generated GUID | Persistent `X-Plex-Client-Identifier` for `plex.tv` OAuth & Plex API headers. |
-| `PlexSections` | `List<int>` | `[]` | Plex library section IDs containing anime (must be `>= 1`). |
-| `PathMap` | `List<PathMapEntry>` | `[]` | Ordered `(PlexPrefix, ShokoPrefix)` pairs; longest prefix on path-component boundary wins. |
-| `R2bPolicy` | `R2bPolicy` (`Record` \| `Ignore`) | `Record` | Whether re-watching a newer release records its own AniDB watch date (`Record`) or only reports (`Ignore`). |
-| `SnapshotMaxAgeHours` | `int` | `26` | Max age of Shoko's `IMylistService` cache (`LastFetchedAt`) before `R2`/`R2b` gate as `stale_snapshot`. |
-| `MaxWrites` | `int` | `500` | Maximum write actions (`R1` + `R2` + `R2b`) executed per `apply` run. |
-| `PollMinutes` | `int` | `15` | Background full-run interval (`0` disables periodic polling if webhook-only). |
-| `EnableR1EventTrigger` | `bool` | `true` | Queue a run when `IUserDataService.VideoUserDataSaved` fires in Shoko. |
-| `WebhookToken` | `string` | auto-generated random hex | Optional shared query secret (`?token=...`) for unauthenticated Plex Pass webhooks and Tautulli triggers. |
-| `ShokoUserId` | `int?` | `null` | Shoko user ID whose `UserData` is read/written (defaults to primary/first admin user if null). |
+| Property               | Type                               | Default                   | Purpose                                                                                                     |
+| ---------------------- | ---------------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `PlexUrl`              | `string`                           | `""`                      | Base URL of Plex Media Server (e.g. `http://plex:32400`). Set via OAuth discovery or manually.              |
+| `PlexToken`            | `string`                           | `""`                      | Plex X-Plex-Token (secret/masked in UI, never logged). Set via OAuth PIN flow or manually.                  |
+| `PlexClientIdentifier` | `string`                           | auto-generated GUID       | Persistent `X-Plex-Client-Identifier` for `plex.tv` OAuth & Plex API headers.                               |
+| `PlexSections`         | `List<int>`                        | `[]`                      | Plex library section IDs containing anime (must be `>= 1`).                                                 |
+| `PathMap`              | `List<PathMapEntry>`               | `[]`                      | Ordered `(PlexPrefix, ShokoPrefix)` pairs; longest prefix on path-component boundary wins.                  |
+| `R2bPolicy`            | `R2bPolicy` (`Record` \| `Ignore`) | `Record`                  | Whether re-watching a newer release records its own AniDB watch date (`Record`) or only reports (`Ignore`). |
+| `SnapshotMaxAgeHours`  | `int`                              | `26`                      | Max age of Shoko's `IMylistService` cache (`LastFetchedAt`) before `R2`/`R2b` gate as `stale_snapshot`.     |
+| `MaxWrites`            | `int`                              | `500`                     | Maximum write actions (`R1` + `R2` + `R2b`) executed per `apply` run.                                       |
+| `PollMinutes`          | `int`                              | `15`                      | Background full-run interval (`0` disables periodic polling if webhook-only).                               |
+| `EnableR1EventTrigger` | `bool`                             | `true`                    | Queue a run when `IUserDataService.VideoUserDataSaved` fires in Shoko.                                      |
+| `WebhookToken`         | `string`                           | auto-generated random hex | Optional shared query secret (`?token=...`) for unauthenticated Plex Pass webhooks and Tautulli triggers.   |
+| `ShokoUserId`          | `int?`                             | `null`                    | Shoko user ID whose `UserData` is read/written (defaults to primary/first admin user if null).              |
 
 ---
 
 ## 5. Core Reconciliation Engine & Native Shoko Integration
 
 ### 5.1 Native Shoko Reads (`ShokoSnapshotReader`)
+
 Replaces `shoko.py`, `shoko_index.json`, and `mylist.py` (`mylist.json.br`):
+
 - **Files (`IVideoService`):**
   - Enumerate all Shoko videos (`IVideo`) and their files (`IVideoFile`).
   - Extract:
@@ -148,7 +155,9 @@ Replaces `shoko.py`, `shoko_index.json`, and `mylist.py` (`mylist.json.br`):
   - **Freshness:** Compare `now - mylistCache.LastFetchedAt` (or expose freshness via `IMylistService` / `MylistCache.LastFetchedAt`) against `SnapshotMaxAgeHours`. If never fetched or older than `SnapshotMaxAgeHours`, `snapshotFresh = false` (`stale_snapshot` gates `R2`/`R2b`).
 
 ### 5.2 Path Matching (`PathMatcher`)
+
 Exact port of PXAR's `paths.py`:
+
 1. Normalize path separators / trailing slashes; match longest `PlexPrefix` on a **path-component boundary** (`path == prefix` or `path.StartsWith(prefix + "/")`).
 2. Exact lookup against Shoko `AbsolutePaths` → `Match(file, matchedShokoPath)`.
 3. Fallback lookup by `(parentDirName, fileName)` (case-insensitive) → `Match(file, matchedShokoPath: null)` → planner emits `R4 fallback_match` (never writes).
@@ -156,7 +165,9 @@ Exact port of PXAR's `paths.py`:
 5. No match → `null` → planner emits `R4 no_shoko_match`.
 
 ### 5.3 Decision Engine (`ReconcilePlanner`)
+
 Pure, side-effect-free port of PXAR's `rules.py`:
+
 - **Pre-checks per Plex item:**
   - Any path unmatched → `R4 no_shoko_match`
   - Any path ambiguous → `R4 ambiguous_path`
@@ -190,6 +201,7 @@ Pure, side-effect-free port of PXAR's `rules.py`:
 - **Two-pass planning:** Pass 1 collects R2s into `WatchState` so Pass 2 sees them as prerequisites for R2b; shared files across multiple Plex items merge to the earliest `when` and carry `sourceRatingKeys`.
 
 ### 5.4 Write Execution & Safety (`ReconcileRunner` + `ShokoWatchWriter`)
+
 - **R1 execution (Plex scrobble):**
   1. Insert `pending` row in `LedgerStore` *before* calling `PlexClient.MarkPlayed(ratingKey)`.
   2. Call Plex `/:/scrobble?identifier=com.plexapp.plugins.library&key={ratingKey}`.
@@ -205,6 +217,7 @@ Pure, side-effect-free port of PXAR's `rules.py`:
 ## 6. Plex OAuth PIN Flow
 
 Implemented in `PlexOAuthClient` and exposed to the admin UI:
+
 - **`POST /pxar/auth/plex/start`:**
   - Generates `PlexClientIdentifier` if empty and persists it.
   - Calls `POST https://plex.tv/api/v2/pins?strong=true` with headers:
@@ -234,14 +247,12 @@ Mounted via `IPluginApplicationRegistration`:
    - Extracts `Metadata.ratingKey` and `Metadata.librarySectionID`.
    - If `PlexSections` is non-empty and `librarySectionID` is not in `PlexSections`, ignores and returns `202`.
    - Enqueues scoped `TriggerRequest(RatingKeys: [ratingKey], Apply: true, Source: "plex_webhook")` onto `ReconcileWorker` and returns `202 Accepted`.
-
 2. **`POST /pxar/trigger` (Tautulli Compatibility):**
    - Preserves PXAR's existing Tautulli contract:
      - Accepts `?rating_key=...` (repeatable query parameter) and/or JSON body `{"rating_key": ...}` / `{"rating_keys": [...]}`.
      - Empty `rating_key` triggers a full run; otherwise scoped to those `rating_key`s.
    - Auth: accepts Shoko's standard `apikey` header/query **or** `?token=<WebhookToken>`.
    - Returns `202 Accepted` with `{ queued: true, scope }`.
-
 3. **`GET /pxar/healthz`:**
    - Returns `200 OK` (or `503 Service Unavailable`) with JSON `{ status, loop, snapshot, lastRun, failedRuns, unhealthy }`, matching PXAR's existing health semantics.
 
@@ -252,6 +263,7 @@ Mounted via `IPluginApplicationRegistration`:
 Served via `IPluginApplicationRegistration` with Shoko `[Authorize(Policy = "Admin")]` (so only Shoko admins can access it; no `UI_TOKEN` or separate port needed). Response headers set `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'` so Shoko's Web UI can embed `/pxar` in an iframe (`CanEmbed = true`).
 
 ### Pages & Endpoints
+
 - **`GET /pxar` (Status):**
   - Plex connection & OAuth status (Link with Plex button → opens `authUrl`, polls `pinId`, then offers Server + Section picker; plus Unlink).
   - Shoko MyList freshness (`LastFetchedAt`), worker loop state, next scheduled run, last run summary.
