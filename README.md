@@ -31,14 +31,14 @@ To get a zip without publishing a release, run the Release workflow by hand with
 
 Nothing runs on its own after a fresh install. Polling and the Shoko event trigger are off by default, and a run is skipped until a Plex token, a Plex URL and at least one library are set.
 
-1. Open the "Plex AniDB Reconciler" page in Shoko's Web UI. It is only offered to admins.
-2. Link with Plex. The page gives you a plex.tv link to approve; come back and check the link when you have approved it.
-3. Choose a server. Only servers the linked account owns are offered, because the account token is sent to the server you pick.
-4. Choose the libraries that hold anime. With none selected, no run starts.
+1. Open the "Plex AniDB Reconciler" page in Shoko's Web UI. It is only offered to admins. It opens on its Status page.
+2. Press "Link with Plex". The next page has a link, "Open plex.tv and approve the link", that opens plex.tv in a new tab. Approve there, come back and press "Check link status". The page does not check by itself. If you start another sign-in request, in this tab or another, the older page says it was replaced.
+3. Choose a server and press "Use this address". Only servers the linked account owns are offered, because the account token is sent to the server you pick. The address is tested before it is saved.
+4. Tick the libraries that hold anime and save. The picker refuses an empty selection, and with no library no run starts.
 5. If Plex and Shoko see the same files under different folders (for example Plex `/data/anime` and Shoko `/mnt/anime`), add a path map entry in the plugin's settings.
-6. Run "Dry run (changes nothing)". A dry run plans everything and writes nothing.
+6. On the Status page, press "Dry run (changes nothing)". A dry run plans everything and writes nothing. The page reloads every 10 seconds while a run is active or waiting.
 7. Read the result on the Runs page. Each row is one Plex item or Shoko file with the rule, the status and the reason. Rows with status `dry_run` are what an apply run would write; rows with status `reported` need your attention and are never written.
-8. When the dry run looks right, use "Apply changes...". Apply plans again at that moment, so the result can differ from the dry run if something changed in between.
+8. When the dry run looks right, follow "Apply changes..." on the Status page. It leads to a confirmation page that says what apply does and how many writes the newest full dry run would make; "Apply now" there starts the run. Apply plans again at that moment, so the result can differ from the dry run if something changed in between.
 9. Optionally turn on polling, the Shoko event trigger or a webhook (below). All three start apply runs without asking.
 
 ## Settings
@@ -50,14 +50,14 @@ The settings are on the plugin's entry in Shoko's settings page.
 | Plex URL | `PlexUrl` | empty | Base URL of the Plex Media Server, for example `http://plex:32400`. Set by the server picker, or by hand. |
 | Plex token | `PlexToken` | empty | The `X-Plex-Token`. Set by linking with Plex, or paste one. Masked in the settings page. |
 | Plex client identifier | `PlexClientIdentifier` | a new GUID | Sent to plex.tv and the Plex server as `X-Plex-Client-Identifier`. No need to change it. |
-| Plex library sections | `PlexSections` | none | Ids of the Plex libraries to scan, each at least 1. Set by the library picker. Nothing runs while it is empty. |
-| Path map | `PathMap` | none | Pairs of a Plex path prefix and the Shoko prefix it stands for. The longest matching Plex prefix wins, and only on a folder boundary. Every entry needs both prefixes. |
+| Plex libraries | `PlexSections` | none | Ids of the Plex libraries to scan, each at least 1. Set by the library picker. Nothing runs while it is empty. |
+| Path map | `PathMap` | none | Pairs of a Plex path prefix and the Shoko prefix it stands for. The longest matching Plex prefix wins, and only on a folder boundary. An entry with an empty prefix on either side is ignored. |
 | Re-watch of a newer release | `R2bPolicy` | `Record` | `Record`: a re-watch of a different release gets its own watch date (R2b). `Ignore`: such re-watches are only listed in the report. |
-| Snapshot max age (hours) | `SnapshotMaxAgeHours` | 26 | Currently has no effect. Shoko doesn't expose when it fetched the MyList, so the plugin can't measure its age. What holds back R2 and R2b writes is an empty MyList. Accepts 1 to 8760. |
+| Snapshot max age (hours) | `SnapshotMaxAgeHours` | 26 | Currently has no effect. Shoko doesn't expose when it fetched the MyList, so the plugin can't measure its age. What holds back R2 and R2b writes is an empty MyList. Accepts 1 or more. |
 | Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko together. The rest are reported as `capped` and wait for the next run. 0 allows none. |
-| Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs, 0 to 10080 (7 days). When on, a run also starts when Shoko starts. A change needs a Shoko restart. |
+| Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs. 0 turns polling off. Values above 10080 (7 days) are treated as 7 days. When on, a run also starts when Shoko starts. A change needs a Shoko restart. |
 | Run when Shoko marks a file watched | `EnableR1EventTrigger` | off | Queues a full apply run whenever a file is saved as watched in Shoko. The plugin's own writes don't trigger it. |
-| Webhook token | `WebhookToken` | random, 32 hex characters | Shared secret for the Plex webhook and `/pxar/trigger`. Empty: the webhook is disabled and `/pxar/trigger` accepts only a Shoko admin API key. Masked in the settings page, so set your own value if you need to paste it somewhere. |
+| Webhook token | `WebhookToken` | random, 32 hex characters | Shared secret for the Plex webhook and `/pxar/trigger`. Empty or only spaces: the webhook is disabled and `/pxar/trigger` accepts only a Shoko admin API key. Masked in the settings page, so set your own value if you need to paste it somewhere. |
 | Shoko user id | `ShokoUserId` | empty | The Shoko user whose watch data is read and written. Empty uses the first admin user. |
 
 ## Rules
@@ -102,6 +102,8 @@ In the `status` and `detail` columns:
 - `skipped` with `shoko_already_watched`: Shoko already has a watch date for the file. It is left alone.
 - `skipped` with `prerequisite_not_applied`: a re-watch whose first watch was not written in this run.
 - `skipped` with `shutdown`: Shoko was stopping. Planned again on the next run.
+- `skipped` with `ledger_row_unreadable`: a row of the plugin's ledger can't be read, so the run wrote no watch date to Shoko at all. The Status page names the row. See [Safety notes](#safety-notes).
+- `applied` with `ledger_write_failed`: the change was made, then the ledger failed and the run stopped. The ledger has no row for this change.
 
 ## Triggers and API
 
@@ -117,7 +119,7 @@ For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/
 
 - Needs the token. With an empty "Webhook token" setting the route answers 401 to everything: the webhook is disabled, not open.
 - Only `media.scrobble` events for a selected library queue a run: an apply run scoped to that one item. Other events are accepted and ignored.
-- Answers 202 with `{ "queued": ..., "coalesced": ... }`, or `{ "queued": false, "ignored": true }`.
+- Answers 202 with `{ "queued": ..., "coalesced": ... }`, or `{ "queued": false, "ignored": true, "reason": "..." }`. The reason is `not_a_scrobble`, `other_library` (a library that is not selected), or `not_configured` (no library is selected yet, so nothing is queued).
 - 400 for a body that is not the multipart form Plex sends, 413 for one over 2 MiB, 429 (with `Retry-After`) when the run queue is full.
 
 ### `POST /pxar/trigger`
@@ -125,10 +127,11 @@ For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/
 For Tautulli and scripts.
 
 - Auth: the token, or a Shoko admin API key sent the way Shoko's own API takes it. No credentials: 401. A valid key of a non-admin user: 403.
+- A request authorised as a Shoko admin (not by the token) is refused with 403 `cross_origin` when a browser says another site started it: `Sec-Fetch-Site: cross-site`, or an `Origin` or `Referer` on another host or port. Scripts and `curl` send none of these headers and are not affected.
 - `apply=false` in the query queues a dry run. The default is an apply run.
-- Scope: `rating_key` in the query (repeatable), or a JSON body with `rating_key` and/or `rating_keys` (an array). With no rating key, or an empty one, it queues a full run. At most 200 rating keys per request.
+- Scope: `rating_key` in the query (repeatable), or a JSON body with `rating_key` and/or `rating_keys` (an array). With no rating key, or an empty one, it queues a full run. At most 200 different rating keys per request; reading stops at the first one over the limit.
 - Answers 202 with `{ "queued", "coalesced", "scope", "apply", "ratingKeys" }`. `scope` is `full` or `scoped`. `coalesced` is true when a waiting request already covers this one.
-- 400 for an invalid `apply`, a rating key that is not a plain number, or a body that is not valid JSON or not a JSON object; 413 for a body over 1 MiB; 429 (with `Retry-After`) when the run queue is full.
+- 400 for an invalid `apply`, a rating key that is not a plain number, more than 200 rating keys (`too_many_rating_keys`), or a body that is not valid JSON or not a JSON object; 413 for a body over 1 MiB; 429 (with `Retry-After`) when the run queue is full.
 
 Example of a scripted dry run:
 
@@ -140,12 +143,22 @@ curl -X POST -H "X-Pxar-Token: <token>" "<shoko-address>/pxar/trigger?apply=fals
 
 Both need a Shoko admin and return JSON.
 
-- `GET /pxar/api/runs`: the stored runs, newest first, with mode, scope, snapshot state and counts per status.
+- `GET /pxar/api/runs`: the stored runs, newest first, with mode, scope, snapshot state, `source` (what started the run: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key` or `web_ui`; null when not recorded) and counts per status.
 - `GET /pxar/api/runs/{id}`: one run and its rows. 404 for an unknown id.
 
 ### `GET /pxar/healthz`
 
 Needs no login. Answers 200 while the background worker is alive and fewer than 3 runs in a row have failed, otherwise 503. The body has `status`, `loop`, `snapshot`, `lastRun`, `failedRuns` and `unhealthy`.
+
+### Plex link API
+
+The admin pages use their own form routes. For scripts there are JSON routes under `/pxar/auth/plex`, all for a Shoko admin and all refused when another site started the request:
+
+- `POST /pxar/auth/plex/start`: starts a sign-in request and returns `{ "pinId", "code", "authUrl" }`.
+- `POST /pxar/auth/plex/poll?pinId=<id>`: asks plex.tv whether the request was approved and, if so, stores the token. `{ "linked": true }` or `{ "linked": false }`; 410 `pin_expired` when the request ran out of time; 409 `unknown_pin` for any other id.
+- `GET /pxar/auth/plex/poll?pinId=<id>`: the same answers from what the server already knows. It asks plex.tv nothing and stores nothing, so only the POST completes a link.
+- `GET /pxar/auth/plex/resources`: the servers the linked account owns.
+- `POST /pxar/auth/plex/unlink`: removes the stored token.
 
 ## Where things live
 
@@ -171,8 +184,22 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
 - Before each Shoko write the plugin reads the file again. If its AniDB file, its episodes or its path changed since planning, or it is now linked by hand, the write is dropped. If Shoko already has a watch date for it, the write is skipped.
 - The ledger is what stops a write from being repeated, and what stops a date the plugin itself put on Plex from coming back as a watch. An item the plugin marked played, or may have, is remembered even when the Plex call failed or timed out.
 - If the ledger file can't be opened (corrupt, locked, read-only or inaccessible), no run starts: nothing is read from Plex, nothing is written and no report is made. The plugin never recreates or replaces the file. Shoko still starts, and runs work again once the file can be opened.
+- If one of the ledger's applied watch rows can't be read (a hand-edited or carried-over ledger), runs still start but write no watch date to Shoko: without that row the plugin can't tell a re-watch of a newer release from a first watch. Those rows are listed as `skipped` with `ledger_row_unreadable`, the run counts as failed, and the Status page names the row id. Marking Plex items played (R1) goes on. Repair or delete the row in `ledger.sqlite` to resume.
+- If the plugin's settings can't be loaded, the worker keeps running, reports that on the Status page and tries again on the next request.
 - Runs never overlap. Requests wait in a bounded queue and run one at a time.
 - Webhooks, the poll timer and the Shoko event trigger start apply runs. Leave them off until a dry run looks right.
+
+## Upgrading
+
+From a build made before the code audit of this repository (see `specs/audit-*.md`):
+
+- New defaults apply to fresh installs only. Polling now defaults to off and "Run when Shoko marks a file watched" to off; an existing install keeps the values it has stored.
+- An empty "Webhook token" now disables the Plex webhook (it used to switch the check off). Set a token if you use the webhook.
+- `/pxar/trigger` with a Shoko API key now needs the key of an admin. The webhook token works as before.
+- The plugin no longer follows redirects from Plex, so that the Plex token is never sent to another address. If "Plex URL" redirects (for example an `http://` address behind a proxy that answers 301 to `https://`), runs fail and the Status page says that the Plex URL redirects. Choose the server's final address with "Choose server", or type it into the setting.
+- Plex servers shared with the linked account by someone else are no longer offered in the server picker. Only servers the account owns are.
+- Report CSV files have two more columns at the end, `title` and `path`. Older reports still open; those cells are empty.
+- A stored path map row with an empty prefix, and a poll interval above 7 days, still load. The row is ignored and the interval is treated as 7 days.
 
 ## Build and test
 

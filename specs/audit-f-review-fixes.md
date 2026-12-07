@@ -55,14 +55,14 @@ Two guarantees are unchanged: nothing is ever marked unwatched, and a dry run ne
   and none of them changes state.
 - **F-12** With the worker loop stopped, the status page says so, shows the last error, keeps the run controls hidden
   only while that is true, and does not reload itself.
-- **F-13** The run source constants live in `Runtime.RunSources` and every producer uses them. The run API returns
+- **F-13** The run source constants live in `Domain.RunSources` and every producer uses them. The run API returns
   `source`.
 - **F-14** `/pxar/healthz` computes the heartbeat tolerance from the poll interval the loop is using.
 - **F-15** `PlexException` carries a failure kind and, for an HTTP answer, the status code. The admin pages sort Plex
   failures by that kind and no longer read message text.
 - **F-16** The settings display name and the missing-setting text say "Plex libraries".
 - **F-17** The webhook answers a scrobble with `{ queued: false, ignored: true, reason: "not_configured" }` and queues
-  nothing while no library is selected.
+  nothing while no library is selected. Other ignored events carry `not_a_scrobble` or `other_library`.
 - **F-18** The `SnapshotMaxAgeHours` description, the README and SPEC say the setting has no effect today. One code
   comment says so where the age is computed.
 
