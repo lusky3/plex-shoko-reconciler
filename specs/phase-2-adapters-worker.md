@@ -1,17 +1,17 @@
 # Phase 2: Shoko Native Adapters, PlexClient and Worker
 
-Implements SPEC.md Sections 3, 4, 5.1, 5.4 and Section 9 Phase 2 (Paperclip tasks LUS-2, LUS-7; PlexClient is LUS-2a).
+Implements SPEC.md Sections 3, 4, 5.1, 5.4 and Section 9 Phase 2 (tasks LUS-2 and LUS-7 in the project's task
+tracker; `PlexClient` is LUS-2a).
 
 ## Scope
 
-- `Config/PlexReconcilerConfig.cs`: SPEC section 4 settings (UI attributes are Phase 4) and `IReconcileSettings`, which
-  reads the live Shoko-managed configuration on every run.
+- `Config/PlexReconcilerConfig.cs`: SPEC section 4 settings and `IReconcileSettings`, which reads the live Shoko-managed configuration on every run.
 - `Shoko/ShokoSnapshotReader.cs` (`IVideoService` + `IMylistService`) and `Shoko/ShokoWatchWriter.cs`
   (`IUserDataService`), behind `IShokoSnapshotReader` / `IShokoWatchWriter` so the runner is testable without Shoko.
 - `Runtime/ReconcileRunner.cs`: port of PXAR `runner.py` (Plan/Apply, ledger, caps, scopes, reports).
-- `Runtime/ReconcileWorker.cs`: `BackgroundService` with `PeriodicTimer` + `Channel<TriggerRequest>`.
+- `Runtime/ReconcileWorker.cs`: `BackgroundService` with a `PeriodicTimer` and a bounded queue of `TriggerRequest`s.
 - `Plugin.cs`: `IPlugin<PlexReconcilerConfig>` + `IPluginServiceRegistration`; `Setup` subscribes `VideoUserDataSaved`.
-- `Plex/`: `PlexClient`, merged from `claude/lus-2-plex-client`.
+- `Plex/`: `PlexClient`.
 
 Web endpoints and OAuth are Phase 3.
 
@@ -23,9 +23,11 @@ Web endpoints and OAuth are Phase 3.
   `failed/shoko_changed`. The user's data is read next; `LastPlayedAt` set or `PlaybackCount > 0` ends as
   `skipped/shoko_already_watched` (never overwritten, no ledger row). Otherwise `LastPlayedAt` is saved as whole
   seconds UTC for `ShokoUserId`, else the first admin.
-- Order: R1, then every R2, then every R2b; an R2b whose `DependsOnFileId` did not apply is
-  `skipped/prerequisite_not_applied`.
-- Cap: `min(limit, MaxWrites)` writes per apply run (applied and failed count); the rest are `capped`. Plans are
+- Order: R1, then every R2, then every R2b; an R2b whose `DependsOnFileId` did not apply in this run is
+  `skipped/prerequisite_not_applied`. That includes a prerequisite outside the run's scope. In a dry run the
+  prerequisite has to be `dry_run` instead of applied.
+- Cap: `min(limit, MaxWrites)` writes per apply run (applied and failed count, except a `shoko_changed` failure,
+  which sent nothing); the rest are `capped`. Plans are
   uncapped and write nothing (`dry_run`).
 - Scope (`RunScope`): rating keys filter listed and executed actions, rules and file id filter executed writes only.
 - Runs are serialized (semaphore in the runner, single reader in the worker).
@@ -33,12 +35,15 @@ Web endpoints and OAuth are Phase 3.
   (re-planned next run). An in-flight write is not interrupted, so no pending R1 row is left without an outcome, and
   the report is still published. Cancelling while still reading throws `OperationCanceledException` before any write.
 - Snapshot: an unreadable MyList gives `snapshot_unavailable` and an empty report. `IMylistService` has no
-  "last fetched" time, so the freshness reference is the time of a successful non-empty `GetEntriesAsync(Auto)` (Shoko
-  serves or refetches per its own cache policy); an empty MyList is stale. The age is checked with
-  `SnapshotFreshness.IsFresh` against `SnapshotMaxAgeHours`.
-- Worker: polls every `PollMinutes` (0 disables; one run at startup when enabled). A Shoko watch event (not the
-  reconciler's own write, tracked per video id in `ShokoWatchWriter.IsWriting`) queues a full apply run when
-  `EnableR1EventTrigger`; full-run triggers coalesce while one is waiting. Run failures are logged and counted.
+  "last fetched" time, so the age of Shoko's cache is unknown: a non-empty result of `GetEntriesAsync(Auto)` (Shoko
+  serves or refetches per its own cache policy) is fresh and an empty one is stale. `SnapshotMaxAgeHours` has no
+  effect until Shoko exposes a fetch time.
+- Worker: polls every `PollMinutes` (0, the default, disables polling; one run at startup when enabled). The plugin
+  always subscribes to Shoko's watch event and checks `EnableR1EventTrigger` (off by default) on each event: when it
+  is on, a watch that is not the reconciler's own write (tracked per video id in `ShokoWatchWriter.IsWriting`)
+  queues a full apply run. A full-run request coalesces into a waiting full run of the same mode. A run is skipped
+  as `not_configured` while the Plex token, the Plex URL or the library sections are missing. Run failures are
+  logged and counted.
 
 ## Acceptance criteria
 

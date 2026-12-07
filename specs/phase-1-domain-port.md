@@ -1,6 +1,6 @@
 # Phase 1: Project Scaffold and Pure Domain Port
 
-Implements SPEC.md Section 2, 5.2, 5.3 and Section 9 Phase 1 (Paperclip task LUS-1).
+Implements SPEC.md Section 2, 5.2, 5.3 and Section 9 Phase 1 (task LUS-1 in the project's task tracker).
 
 ## Scope
 
@@ -22,11 +22,13 @@ Implements SPEC.md Section 2, 5.2, 5.3 and Section 9 Phase 1 (Paperclip task LUS
   `fallback_match`, `unrecognised`, `manual_link`, `no_episodes`, `eid_mismatch`, `partial_episode`,
   `multi_version`, `not_in_snapshot`, `plex_marked_by_reconciler`, `no_date`, `unknown_file_age`, `predates_file`,
   `stale_snapshot`), R2b gates (`unknown_file_age`, `ignore_policy`, `no_playback`, `stale_snapshot`,
-  `multiple_prerequisites`), two-pass WatchState planning with R2 conflict replanning, and the undated watch guard.
+  `multiple_prerequisites`), WatchState planning that repeats until no two R2s share an episode (the earliest R2 of
+  each conflict is kept and the rest are planned again as R2b candidates), and the undated watch guard.
 - Ledger schema, status strings, timestamp format and before/after JSON stay byte-compatible with PXAR's
   `ledger.sqlite`, including the migration of ledgers without the audit columns.
 - Reports keep PXAR's CSV columns, CSV formula-injection guard, escaped HTML twin, run meta JSON, and atomic publish
-  (CSV written as `.partial`, renamed after the meta file exists).
+  (CSV written as `.partial`, renamed after the meta file exists). Later changes appended the `title` and `path`
+  columns and the ledger's `attempts` and `last_attempt_at` columns; see `specs/audit-e1-reports-ledger.md`.
 
 ## Acceptance criteria
 
