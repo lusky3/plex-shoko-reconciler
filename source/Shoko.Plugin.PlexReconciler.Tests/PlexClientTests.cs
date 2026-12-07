@@ -264,6 +264,45 @@ public sealed class PlexClientTests
     }
 
     [Fact]
+    public async Task ListEpisodesBuildsADisplayTitleFromTheEpisodeMetadata()
+    {
+        const string payload = """
+            {
+              "MediaContainer": {
+                "Metadata": [
+                  { "ratingKey": "1", "grandparentTitle": "Show", "parentIndex": 1, "index": 5, "title": "Pilot" },
+                  { "ratingKey": "2" },
+                  { "ratingKey": "3", "grandparentTitle": "Show", "parentIndex": "2", "index": "12" },
+                  { "ratingKey": "4", "grandparentTitle": 5, "parentIndex": [1], "index": true, "title": { "a": 1 } },
+                  { "ratingKey": "5", "title": "Only a title" },
+                  { "ratingKey": "6", "grandparentTitle": "Show", "index": 5 },
+                  { "ratingKey": "7", "grandparentTitle": "  ", "parentIndex": 3.5, "index": -1, "title": " Padded " },
+                  { "ratingKey": "8", "grandparentTitle": null, "parentIndex": 0, "index": 123456789012, "title": "=HYPERLINK(1)" },
+                  { "ratingKey": "9", "grandparentTitle": "Show", "parentIndex": 10, "index": 100, "title": "" }
+                ]
+              }
+            }
+            """;
+        var handler = new FakeHttpMessageHandler(JsonResponse(payload));
+
+        var items = await MakeClient(handler).ListEpisodesAsync(4, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [
+                "Show S01E05 Pilot",
+                null,
+                "Show S02E12",
+                null,
+                "Only a title",
+                "Show E05",
+                "Padded",
+                "S00 =HYPERLINK(1)",
+                "Show S10E100",
+            ],
+            items.Select(i => i.Title));
+    }
+
+    [Fact]
     public async Task ListEpisodesPaginates()
     {
         static HttpResponseMessage Page(int start, int n) => JsonResponse(new

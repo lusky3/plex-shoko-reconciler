@@ -20,8 +20,8 @@ internal static class Plans
     public static ShokoVideoEntry Shoko(int fileId, int? fid, int[] eids, string path, bool manual = false, DateTimeOffset? created = null, bool noCreated = false) =>
         new(fileId, fid, eids, manual, new[] { path }, noCreated ? null : created ?? T0);
 
-    public static PlexItem Item(string rk, string[] paths, int views = 1, DateTimeOffset? last = null, int section = 4) =>
-        new(rk, section, paths, views, last);
+    public static PlexItem Item(string rk, string[] paths, int views = 1, DateTimeOffset? last = null, int section = 4, string? title = null) =>
+        new(rk, section, paths, views, last, title);
 
     public static PlexItem Item(string rk, string path, int views = 1, DateTimeOffset? last = null, int section = 4) =>
         Item(rk, [path], views, last, section);
@@ -79,6 +79,70 @@ internal sealed class Scenario
 
 public class ReconcilePlannerTests
 {
+    // ---- display title and path (report columns only) ----
+
+    [Fact]
+    public void ASetCarriesThePlexTitleAndTheMatchedShokoPath()
+    {
+        var scenario = Scenario.Simple(
+            items: [Plans.Item("a", ["/plex/x.mkv"], last: Plans.T2, title: "Show S01E05 Pilot")],
+            files: [Plans.Shoko(1, 12345, [50], "/shoko/x.mkv")]);
+
+        var set = Assert.Single(scenario.Run(map: [new PathMapEntry("/plex", "/shoko")]));
+
+        Assert.Equal(ActionKind.SetFileWatched, set.Kind);
+        Assert.Equal(("Show S01E05 Pilot", "/shoko/x.mkv"), (set.Title, set.Path));
+    }
+
+    [Fact]
+    public void AnItemWithoutAShokoFileIsReportedWithItsPlexPath()
+    {
+        var scenario = Scenario.Simple(
+            items: [Plans.Item("a", ["/elsewhere/first.mkv", "/elsewhere/second.mkv"], last: Plans.T2, title: "Show S01E05")]);
+
+        var report = Assert.Single(scenario.Run());
+
+        Assert.Equal(Reasons.NoShokoMatch, report.Reason);
+        Assert.Equal(("Show S01E05", "/elsewhere/first.mkv"), (report.Title, report.Path));
+    }
+
+    [Fact]
+    public void AnR1MarkCarriesTheTitleAndThePlexPath()
+    {
+        var scenario = Scenario.Simple(
+            items: [Plans.Item("a", ["/plex/x.mkv"], views: 0, title: "Show S01E05")],
+            files: [Plans.Shoko(1, 12345, [50], "/shoko/x.mkv")],
+            entries: [Plans.Entry(999, 50, Plans.T1)]);
+
+        var mark = Assert.Single(scenario.Run(map: [new PathMapEntry("/plex", "/shoko")]));
+
+        Assert.Equal(ActionKind.MarkPlexPlayed, mark.Kind);
+        Assert.Equal(("Show S01E05", "/plex/x.mkv"), (mark.Title, mark.Path));
+    }
+
+    [Fact]
+    public void AReportAboutAShokoFileCarriesThatFilesPath()
+    {
+        // Only the parent directory and file name agree, so the file is reported and never written.
+        var scenario = Scenario.Simple(
+            items: [Plans.Item("a", ["/plex/Show/x.mkv"], last: Plans.T2, title: "Show S01E05")],
+            files: [Plans.Shoko(1, 12345, [50], "/other/Show/x.mkv")]);
+
+        var report = Assert.Single(scenario.Run());
+
+        Assert.Equal(Reasons.FallbackMatch, report.Reason);
+        Assert.Equal(("Show S01E05", "/other/Show/x.mkv"), (report.Title, report.Path));
+    }
+
+    [Fact]
+    public void AnItemWithoutMetadataHasNoTitleAndStillAPath()
+    {
+        var set = Assert.Single(Scenario.Simple().Run());
+
+        Assert.Null(set.Title);
+        Assert.Equal("/p/x.mkv", set.Path);
+    }
+
     private static readonly DateTimeOffset T1 = Plans.T1, T2 = Plans.T2, T3 = Plans.T3, T2025 = Plans.T2025, T0 = Plans.T0;
 
     private static MyListSnapshotEntry Entry(int? fid, int? eid, DateTimeOffset? when) => Plans.Entry(fid, eid, when);

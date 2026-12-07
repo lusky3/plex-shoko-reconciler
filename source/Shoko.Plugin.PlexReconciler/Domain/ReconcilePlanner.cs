@@ -226,7 +226,8 @@ public static class ReconcilePlanner
             when,
             reason,
             AnimeId: file?.AnimeId,
-            ReleaseGroup: file?.ReleaseGroup);
+            ReleaseGroup: file?.ReleaseGroup,
+            Path: file?.AbsolutePaths.FirstOrDefault());
 
     private static ReconcileAction Set(
         Rule rule,
@@ -383,7 +384,23 @@ public static class ReconcilePlanner
         return PlanR2b(item, file, path, playsAll, ctx);
     }
 
-    private static List<ReconcileAction> PlanItem(PlexItem item, Resolution resolution, PlanContext ctx)
+    private static List<ReconcileAction> PlanItem(PlexItem item, Resolution resolution, PlanContext ctx) =>
+        Decide(item, resolution, ctx).Select(action => Describe(action, item, resolution)).ToList();
+
+    /// <summary>
+    /// Fills the report-only title and path. The path is the Shoko path the item matched for an action about a Shoko
+    /// file (for a file found only by the fallback, its first path), else the item's own first path.
+    /// </summary>
+    private static ReconcileAction Describe(ReconcileAction action, PlexItem item, Resolution resolution) => action with
+    {
+        Title = item.Title,
+        Path = action.MatchedPath
+            ?? resolution.Matches.FirstOrDefault(m => m.File.VideoId == action.FileId)?.Path
+            ?? action.Path
+            ?? item.Paths.FirstOrDefault(),
+    };
+
+    private static List<ReconcileAction> Decide(PlexItem item, Resolution resolution, PlanContext ctx)
     {
         if (resolution.Blocked)
             return [.. resolution.Reports];

@@ -58,6 +58,30 @@ public sealed class ReportReaderTests : IDisposable
     }
 
     [Fact]
+    public void AReportWrittenBeforeTitleAndPathExistedStillReads()
+    {
+        Publish(RunA);
+        const string legacy =
+            "rule,kind,status,rating_key,file_id,fid,eids,when,reason,detail,aid,release_group,anidb_state,anidb_viewdate\r\n"
+            + "R4,report,reported,rk,,,,,no_shoko_match,,,,,\r\n"
+            + "R2,set_file_watched,applied,rk2,3,33,52,2026-01-01T00:00:00+00:00,new_watch,,700,G,HDD,\r\n";
+        File.WriteAllText(_tmp.File(RunA + ".csv"), legacy);
+        var reader = new ReportReader(_writer, _log);
+
+        var rows = reader.Rows(RunA);
+
+        Assert.NotNull(rows);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(("rk2", "new_watch", "", ""), (rows[1].Value("rating_key"), rows[1].Value("reason"), rows[1].Value("title"), rows[1].Value("path")));
+        Assert.Equal(("", ""), (rows[1]["title"], rows[1]["path"]));
+        Assert.Equal(2, reader.Summary(RunA)?.Rows);
+        Assert.Equal(1, reader.Summary(RunA)?.Reasons[("R4", "no_shoko_match")]);
+        var exported = ReportReader.ParseCsv(ReportReader.ToCsv(rows));
+        Assert.All(exported, cells => Assert.Equal(16, cells.Count));
+        Assert.Equal(["title", "path"], exported[0][^2..]);
+    }
+
+    [Fact]
     public void AReadSummaryIsServedFromTheCacheWhileTheCsvIsUnchanged()
     {
         Publish(RunA);

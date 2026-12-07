@@ -42,12 +42,32 @@ public sealed record ShokoUserStats(int WatchedCount, DateTimeOffset? LastWatche
 }
 
 /// <summary>One Plex library item (an episode) with every file path of its media parts.</summary>
+/// <param name="Title">
+/// Report only: what a person calls the episode (see <see cref="DisplayTitle"/>), or null when Plex sent nothing
+/// usable. It comes from Plex metadata, so treat it as untrusted text.
+/// </param>
 public sealed record PlexItem(
     string RatingKey,
     int Section,
     EquatableArray<string> Paths,
     int ViewCount,
-    DateTimeOffset? LastViewedAt);
+    DateTimeOffset? LastViewedAt,
+    string? Title = null)
+{
+    /// <summary>
+    /// <c>Show S01E05 Episode title</c>, leaving out whatever is missing: <c>Show E05</c>, <c>S01E05 Episode title</c>,
+    /// just the episode title. Null when nothing is known.
+    /// </summary>
+    public static string? DisplayTitle(string? show, int? season, int? episode, string? title)
+    {
+        var code = Numbered('S', season) + Numbered('E', episode);
+        var text = string.Join(' ', new[] { show?.Trim(), code, title?.Trim() }.Where(part => !string.IsNullOrEmpty(part)));
+        return text.Length == 0 ? null : text;
+    }
+
+    private static string Numbered(char prefix, int? number) =>
+        number is { } n ? prefix + n.ToString("D2", CultureInfo.InvariantCulture) : "";
+}
 
 public enum Rule
 {
@@ -171,6 +191,11 @@ public static class Wire
 /// SETs only: every Plex item that planned a SET for this file, sorted. Several items can map to one file; the
 /// earliest date wins, so a run scoped to any of these items must act on this one merged SET.
 /// </param>
+/// <param name="Title">Report only: the display title of the Plex item (untrusted text from Plex metadata).</param>
+/// <param name="Path">
+/// Report only: the file the action is about. The Shoko path the Plex item matched when the action names a Shoko
+/// file, else the first path of the Plex item.
+/// </param>
 public sealed record ReconcileAction(
     ActionKind Kind,
     Rule Rule,
@@ -185,7 +210,9 @@ public sealed record ReconcileAction(
     int? AnimeId = null,
     string? ReleaseGroup = null,
     int? PlexViewCount = null,
-    EquatableArray<string> SourceRatingKeys = default);
+    EquatableArray<string> SourceRatingKeys = default,
+    string? Title = null,
+    string? Path = null);
 
 /// <summary>A watch the reconciler wrote (or is about to write) that the MyList snapshot may not show yet.</summary>
 public sealed record PendingWatch(int FileId, int? Fid, EquatableArray<int> Eids, DateTimeOffset When);

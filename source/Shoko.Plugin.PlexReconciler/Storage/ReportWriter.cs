@@ -33,6 +33,8 @@ public class ReportWriter
         "release_group",
         "anidb_state",
         "anidb_viewdate",
+        "title",
+        "path",
     ];
 
     /// <summary>A CSV being written; renamed to <c>&lt;run_id&gt;.csv</c> once the run's other files exist.</summary>
@@ -131,7 +133,8 @@ public class ReportWriter
 
     /// <summary>
     /// One report row in <see cref="Columns"/> order. State and view date come from the MyList snapshot for the
-    /// action's fid; aid from Shoko, else from the snapshot.
+    /// action's fid; aid from Shoko, else from the snapshot. Title and path say which episode and file the row is
+    /// about; a report written before they existed has shorter rows.
     /// </summary>
     public static IReadOnlyList<string> ReportRow(Outcome outcome, FileStateLookup fileState)
     {
@@ -154,6 +157,8 @@ public class ReportWriter
             action.ReleaseGroup ?? "",
             anidb?.State ?? "",
             IsoTime.Utc(anidb?.ViewedAt),
+            action.Title ?? "",
+            action.Path ?? "",
         ];
     }
 

@@ -193,10 +193,72 @@ public sealed class ReportWriterTests : IDisposable
         var path = _tmp.File("r.csv");
         ReportWriter.WriteCsv([new(action, Status.Applied)], path, fid => new MyListFileState("HDD", new DateTimeOffset(2025, 5, 1, 21, 0, 0, TimeSpan.Zero).AddTicks(1_234_560), 1));
         var text = File.ReadAllText(path);
-        Assert.StartsWith("rule,kind,status,rating_key,file_id,fid,eids,when,reason,detail,aid,release_group,anidb_state,anidb_viewdate\r\n", text);
+        Assert.StartsWith("rule,kind,status,rating_key,file_id,fid,eids,when,reason,detail,aid,release_group,anidb_state,anidb_viewdate,title,path\r\n", text);
         Assert.EndsWith(
-            "R2b,set_file_watched,applied,\"rk, \"\"quoted\"\"\",3,33,52;53,2026-01-01T00:00:00+00:00,rewatch_new_release,,700,G,HDD,2025-05-01T21:00:00.123456+00:00\r\n",
+            "R2b,set_file_watched,applied,\"rk, \"\"quoted\"\"\",3,33,52;53,2026-01-01T00:00:00+00:00,rewatch_new_release,,700,G,HDD,2025-05-01T21:00:00.123456+00:00,,\r\n",
             text);
+    }
+
+    [Fact]
+    public void TitleAndPathAreTheLastTwoColumnsAndTheOlderOnesKeepTheirOrder()
+    {
+        Assert.Equal(
+            [
+                "rule", "kind", "status", "rating_key", "file_id", "fid", "eids", "when", "reason", "detail", "aid",
+                "release_group", "anidb_state", "anidb_viewdate", "title", "path",
+            ],
+            ReportWriter.Columns);
+    }
+
+    [Fact]
+    public void CsvRoundTripsTitleAndPath()
+    {
+        var action = new ReconcileAction(
+            ActionKind.SetFileWatched, Rule.R2, "rk", 3, 33, new[] { 52 }, null, "new_watch",
+            Title: "Show, the \"Sequel\" S01E05 Pilot", Path: "/anime/Show, the Sequel/e5.mkv");
+        var path = _tmp.File("r.csv");
+
+        ReportWriter.WriteCsv([new(action, Status.DryRun)], path);
+
+        var row = Csv.Read(path).Single();
+        Assert.Equal(("Show, the \"Sequel\" S01E05 Pilot", "/anime/Show, the Sequel/e5.mkv"), (row["title"], row["path"]));
+        var read = new ReportRow(ReportReader.ParseCsv(File.ReadAllText(path))[1]);
+        Assert.Equal((action.Title, action.Path), (read.Value("title"), read.Value("path")));
+    }
+
+    [Fact]
+    public void ATitleOrPathThatLooksLikeAFormulaIsGuardedAndReadsBackUnchanged()
+    {
+        var action = new ReconcileAction(
+            ActionKind.Report, Rule.R4, "rk", null, null, EquatableArray<int>.Empty, null, "no_shoko_match",
+            Title: "=HYPERLINK(\"http://evil\")", Path: "@SUM(A1)/e1.mkv");
+        var path = _tmp.File("r.csv");
+
+        ReportWriter.WriteCsv([new(action, Status.Reported)], path);
+
+        var stored = File.ReadAllText(path);
+        var row = Csv.Read(path).Single();
+        Assert.Equal(("'=HYPERLINK(\"http://evil\")", "'@SUM(A1)/e1.mkv"), (row["title"], row["path"]));
+        var read = new ReportRow(ReportReader.ParseCsv(stored)[1]);
+        Assert.Equal((action.Title, action.Path), (read.Value("title"), read.Value("path")));
+        Assert.Equal(stored, ReportReader.ToCsv([read]));
+    }
+
+    [Fact]
+    public void HtmlReportShowsTitleAndPathEscaped()
+    {
+        var action = new ReconcileAction(
+            ActionKind.Report, Rule.R4, "rk", null, null, EquatableArray<int>.Empty, null, "no_shoko_match",
+            Title: "<b>Show</b> S01E05", Path: "/anime/<i>Show</i>/e5.mkv");
+        var path = _tmp.File("run.html");
+
+        ReportWriter.WriteHtmlReport([new(action, Status.Reported)], path);
+
+        var page = File.ReadAllText(path);
+        Assert.Contains("<th>title</th><th>path</th>", page);
+        Assert.Contains("<td>&lt;b&gt;Show&lt;/b&gt; S01E05</td><td>/anime/&lt;i&gt;Show&lt;/i&gt;/e5.mkv</td>", page);
+        Assert.DoesNotContain("<b>", page);
+        Assert.DoesNotContain("<i>", page);
     }
 
     [Fact]

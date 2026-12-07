@@ -403,7 +403,32 @@ public sealed class PlexClient : IPlexClient
         if (!m.TryGetProperty("ratingKey", out var rkEl) || rkEl.ValueKind == JsonValueKind.Null)
             throw new InvalidDataException("Missing ratingKey");
 
-        return new PlexItem(ParseScalarString(rkEl), section, ParsePartPaths(m), ParseViewCount(m), ParseLastViewedAt(m));
+        return new PlexItem(
+            ParseScalarString(rkEl), section, ParsePartPaths(m), ParseViewCount(m), ParseLastViewedAt(m), ParseDisplayTitle(m));
+    }
+
+    /// <summary>The title is only shown in reports, so nothing in it fails the item: an unusable part is left out.</summary>
+    private static string? ParseDisplayTitle(JsonElement episode) =>
+        PlexItem.DisplayTitle(
+            OptionalText(episode, "grandparentTitle"),
+            OptionalIndex(episode, "parentIndex"),
+            OptionalIndex(episode, "index"),
+            OptionalText(episode, "title"));
+
+    private static string? OptionalText(JsonElement entry, string name) =>
+        entry.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+
+    /// <summary>A season or episode number, sent as a number or as digits in a string; anything else is null.</summary>
+    private static int? OptionalIndex(JsonElement entry, string name)
+    {
+        if (!entry.TryGetProperty(name, out var el))
+            return null;
+        return el.ValueKind switch
+        {
+            JsonValueKind.Number when el.TryGetInt32(out var n) && n >= 0 => n,
+            JsonValueKind.String when int.TryParse(el.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var n) => n,
+            _ => null,
+        };
     }
 
     /// <summary>The file path of every part of every media version of an episode.</summary>
