@@ -1,0 +1,253 @@
+using Microsoft.Extensions.Time.Testing;
+using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Plex;
+using Shoko.Plugin.PlexReconciler.Web;
+
+namespace Shoko.Plugin.PlexReconciler.Tests;
+
+public sealed class PlexLinkServiceTests
+{
+    private static readonly DateTimeOffset Start = new(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
+
+    private sealed class FakeOAuth : IPlexOAuthClient
+    {
+        private long _nextPin = 100;
+
+        public Dictionary<long, string> Approved { get; } = [];
+        public List<string> StartedWith { get; } = [];
+        public List<(long PinId, string ClientId)> Polls { get; } = [];
+        public bool Fail { get; set; }
+
+        /// <summary>When set, a poll waits here before answering, so a test can change the link state mid-poll.</summary>
+        public Task? HoldPoll { get; set; }
+
+        public Task<PlexPin> StartPinAsync(string clientId, CancellationToken ct = default)
+        {
+            if (Fail)
+                throw new PlexException("plex.tv POST failed");
+            StartedWith.Add(clientId);
+            var id = _nextPin++;
+            return Task.FromResult(new PlexPin(id, "CODE" + id, PlexOAuthClient.BuildAuthUrl(clientId, "CODE" + id)));
+        }
+
+        public async Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default)
+        {
+            Polls.Add((pinId, clientId));
+            if (HoldPoll is { } hold)
+                await hold.WaitAsync(ct);
+            if (Fail)
+                throw new PlexException("plex.tv GET failed");
+            return Approved.GetValueOrDefault(pinId);
+        }
+
+        public Task<IReadOnlyList<PlexServer>> GetResourcesAsync(string token, string clientId, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<PlexServer>>([]);
+    }
+
+    private readonly PlexReconcilerConfig _config = new() { PlexClientIdentifier = "client-1" };
+    private readonly FakeOAuth _oauth = new();
+    private readonly FakeTimeProvider _time = new(Start);
+    private readonly PlexLinkService _link;
+
+    public PlexLinkServiceTests() => _link = new PlexLinkService(new FakeSettings(_config), _oauth, _time);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public void EnsureClientIdentifierKeepsAnExistingOne()
+    {
+        Assert.Equal("client-1", _link.EnsureClientIdentifier());
+        Assert.Equal("client-1", _config.PlexClientIdentifier);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void EnsureClientIdentifierCreatesAndStoresAMissingOne(string stored)
+    {
+        _config.PlexClientIdentifier = stored;
+
+        var id = _link.EnsureClientIdentifier();
+
+        Assert.True(Guid.TryParse(id, out _));
+        Assert.Equal(id, _config.PlexClientIdentifier);
+        Assert.Equal(id, _link.EnsureClientIdentifier());
+    }
+
+    [Fact]
+    public async Task StartRemembersThePendingPin()
+    {
+        Assert.Null(_link.Pending);
+
+        var pending = await _link.StartAsync(Ct);
+
+        Assert.Equal(100, pending.PinId);
+        Assert.Equal("CODE100", pending.Code);
+        Assert.Contains("clientID=client-1", pending.AuthUrl);
+        Assert.Equal(Start, pending.CreatedAt);
+        Assert.Equal(pending, _link.Pending);
+        Assert.Equal(["client-1"], _oauth.StartedWith);
+        Assert.False(_link.IsLinked);
+    }
+
+    [Fact]
+    public async Task AFailedStartLeavesThePreviousPendingPin()
+    {
+        var first = await _link.StartAsync(Ct);
+        _oauth.Fail = true;
+
+        await Assert.ThrowsAsync<PlexException>(() => _link.StartAsync(Ct));
+
+        Assert.Equal(first, _link.Pending);
+    }
+
+    [Fact]
+    public async Task CompleteReportsPendingUntilPlexHasAToken()
+    {
+        var pending = await _link.StartAsync(Ct);
+
+        Assert.Equal(PlexLinkState.Pending, await _link.CompleteAsync(pending.PinId, Ct));
+
+        Assert.Equal("", _config.PlexToken);
+        Assert.Equal(pending, _link.Pending);
+        Assert.Equal([(pending.PinId, "client-1")], _oauth.Polls);
+    }
+
+    [Fact]
+    public async Task CompleteStoresTheTokenAndClearsThePendingPin()
+    {
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "plex-auth-token";
+
+        Assert.Equal(PlexLinkState.Linked, await _link.CompleteAsync(pending.PinId, Ct));
+
+        Assert.Equal("plex-auth-token", _config.PlexToken);
+        Assert.True(_link.IsLinked);
+        Assert.Null(_link.Pending);
+    }
+
+    [Fact]
+    public async Task ARepeatForThePinJustLinkedIsLinkedWithoutAnotherPlexCall()
+    {
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "plex-auth-token";
+        await _link.CompleteAsync(pending.PinId, Ct);
+
+        Assert.Equal(PlexLinkState.Linked, await _link.CompleteAsync(pending.PinId, Ct));
+
+        Assert.Single(_oauth.Polls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APinThatIsNotThePendingOneIsRefusedWithoutAskingPlex(bool started)
+    {
+        if (started)
+            await _link.StartAsync(Ct);
+        _oauth.Approved[555] = "attacker-token";
+
+        Assert.Equal(PlexLinkState.UnknownPin, await _link.CompleteAsync(555, Ct));
+
+        Assert.Equal("", _config.PlexToken);
+        Assert.Empty(_oauth.Polls);
+    }
+
+    [Fact]
+    public async Task ANewStartReplacesThePendingPin()
+    {
+        var first = await _link.StartAsync(Ct);
+        var second = await _link.StartAsync(Ct);
+        _oauth.Approved[first.PinId] = "old-token";
+
+        Assert.Equal(PlexLinkState.UnknownPin, await _link.CompleteAsync(first.PinId, Ct));
+        Assert.Equal(second, _link.Pending);
+        Assert.Equal("", _config.PlexToken);
+    }
+
+    [Fact]
+    public async Task APendingPinExpires()
+    {
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "late-token";
+
+        _time.Advance(PlexLinkService.PinLifetime);
+        Assert.Equal(pending, _link.Pending);
+        _time.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.Null(_link.Pending);
+        Assert.Equal(PlexLinkState.UnknownPin, await _link.CompleteAsync(pending.PinId, Ct));
+        Assert.Equal("", _config.PlexToken);
+    }
+
+    [Fact]
+    public async Task UnlinkClearsTheTokenAndThePendingPin()
+    {
+        _config.PlexToken = "linked-token";
+        var pending = await _link.StartAsync(Ct);
+
+        _link.Unlink();
+
+        Assert.Equal("", _config.PlexToken);
+        Assert.False(_link.IsLinked);
+        Assert.Null(_link.Pending);
+        Assert.Equal(PlexLinkState.UnknownPin, await _link.CompleteAsync(pending.PinId, Ct));
+    }
+
+    [Fact]
+    public async Task UnlinkForgetsThePinJustLinked()
+    {
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "plex-auth-token";
+        await _link.CompleteAsync(pending.PinId, Ct);
+
+        _link.Unlink();
+
+        Assert.Equal(PlexLinkState.UnknownPin, await _link.CompleteAsync(pending.PinId, Ct));
+        Assert.Equal("", _config.PlexToken);
+    }
+
+    [Fact]
+    public async Task ATokenThatArrivesAfterAnUnlinkIsDiscarded()
+    {
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "plex-auth-token";
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _oauth.HoldPoll = release.Task;
+
+        var completing = _link.CompleteAsync(pending.PinId, Ct);
+        _link.Unlink();
+        release.SetResult();
+
+        Assert.Equal(PlexLinkState.UnknownPin, await completing);
+        Assert.Equal("", _config.PlexToken);
+    }
+
+    [Fact]
+    public async Task TwoCompletionsOfTheSamePinBothReportLinkedAndStoreOnce()
+    {
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "plex-auth-token";
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _oauth.HoldPoll = release.Task;
+
+        var first = _link.CompleteAsync(pending.PinId, Ct);
+        var second = _link.CompleteAsync(pending.PinId, Ct);
+        release.SetResult();
+
+        Assert.Equal([PlexLinkState.Linked, PlexLinkState.Linked], await Task.WhenAll(first, second));
+        Assert.Equal("plex-auth-token", _config.PlexToken);
+        Assert.Null(_link.Pending);
+    }
+
+    [Fact]
+    public async Task APlexFailureWhileCompletingKeepsThePendingPin()
+    {
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Fail = true;
+
+        await Assert.ThrowsAsync<PlexException>(() => _link.CompleteAsync(pending.PinId, Ct));
+
+        Assert.Equal(pending, _link.Pending);
+    }
+}
