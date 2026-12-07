@@ -153,15 +153,6 @@ public static class Wire
         ActionKind.Report => "report",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
     };
-
-    /// <summary>Parses <c>record</c> or <c>ignore</c>.</summary>
-    /// <exception cref="ArgumentException">Any other value.</exception>
-    public static R2bPolicy ParseR2bPolicy(string value) => value switch
-    {
-        "record" => R2bPolicy.Record,
-        "ignore" => R2bPolicy.Ignore,
-        _ => throw new ArgumentException("r2b_policy must be 'record' or 'ignore'", nameof(value)),
-    };
 }
 
 /// <summary>One planned action of a run.</summary>

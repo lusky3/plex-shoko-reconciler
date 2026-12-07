@@ -1,11 +1,13 @@
 namespace Shoko.Plugin.PlexReconciler.Domain;
 
-/// <summary>What <see cref="PathMatcher.Lookup"/> found for one Plex path (null: nothing).</summary>
+/// <summary>What <see cref="PathMatcher.Lookup"/> found for one Plex path.</summary>
 public abstract record PathLookup;
 
+/// <summary>No Shoko file fits the path: the planner reports <c>no_shoko_match</c>.</summary>
+public sealed record NoMatch : PathLookup;
+
 /// <summary>Several Shoko files fit the path: the planner reports <c>ambiguous_path</c>.</summary>
-/// <param name="Candidates">Their Shoko file ids, sorted.</param>
-public sealed record Ambiguous(EquatableArray<int> Candidates) : PathLookup;
+public sealed record Ambiguous : PathLookup;
 
 /// <summary>
 /// One Shoko file for a Plex path. <paramref name="Path"/> is the Shoko absolute path (as Shoko spells it) the
@@ -75,15 +77,15 @@ public sealed class PathMatcher
         return path;
     }
 
-    public PathLookup? Lookup(string plexPath)
+    public PathLookup Lookup(string plexPath)
     {
         var normalized = Normalize(plexPath);
         var exact = _exact.GetValueOrDefault(Rewrite(normalized));
         var candidates = exact is { Count: > 0 } ? exact : _byKey.GetValueOrDefault(Key(normalized)) ?? [];
         if (candidates.Count > 1)
-            return new Ambiguous(candidates.Keys.Order().ToArray());
+            return new Ambiguous();
         if (candidates.Count == 0)
-            return null;
+            return new NoMatch();
         var found = candidates.Values.Single();
         return new Match(found.File, ReferenceEquals(candidates, exact) ? found.ShokoPath : null);
     }

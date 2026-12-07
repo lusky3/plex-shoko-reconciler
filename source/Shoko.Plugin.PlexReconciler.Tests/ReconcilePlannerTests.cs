@@ -600,15 +600,14 @@ public class ReconcilePlannerTests
     [Fact]
     public void PlanRejectsUnknownR2bPolicy()
     {
-        var ex = Assert.Throws<ArgumentException>(() => Wire.ParseR2bPolicy("recrod"));
-        Assert.Contains("r2b_policy", ex.Message);
         var sc = SNewWatch();
-        Assert.Throws<ArgumentException>(() =>
+        var ex = Assert.Throws<ArgumentException>(() =>
             ReconcilePlanner.Plan(sc.Items, sc.History, new PathMatcher(sc.Files, []), sc.MyList(), (R2bPolicy)42, true));
+        Assert.Contains("r2b_policy", ex.Message);
     }
 
     [Fact]
-    public void ManyConflictsPlanQuickly()
+    public void ManyConflictsAreSettledInOneReplanningPass()
     {
         // Replanning settles every independent same-episode conflict per pass (not one per pass).
         const int n = 1500;
@@ -631,10 +630,9 @@ public class ReconcilePlannerTests
             }
         }
         var sc = new Scenario { Items = items, Files = files, Entries = entries, History = history };
-        var stopwatch = Stopwatch.StartNew();
-        var acts = sc.Run();
-        stopwatch.Stop();
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(1), $"plan took {stopwatch.Elapsed.TotalSeconds:F2}s");
+        var acts = ReconcilePlanner.Plan(
+            sc.Items, sc.History, new PathMatcher(sc.Files, []), sc.MyList(), sc.Policy, sc.Fresh, null, null, out var passes);
+        Assert.Equal(2, passes); // one pass that finds all 1500 conflicts, one that finds none left
         // per episode: the earlier file gets R2, the later one an R2b gated on the earlier date
         var expected = Enumerable.Range(0, n).SelectMany(_ => new[] { (Rule.R2, (DateTimeOffset?)T1), (Rule.R2b, (DateTimeOffset?)T2) });
         Assert.Equal(expected, Sets(acts).Select(a => (a.Rule, a.When)));
@@ -837,6 +835,30 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
+    public void WatchStateMaxWatchIsTheLatestDateOverTheEpisodes()
+    {
+        var state = new WatchState(new MyListIndex([Entry(1, 50, T1), Entry(2, 50, T2), Entry(3, 51, T1)]), []);
+        Assert.Equal(T2, state.MaxWatch([50, 51]));
+        Assert.Null(state.MaxWatch([52]));
+    }
+
+    [Fact]
+    public void WatchStateMaxWatchIsNullWhenAnyWatchedEpisodeIsUndated()
+    {
+        var index = new MyListIndex([Entry(1, 50, T1), new MyListSnapshotEntry(2, 51, 1, null, "HDD", IsViewed: true)]);
+        var state = new WatchState(index, []);
+        Assert.Null(state.MaxWatch([50, 51]));
+        Assert.Equal(T1, state.MaxWatch([50]));
+    }
+
+    [Fact]
+    public void WatchStateMaxWatchCountsPendingWatches()
+    {
+        var state = new WatchState(new MyListIndex([Entry(1, 50, T1)]), [new PendingWatch(9, 900, new[] { 50 }, T3)]);
+        Assert.Equal(T3, state.MaxWatch([50]));
+    }
+
+    [Fact]
     public void WatchStateMaxWatchIsNullForAnEpisodeWithADatedAndAnUndatedEntry()
     {
         var index = new MyListIndex([Entry(1, 50, T1), new MyListSnapshotEntry(2, 50, 1, null, "HDD", IsViewed: true), Entry(3, 51, T2)]);
@@ -866,9 +888,11 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
-    public void WatchStatePlannedPrerequisitesScalesLinearly()
+    public void WatchStatePlannedPrerequisitesStaysUnderTenSecondsFor200000PlannedWatches()
     {
-        const int n = 5000;
+        // 200000 lookups over 200000 planned watches: indexed lookups take well under a second, a scan per lookup
+        // (4 * 10^10 steps) takes minutes, so the generous bound still tells them apart
+        const int n = 200_000;
         var planned = Enumerable.Range(0, n)
             .Select(i => new PendingWatch(i + 1, i + 1, new[] { 10_000 + i }, T1))
             .ToList();
@@ -882,6 +906,6 @@ public class ReconcilePlannerTests
         }
         stopwatch.Stop();
 
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromMilliseconds(250), $"PlannedPrerequisites took {stopwatch.Elapsed.TotalMilliseconds:F1}ms");
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10), $"PlannedPrerequisites took {stopwatch.Elapsed.TotalSeconds:F1}s");
     }
 }
