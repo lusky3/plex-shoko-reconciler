@@ -14,9 +14,8 @@ namespace Shoko.Plugin.PlexReconciler.Shoko;
 /// <see cref="ShokoVideoEntry"/>s and its AniDB MyList as a <see cref="MyListIndex"/>.
 /// <para>
 /// Freshness is coarser than SPEC 5.1 asks for: a non-empty MyList counts as fresh and an empty one as stale.
-/// <c>IMylistService</c> exposes no "last fetched" time, so the age of Shoko's cache is unknown and is taken as zero
-/// (<c>GetEntriesAsync(Auto)</c> refetches from AniDB when Shoko itself considers its cache old). Until Shoko exposes
-/// a fetch time, no valid <c>SnapshotMaxAgeHours</c> (1 or more) changes the outcome.
+/// <c>IMylistService</c> exposes no "last fetched" time (<c>GetEntriesAsync(Auto)</c> refetches from AniDB when
+/// Shoko itself considers its cache old).
 /// </para>
 /// </summary>
 public sealed class ShokoSnapshotReader(
@@ -38,6 +37,8 @@ public sealed class ShokoSnapshotReader(
         }
 
         var now = time.GetUtcNow();
+        // The age below is always zero: Shoko does not say when it fetched the MyList, so a non-empty one is taken
+        // as fetched now. SnapshotMaxAgeHours (1 or more) therefore changes nothing until Shoko exposes that time.
         DateTimeOffset? fetchedAt = entries.Count == 0 ? null : now;
         var fresh = fetchedAt is { } at && SnapshotFreshness.IsFresh(now - at, MaxAge(settings.Current.SnapshotMaxAgeHours));
         var files = videos.GetAllVideos().Select(ToEntry).ToList();
