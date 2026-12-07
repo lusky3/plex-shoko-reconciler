@@ -5,6 +5,8 @@ using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Config.Services;
 using Shoko.Abstractions.Metadata.Anidb.Services;
 using Shoko.Abstractions.Plugin;
+using Shoko.Abstractions.Plugin.Enums;
+using Shoko.Abstractions.Plugin.Models;
 using Shoko.Abstractions.User.Events;
 using Shoko.Abstractions.User.Services;
 using Shoko.Abstractions.Video.Services;
@@ -30,6 +32,18 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
 
     public string Name => "Plex AniDB Reconciler";
 
+    /// <summary>The embedded admin UI (<see cref="PxarUiEndpoints"/>), offered to Shoko admins.</summary>
+    public IReadOnlyList<PluginPage> GetPages() =>
+    [
+        new PluginPage
+        {
+            Name = "Plex Reconciler",
+            Url = "/pxar",
+            CanEmbed = true,
+            Visibility = PluginPageVisibility.Admin,
+        },
+    ];
+
     public static void RegisterServices(IServiceCollection services, IApplicationPaths applicationPaths)
     {
         var dataDirectory = Path.Combine(applicationPaths.DataPath, "plugins", PluginId.ToString());
@@ -50,6 +64,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
             Path.Combine(dataDirectory, "reports"),
             ReportWriter.DefaultKeep,
             sp.GetService<Microsoft.Extensions.Logging.ILogger<ReportWriter>>()));
+        services.AddSingleton<ReportReader>();
         services.AddSingleton<ShokoSnapshotReader>();
         services.AddSingleton<IShokoSnapshotReader>(sp => sp.GetRequiredService<ShokoSnapshotReader>());
         services.AddSingleton<ShokoWatchWriter>();
@@ -60,7 +75,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
     }
 
     public static void RegisterServices(IApplicationBuilder application, IApplicationPaths applicationPaths) =>
-        application.UseEndpoints(endpoints => endpoints.MapPxarEndpoints());
+        application.UseEndpoints(endpoints => endpoints.MapPxarEndpoints().MapPxarUiEndpoints());
 
     public void Setup(IServiceProvider serviceProvider)
     {

@@ -54,14 +54,15 @@ public class LedgerStore : IDisposable
     public static readonly IReadOnlyList<Status> FinalStatuses = [Status.Applied, Status.Failed];
 
     private readonly SqliteConnection _db;
+    private readonly string _connectionString;
 
     public LedgerStore(string path)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
-        var connectionString = new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString();
-        _db = new SqliteConnection(connectionString);
+        _connectionString = new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString();
+        _db = new SqliteConnection(_connectionString);
         _db.Open();
         Execute(Schema);
         AddMissingColumns();
@@ -92,6 +93,58 @@ public class LedgerStore : IDisposable
     {
         using var command = Command(sql, parameters);
         command.ExecuteNonQuery();
+    }
+
+    /// <summary>Number of ledger rows.</summary>
+    public long Count()
+    {
+        using var db = OpenReader();
+        using var command = db.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM actions";
+        return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// One page of ledger rows, newest first, for the web UI. Reads on its own connection so a page view never
+    /// interleaves with the runner's statements on the shared one.
+    /// </summary>
+    public IReadOnlyList<LedgerRow> Page(int offset, int limit)
+    {
+        using var db = OpenReader();
+        using var command = db.CreateCommand();
+        command.CommandText =
+            "SELECT id, run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at, before, after"
+            + " FROM actions ORDER BY id DESC LIMIT $limit OFFSET $offset";
+        command.Parameters.AddWithValue("$limit", Math.Max(limit, 0));
+        command.Parameters.AddWithValue("$offset", Math.Max(offset, 0));
+        using var reader = command.ExecuteReader();
+        var rows = new List<LedgerRow>();
+        while (reader.Read())
+            rows.Add(new LedgerRow(
+                reader.GetInt64(0),
+                Text(reader, 1),
+                Text(reader, 2),
+                Text(reader, 3),
+                Text(reader, 4),
+                reader.IsDBNull(5) ? null : reader.GetInt64(5),
+                reader.IsDBNull(6) ? null : reader.GetInt64(6),
+                Text(reader, 7),
+                Text(reader, 8),
+                Text(reader, 9),
+                Text(reader, 10),
+                Text(reader, 11),
+                Text(reader, 12),
+                Text(reader, 13)));
+        return rows;
+    }
+
+    private static string Text(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? "" : Convert.ToString(reader.GetValue(i), System.Globalization.CultureInfo.InvariantCulture) ?? "";
+
+    private SqliteConnection OpenReader()
+    {
+        var db = new SqliteConnection(_connectionString);
+        db.Open();
+        return db;
     }
 
     /// <summary>Add the before/after audit columns to a ledger created before they existed (old rows: NULL).</summary>
@@ -250,3 +303,20 @@ public class LedgerStore : IDisposable
     /// <summary>Runs an INSERT ... RETURNING id and returns the new row id (a seam for tests).</summary>
     protected internal virtual object? ExecuteInsert(SqliteCommand command) => command.ExecuteScalar();
 }
+
+/// <summary>One ledger row as the web UI shows it; absent text columns are empty strings.</summary>
+public sealed record LedgerRow(
+    long Id,
+    string RunId,
+    string Rule,
+    string Kind,
+    string RatingKey,
+    long? FileId,
+    long? Fid,
+    string Eids,
+    string When,
+    string Status,
+    string Detail,
+    string CreatedAt,
+    string Before,
+    string After);

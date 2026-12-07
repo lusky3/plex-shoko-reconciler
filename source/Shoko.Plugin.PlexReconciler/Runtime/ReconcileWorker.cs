@@ -122,8 +122,12 @@ public sealed class ReconcileWorker(
         try
         {
             Enqueue(new TriggerRequest(null, true, "poll"));
+            Update(s => s with { NextPollAt = _clock.GetUtcNow() + interval });
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
                 Enqueue(new TriggerRequest(null, true, "poll"));
+                Update(s => s with { NextPollAt = _clock.GetUtcNow() + interval });
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -182,6 +186,7 @@ public sealed class ReconcileWorker(
 /// <param name="LastStatus"><c>ok</c>, <c>failed</c>, <c>snapshot_unavailable</c> or <c>error:Type</c>.</param>
 /// <param name="Heartbeat">Last time the loop was seen alive (start, idle beat or finished run).</param>
 /// <param name="RunStartedAt">Set while a run is active.</param>
+/// <param name="NextPollAt">When the poll timer fires next; <c>null</c> while polling is off.</param>
 public sealed record WorkerStatus(
     RunResult? LastRun,
     DateTimeOffset? LastRunAt,
@@ -189,7 +194,8 @@ public sealed record WorkerStatus(
     string? LastStatus = null,
     DateTimeOffset? Heartbeat = null,
     DateTimeOffset? RunStartedAt = null,
-    bool LoopRunning = false)
+    bool LoopRunning = false,
+    DateTimeOffset? NextPollAt = null)
 {
     public static readonly WorkerStatus Initial = new(null, null, 0);
 }

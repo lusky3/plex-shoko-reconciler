@@ -42,6 +42,8 @@ public class ReportWriter
 
     private static readonly string[] FormulaPrefixes = ["=", "+", "-", "@", "\t", "\r"];
 
+    internal static bool IsNumericColumn(int index) => NumericColumns.Contains(index);
+
     /// <summary>Integer columns (file_id, fid, aid): numbers, never formulas, so the formula guard skips them.</summary>
     private static readonly HashSet<int> NumericColumns = [4, 5, 10];
 
@@ -155,7 +157,7 @@ public class ReportWriter
     // ---- CSV -------------------------------------------------------------------------------------------------
 
     /// <summary>A field as Python's <c>csv.writer</c> writes it (QUOTE_MINIMAL).</summary>
-    private static string CsvField(string value) =>
+    internal static string CsvField(string value) =>
         value.IndexOfAny([',', '"', '\r', '\n']) >= 0 ? "\"" + value.Replace("\"", "\"\"") + "\"" : value;
 
     private static void AppendCsvRow(StringBuilder sb, IEnumerable<string> cells)
