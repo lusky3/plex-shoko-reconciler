@@ -1,36 +1,59 @@
+using System.Globalization;
+using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
-using System.Globalization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
+using Shoko.Plugin.PlexReconciler.Storage;
 
 namespace Shoko.Plugin.PlexReconciler.Web;
 
-/// <summary>The <c>/pxar/*</c> HTTP surface of SPEC sections 6 and 7: Plex link flow, Plex Pass webhook, Tautulli trigger, health.</summary>
+/// <summary>
+/// The JSON <c>/pxar/*</c> HTTP surface of SPEC sections 6 and 7: Plex link flow, Plex Pass webhook, Tautulli trigger,
+/// read-only run API and health. Every error response is <c>{ error, code }</c>: <c>error</c> is text for people,
+/// <c>code</c> is stable for scripts.
+/// </summary>
 public static class PxarEndpoints
 {
     public const string AdminPolicy = "Admin";
     public const int MaxRatingKeyDigits = 20;
+
+    /// <summary>Seconds a caller should wait after a 429 before sending the request again.</summary>
+    public const int QueueFullRetrySeconds = 60;
+
     private const int MaxBodyBytes = 1024 * 1024;
     private const long MaxWebhookBytes = 2 * 1024 * 1024;
-    private const int MaxWebhookValueBytes = 256 * 1024;
+    private const int MaxWebhookPayloadChars = 256 * 1024;
     private const string LogCategory = "Shoko.Plugin.PlexReconciler.Web";
+
+    /// <summary>The report columns as JSON field names (<c>rating_key</c> becomes <c>ratingKey</c>).</summary>
+    private static readonly string[] RowFields = [.. ReportWriter.Columns.Select(CamelCase)];
 
     public static IEndpointRouteBuilder MapPxarEndpoints(this IEndpointRouteBuilder routes)
     {
         ArgumentNullException.ThrowIfNull(routes);
-        var auth = routes.MapGroup("/pxar/auth/plex").RequireAuthorization(AdminPolicy);
+        // The admin's browser session authorizes these, so another site must not be able to drive them: that
+        // covers the GETs too, because the poll stores the Plex token.
+        var auth = routes.MapGroup("/pxar/auth/plex")
+            .RequireAuthorization(AdminPolicy)
+            .AddEndpointFilter(NoStoreAsync)
+            .RequireSameOrigin(() => Error(StatusCodes.Status403Forbidden, "cross_origin", "cross-origin request refused"));
         auth.MapPost("/start", StartAsync);
         auth.MapGet("/poll", PollAsync);
         auth.MapGet("/resources", ResourcesAsync);
         auth.MapPost("/unlink", Unlink);
+
+        var api = routes.MapGroup("/pxar/api").RequireAuthorization(AdminPolicy).AddEndpointFilter(NoStoreAsync);
+        api.MapGet("/runs", ApiRuns);
+        api.MapGet("/runs/{runId}", ApiRun);
 
         routes.MapPost("/pxar/webhook/plex", WebhookAsync).AllowAnonymous();
         routes.MapPost("/pxar/trigger", TriggerAsync).AllowAnonymous();
@@ -38,54 +61,57 @@ public static class PxarEndpoints
         return routes;
     }
 
-    private static async Task<IResult> StartAsync(
-        IReconcileSettings settings, IPlexOAuthClient oauth, HttpContext ctx)
+    private static ValueTask<object?> NoStoreAsync(EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
     {
-        if (string.IsNullOrWhiteSpace(settings.Current.PlexClientIdentifier))
-            settings.Update(c =>
-            {
-                if (string.IsNullOrWhiteSpace(c.PlexClientIdentifier))
-                    c.PlexClientIdentifier = Guid.NewGuid().ToString("D");
-            });
+        ctx.HttpContext.Response.Headers.CacheControl = "no-store";
+        return next(ctx);
+    }
+
+    // ---- Plex link flow ------------------------------------------------------------------------------------
+
+    private static async Task<IResult> StartAsync(
+        [FromServices] PlexLinkService link, [FromServices] ILoggerFactory loggers, CancellationToken ct)
+    {
         try
         {
-            var pin = await oauth.StartPinAsync(settings.Current.PlexClientIdentifier, ctx.RequestAborted);
+            var pin = await link.StartAsync(ct);
             return Results.Json(new { pinId = pin.PinId, code = pin.Code, authUrl = pin.AuthUrl });
         }
         catch (PlexException ex)
         {
-            return PlexFailure(ctx, ex);
+            return PlexFailure(loggers, ex);
         }
     }
 
     private static async Task<IResult> PollAsync(
-        long? pinId, IReconcileSettings settings, IPlexOAuthClient oauth, HttpContext ctx)
+        long? pinId, [FromServices] PlexLinkService link, [FromServices] ILoggerFactory loggers, CancellationToken ct)
     {
         if (pinId is not { } id || id <= 0)
-            return BadRequest("pinId is required");
+            return BadRequest("pin_id_required", "pinId is required");
         try
         {
-            var token = await oauth.PollPinAsync(id, settings.Current.PlexClientIdentifier, ctx.RequestAborted);
-            if (token is null)
-                return Results.Json(new { linked = false });
-            settings.Update(c => c.PlexToken = token);
-            return Results.Json(new { linked = true });
+            return await link.CompleteAsync(id, ct) switch
+            {
+                PlexLinkState.Linked => Results.Json(new { linked = true }),
+                PlexLinkState.Pending => Results.Json(new { linked = false }),
+                _ => Error(StatusCodes.Status409Conflict, "unknown_pin", "pinId is not the pending link request; start the link again"),
+            };
         }
         catch (PlexException ex)
         {
-            return PlexFailure(ctx, ex);
+            return PlexFailure(loggers, ex);
         }
     }
 
     private static async Task<IResult> ResourcesAsync(
-        IReconcileSettings settings, IPlexOAuthClient oauth, HttpContext ctx)
+        IReconcileSettings settings, IPlexOAuthClient oauth, [FromServices] ILoggerFactory loggers, CancellationToken ct)
     {
         var config = settings.Current;
         if (string.IsNullOrEmpty(config.PlexToken))
-            return Results.Json(new { error = "not linked to Plex" }, statusCode: StatusCodes.Status409Conflict);
+            return Error(StatusCodes.Status409Conflict, "not_linked", "not linked to Plex");
         try
         {
-            var servers = await oauth.GetResourcesAsync(config.PlexToken, config.PlexClientIdentifier, ctx.RequestAborted);
+            var servers = await oauth.GetResourcesAsync(config.PlexToken, config.PlexClientIdentifier, ct);
             return Results.Json(new
             {
                 servers = servers.Select(s => new
@@ -97,115 +123,327 @@ public static class PxarEndpoints
         }
         catch (PlexException ex)
         {
-            return PlexFailure(ctx, ex);
+            return PlexFailure(loggers, ex);
         }
     }
 
-    private static IResult Unlink(IReconcileSettings settings)
+    private static IResult Unlink([FromServices] PlexLinkService link)
     {
-        settings.Update(c => c.PlexToken = "");
+        link.Unlink();
         return Results.Json(new { linked = false });
     }
 
-    private static async Task<IResult> WebhookAsync(
-        HttpContext ctx, IReconcileSettings settings, ReconcileWorker worker)
+    // ---- Plex Pass webhook ---------------------------------------------------------------------------------
+
+    private static async Task<IResult> WebhookAsync(HttpContext ctx, IReconcileSettings settings, ReconcileWorker worker)
     {
         var config = settings.Current;
-        if (!string.IsNullOrEmpty(config.WebhookToken) && !TokenGuard.Matches(config.WebhookToken, ctx.Request.Query["token"]))
-            return Results.Json(new { error = "unauthorized" }, statusCode: StatusCodes.Status401Unauthorized);
+        // No token configured means the webhook is switched off, not open.
+        if (!TokenGuard.Matches(config.WebhookToken, ctx.Request))
+            return Unauthorized();
 
-        if (!IsMultipart(ctx.Request.ContentType))
-            return BadRequest("multipart payload required");
-        if (ctx.Request.ContentLength > MaxWebhookBytes)
-            return TooLarge();
+        var (payload, error) = await ReadWebhookPayloadAsync(ctx);
+        if (error is not null)
+            return error;
+        switch (ParseWebhookPayload(payload!))
+        {
+            case WebhookEvent.Invalid invalid:
+                return BadRequest(invalid.Code, invalid.Message);
+            case WebhookEvent.Scrobble scrobble when InConfiguredSections(config, scrobble.Section):
+                var outcome = worker.TryEnqueue(new TriggerRequest([scrobble.RatingKey], true, "plex_webhook"));
+                return outcome == EnqueueOutcome.Rejected
+                    ? QueueFull(ctx)
+                    : Results.Json(
+                        new { queued = outcome == EnqueueOutcome.Queued, coalesced = outcome == EnqueueOutcome.Coalesced },
+                        statusCode: StatusCodes.Status202Accepted);
+            default:
+                return Results.Json(new { queued = false, ignored = true }, statusCode: StatusCodes.Status202Accepted);
+        }
+    }
+
+    /// <summary>The multipart <c>payload</c> field of a Plex webhook, or the error response for a body that has none.</summary>
+    private static async Task<(string? Payload, IResult? Error)> ReadWebhookPayloadAsync(HttpContext ctx)
+    {
+        var request = ctx.Request;
+        if (!IsMultipart(request.ContentType))
+            return (null, BadRequest("multipart_required", "multipart payload required"));
+        if (request.ContentLength > MaxWebhookBytes)
+            return (null, TooLarge());
         LimitBody(ctx, MaxWebhookBytes);
-        string? payload;
+        // The wrapper is what bounds the body; the form limits below only stop the parser from applying smaller ones
+        // of its own, whose failures cannot be told apart from a malformed form.
+        request.Body = new LimitedReadStream(request.Body, MaxWebhookBytes);
+        string payload;
         try
         {
-            ctx.Features.Set<IFormFeature>(new FormFeature(ctx.Request, new FormOptions
+            ctx.Features.Set<IFormFeature>(new FormFeature(request, new FormOptions
             {
-                MultipartBodyLengthLimit = MaxWebhookBytes,
-                ValueLengthLimit = MaxWebhookValueBytes,
+                MultipartBodyLengthLimit = long.MaxValue,
+                ValueLengthLimit = int.MaxValue,
                 MultipartHeadersLengthLimit = 16 * 1024,
                 MultipartBoundaryLengthLimit = 128,
             }));
-            var form = await ctx.Request.ReadFormAsync(ctx.RequestAborted);
+            var form = await request.ReadFormAsync(ctx.RequestAborted);
             payload = form["payload"].ToString();
+        }
+        catch (BodyTooLargeException)
+        {
+            return (null, TooLarge());
         }
         catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
         {
-            return TooLarge();
-        }
-        catch (InvalidDataException ex) when (ex.Message.Contains("limit", StringComparison.OrdinalIgnoreCase))
-        {
-            return TooLarge();
+            return (null, TooLarge());
         }
         catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or IOException
                                        or BadHttpRequestException)
         {
-            return BadRequest("malformed form");
+            return (null, BadRequest("malformed_form", "malformed form"));
         }
-        if (string.IsNullOrWhiteSpace(payload))
-            return BadRequest("payload is missing");
+        if (payload.Length > MaxWebhookPayloadChars)
+            return (null, TooLarge());
+        return string.IsNullOrWhiteSpace(payload)
+            ? (null, BadRequest("payload_missing", "payload is missing"))
+            : (payload, null);
+    }
 
+    /// <summary>What a webhook payload asks for.</summary>
+    internal abstract record WebhookEvent
+    {
+        /// <summary>Not a payload Plex sends.</summary>
+        internal sealed record Invalid(string Code, string Message) : WebhookEvent;
+
+        /// <summary>A Plex event other than <c>media.scrobble</c>: accepted and ignored.</summary>
+        internal sealed record Other : WebhookEvent;
+
+        /// <param name="Section">The library section id as a plain decimal id; <c>null</c> when absent or not one.</param>
+        internal sealed record Scrobble(string RatingKey, string? Section) : WebhookEvent;
+    }
+
+    internal static WebhookEvent ParseWebhookPayload(string payload)
+    {
         try
         {
             using var doc = JsonDocument.Parse(payload);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
-                return BadRequest("payload must be an object");
+                return new WebhookEvent.Invalid("payload_invalid", "payload must be an object");
             var ev = root.TryGetProperty("event", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
             if (ev != "media.scrobble")
-                return Ignored();
+                return new WebhookEvent.Other();
             if (!root.TryGetProperty("Metadata", out var meta) || meta.ValueKind != JsonValueKind.Object)
-                return BadRequest("Metadata is missing");
-            var ratingKey = ScalarKey(meta, "ratingKey");
-            if (ratingKey is null)
-                return BadRequest("Metadata.ratingKey is missing");
-            if (config.PlexSections.Count > 0)
-            {
-                var section = ScalarKey(meta, "librarySectionID");
-                if (section is null || !int.TryParse(section, NumberStyles.None, CultureInfo.InvariantCulture, out var sectionId) || !config.PlexSections.Contains(sectionId))
-                    return Ignored();
-            }
-            worker.Enqueue(new TriggerRequest([ratingKey], true, "plex_webhook"));
-            return Results.Json(new { queued = true }, statusCode: StatusCodes.Status202Accepted);
+                return new WebhookEvent.Invalid("metadata_missing", "Metadata is missing");
+            return ScalarKey(meta, "ratingKey") is { } ratingKey
+                ? new WebhookEvent.Scrobble(ratingKey, ScalarKey(meta, "librarySectionID"))
+                : new WebhookEvent.Invalid("rating_key_missing", "Metadata.ratingKey is missing");
         }
         catch (JsonException)
         {
-            return BadRequest("payload is not valid JSON");
+            return new WebhookEvent.Invalid("payload_invalid", "payload is not valid JSON");
         }
     }
 
+    /// <summary>With sections configured, only a scrobble that names one of them counts.</summary>
+    private static bool InConfiguredSections(PlexReconcilerConfig config, string? section) =>
+        config.PlexSections.Count == 0
+        || (section is not null
+            && int.TryParse(section, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+            && config.PlexSections.Contains(id));
+
+    // ---- trigger -------------------------------------------------------------------------------------------
+
     private static async Task<IResult> TriggerAsync(
-        HttpContext ctx, IReconcileSettings settings, ReconcileWorker worker)
+        HttpContext ctx,
+        IReconcileSettings settings,
+        ReconcileWorker worker,
+        [FromServices] IAuthorizationService? authorization = null)
     {
-        var token = settings.Current.WebhookToken;
-        var allowed = (!string.IsNullOrEmpty(token) && TokenGuard.Matches(token, ctx.Request.Query["token"]))
-            || await IsApiKeyAuthenticatedAsync(ctx);
-        if (!allowed)
-            return Results.Json(new { error = "unauthorized" }, statusCode: StatusCodes.Status401Unauthorized);
+        string source;
+        if (TokenGuard.Matches(settings.Current.WebhookToken, ctx.Request))
+            source = "trigger_token";
+        else
+        {
+            switch (await AdminApiKeyAsync(ctx, authorization))
+            {
+                case ApiKeyCaller.Admin:
+                    source = "trigger_api_key";
+                    break;
+                case ApiKeyCaller.NotAdmin:
+                    return Error(StatusCodes.Status403Forbidden, "forbidden", "an admin API key is required");
+                default:
+                    return Unauthorized();
+            }
+        }
+
+        var applyValues = ctx.Request.Query["apply"];
+        var apply = true;
+        if (applyValues.Count > 1 || (applyValues.Count == 1 && !bool.TryParse(applyValues[0], out apply)))
+            return BadRequest("invalid_apply", "apply must be true or false");
 
         var keys = new List<string>();
         foreach (var raw in ctx.Request.Query["rating_key"])
-            AddKey(keys, raw);
-        var (bodyKeys, error) = await BodyKeysAsync(ctx.Request);
-        if (error is not null)
-            return error;
-        foreach (var key in bodyKeys)
-            AddKey(keys, key);
+        {
+            if (!TryAddKey(keys, raw))
+                return InvalidRatingKey();
+        }
+        if (await AddBodyKeysAsync(ctx.Request, keys) is { } bodyError)
+            return bodyError;
+        if (keys.Count > ReconcileWorker.MaxRatingKeysPerRequest)
+            return BadRequest(
+                "too_many_rating_keys",
+                $"at most {ReconcileWorker.MaxRatingKeysPerRequest} rating keys per request");
 
         var scoped = keys.Count > 0;
-        worker.Enqueue(new TriggerRequest(scoped ? keys : null, true, "tautulli"));
+        var outcome = worker.TryEnqueue(new TriggerRequest(scoped ? keys : null, apply, source));
+        if (outcome == EnqueueOutcome.Rejected)
+            return QueueFull(ctx);
         return Results.Json(
-            new { queued = true, scope = scoped ? "scoped" : "full", ratingKeys = keys },
+            new
+            {
+                queued = outcome == EnqueueOutcome.Queued,
+                coalesced = outcome == EnqueueOutcome.Coalesced,
+                scope = scoped ? "scoped" : "full",
+                apply,
+                ratingKeys = keys,
+            },
             statusCode: StatusCodes.Status202Accepted);
     }
 
-    private static IResult Healthz(HttpContext ctx, IReconcileSettings settings, ReconcileWorker worker)
+    private enum ApiKeyCaller
     {
-        var clock = ctx.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
-        var report = PxarHealth.Evaluate(worker.Status, settings.Current.PollMinutes, clock.GetUtcNow());
+        Anonymous,
+        NotAdmin,
+        Admin,
+    }
+
+    /// <summary>
+    /// Who Shoko's own authentication (its <c>apikey</c> header/query scheme) says the caller is. The trigger starts
+    /// apply runs, so it asks for the same <see cref="AdminPolicy"/> as the admin pages. No default scheme, or no such
+    /// policy, means nobody qualifies.
+    /// </summary>
+    private static async Task<ApiKeyCaller> AdminApiKeyAsync(HttpContext ctx, IAuthorizationService? authorization)
+    {
+        ClaimsPrincipal? user = ctx.User;
+        try
+        {
+            if (user.Identity?.IsAuthenticated != true)
+            {
+                var result = await ctx.AuthenticateAsync();
+                user = result.Succeeded ? result.Principal : null;
+            }
+            if (user?.Identity?.IsAuthenticated != true)
+                return ApiKeyCaller.Anonymous;
+            return authorization is not null && (await authorization.AuthorizeAsync(user, AdminPolicy)).Succeeded
+                ? ApiKeyCaller.Admin
+                : ApiKeyCaller.NotAdmin;
+        }
+        catch (InvalidOperationException)
+        {
+            return user?.Identity?.IsAuthenticated == true ? ApiKeyCaller.NotAdmin : ApiKeyCaller.Anonymous;
+        }
+    }
+
+    /// <summary>
+    /// Adds the rating keys of a Tautulli JSON body (<c>rating_key</c> string/number, <c>rating_keys</c> array) to
+    /// <paramref name="keys"/> and returns <c>null</c>, or returns the error response. The body is read as a stream
+    /// bounded to <see cref="MaxBodyBytes"/> (413 beyond that). No body means no keys. A body that is not a JSON
+    /// object, or that names a key that is not a plain decimal id, is a 400: guessing "full run" from a broken
+    /// request would start an unrequested apply run.
+    /// </summary>
+    private static async Task<IResult?> AddBodyKeysAsync(HttpRequest request, List<string> keys)
+    {
+        if (request.ContentLength > MaxBodyBytes)
+            return TooLarge();
+        LimitBody(request.HttpContext, MaxBodyBytes);
+        byte[] body;
+        try
+        {
+            using var buffer = new MemoryStream();
+            await new LimitedReadStream(request.Body, MaxBodyBytes).CopyToAsync(buffer, request.HttpContext.RequestAborted);
+            body = buffer.ToArray();
+        }
+        catch (BodyTooLargeException)
+        {
+            return TooLarge();
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            return TooLarge();
+        }
+        catch (Exception ex) when (ex is IOException or BadHttpRequestException)
+        {
+            return BadRequest("unreadable_body", "could not read request body");
+        }
+        if (body.Length == 0)
+            return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return BadRequest("invalid_body", "body must be a JSON object");
+            if (doc.RootElement.TryGetProperty("rating_key", out var one) && !TryAddKey(keys, one))
+                return InvalidRatingKey();
+            if (doc.RootElement.TryGetProperty("rating_keys", out var many) && many.ValueKind != JsonValueKind.Null)
+            {
+                if (many.ValueKind != JsonValueKind.Array)
+                    return InvalidRatingKey();
+                foreach (var item in many.EnumerateArray())
+                {
+                    if (!TryAddKey(keys, item))
+                        return InvalidRatingKey();
+                }
+            }
+            return null;
+        }
+        catch (JsonException)
+        {
+            return BadRequest("invalid_json", "body is not valid JSON");
+        }
+    }
+
+    // ---- read-only run API ---------------------------------------------------------------------------------
+
+    private static IResult ApiRuns([FromServices] ReportReader reports) =>
+        Results.Json(new { runs = reports.Runs().Select(RunJson) });
+
+    private static IResult ApiRun(string runId, [FromServices] ReportReader reports)
+    {
+        if (reports.Summary(runId) is not { } run || reports.Rows(runId) is not { } rows)
+            return Error(StatusCodes.Status404NotFound, "run_not_found", "run not found");
+        return Results.Json(new { run = RunJson(run), rows = rows.Select(RowJson) });
+    }
+
+    private static object RunJson(RunSummary run) => new
+    {
+        runId = run.RunId,
+        mode = run.Meta.Mode,
+        full = run.Meta.Full,
+        snapshot = run.Meta.Snapshot,
+        rules = run.Meta.Rules is { } rules ? rules.ToArray() : null,
+        fileId = run.Meta.FileId,
+        rows = run.Rows,
+        counts = run.Counts,
+    };
+
+    private static Dictionary<string, string> RowJson(ReportRow row)
+    {
+        var json = new Dictionary<string, string>(RowFields.Length, StringComparer.Ordinal);
+        for (var i = 0; i < RowFields.Length; i++)
+            json[RowFields[i]] = row.Value(i);
+        return json;
+    }
+
+    private static string CamelCase(string snakeCase)
+    {
+        var parts = snakeCase.Split('_', StringSplitOptions.RemoveEmptyEntries);
+        return string.Concat(parts.Select((p, i) => i == 0 ? p : char.ToUpperInvariant(p[0]) + p[1..]));
+    }
+
+    // ---- health --------------------------------------------------------------------------------------------
+
+    private static IResult Healthz(
+        IReconcileSettings settings, ReconcileWorker worker, [FromServices] TimeProvider? clock = null)
+    {
+        var report = PxarHealth.Evaluate(worker.Status, settings.Current.PollMinutes, (clock ?? TimeProvider.System).GetUtcNow());
         return Results.Json(
             new
             {
@@ -219,78 +457,7 @@ public static class PxarEndpoints
             statusCode: report.Ok ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
     }
 
-    /// <summary>
-    /// True when Shoko's own authentication (its <c>apikey</c> header/query scheme) identified the caller. No default
-    /// scheme configured means nobody is authenticated.
-    /// </summary>
-    private static async Task<bool> IsApiKeyAuthenticatedAsync(HttpContext ctx)
-    {
-        if (ctx.User.Identity?.IsAuthenticated == true)
-            return true;
-        try
-        {
-            var result = await ctx.AuthenticateAsync();
-            return result.Succeeded && result.Principal?.Identity?.IsAuthenticated == true;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// Rating keys from a Tautulli JSON body (<c>rating_key</c> string/number, <c>rating_keys</c> array). The body is read
-    /// as a stream bounded to <see cref="MaxBodyBytes"/> (413 beyond that, as PXAR). Empty or unparsable bodies yield
-    /// none (a full run), as in PXAR; invalid entries are dropped. A broken connection is a 400.
-    /// </summary>
-    private static async Task<(IReadOnlyList<string> Keys, IResult? Error)> BodyKeysAsync(HttpRequest request)
-    {
-        if (request.ContentLength > MaxBodyBytes)
-            return ([], TooLarge());
-        LimitBody(request.HttpContext, MaxBodyBytes);
-        byte[] body;
-        try
-        {
-            using var buffer = new MemoryStream();
-            var chunk = new byte[8192];
-            var ct = request.HttpContext.RequestAborted;
-            int read;
-            while ((read = await request.Body.ReadAsync(chunk, ct)) > 0)
-            {
-                if (buffer.Length + read > MaxBodyBytes)
-                    return ([], TooLarge());
-                buffer.Write(chunk, 0, read);
-            }
-            body = buffer.ToArray();
-        }
-        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
-        {
-            return ([], TooLarge());
-        }
-        catch (Exception ex) when (ex is IOException or BadHttpRequestException)
-        {
-            return ([], BadRequest("could not read request body"));
-        }
-        if (body.Length == 0)
-            return ([], null);
-        try
-        {
-            using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                return ([], null);
-            var keys = new List<string>();
-            if (doc.RootElement.TryGetProperty("rating_key", out var one))
-                AddKey(keys, ScalarText(one));
-            if (doc.RootElement.TryGetProperty("rating_keys", out var many) && many.ValueKind == JsonValueKind.Array)
-                foreach (var item in many.EnumerateArray())
-                    AddKey(keys, ScalarText(item));
-            return (keys, null);
-        }
-        catch (JsonException)
-        {
-            return ([], null);
-        }
-    }
+    // ---- shared --------------------------------------------------------------------------------------------
 
     private static bool IsMultipart(string? contentType) =>
         contentType is not null && contentType.TrimStart().StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase);
@@ -303,13 +470,10 @@ public static class PxarEndpoints
             feature.MaxRequestBodySize = max;
     }
 
-    private static IResult TooLarge() =>
-        Results.Json(new { error = "body too large" }, statusCode: StatusCodes.Status413PayloadTooLarge);
-
     private static string? ScalarText(JsonElement e) => e.ValueKind switch
     {
         JsonValueKind.String => e.GetString(),
-        JsonValueKind.Number when e.TryGetInt64(out var n) && n >= 0 => n.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        JsonValueKind.Number when e.TryGetInt64(out var n) && n >= 0 => n.ToString(CultureInfo.InvariantCulture),
         _ => null,
     };
 
@@ -323,22 +487,49 @@ public static class PxarEndpoints
         return value is { Length: > 0 and <= MaxRatingKeyDigits } && value.All(char.IsAsciiDigit) ? value : null;
     }
 
-    private static void AddKey(List<string> keys, string? raw)
+    /// <summary>
+    /// Adds a rating key once. A missing or blank value adds nothing and is fine (Tautulli sends an empty
+    /// <c>rating_key</c> for events without an item); anything else that is not a plain decimal id returns false.
+    /// </summary>
+    private static bool TryAddKey(List<string> keys, string? raw)
     {
-        if (Normalize(raw) is { } key && !keys.Contains(key))
+        if (string.IsNullOrWhiteSpace(raw))
+            return true;
+        if (Normalize(raw) is not { } key)
+            return false;
+        if (!keys.Contains(key))
             keys.Add(key);
+        return true;
     }
 
-    private static IResult BadRequest(string message) =>
-        Results.Json(new { error = message }, statusCode: StatusCodes.Status400BadRequest);
-
-    private static IResult Ignored() =>
-        Results.Json(new { queued = false, ignored = true }, statusCode: StatusCodes.Status202Accepted);
-
-    private static IResult PlexFailure(HttpContext ctx, PlexException ex)
+    private static bool TryAddKey(List<string> keys, JsonElement value) => value.ValueKind switch
     {
-        ctx.RequestServices.GetService<ILoggerFactory>()?.CreateLogger(LogCategory)
-            .LogWarning("plex.tv request failed: {Message}", ex.Message);
-        return Results.Json(new { error = "plex.tv request failed" }, statusCode: StatusCodes.Status502BadGateway);
+        JsonValueKind.Null => true,
+        JsonValueKind.String => TryAddKey(keys, value.GetString()),
+        _ => ScalarText(value) is { } text && TryAddKey(keys, text),
+    };
+
+    private static IResult Error(int status, string code, string message) =>
+        Results.Json(new { error = message, code }, statusCode: status);
+
+    private static IResult BadRequest(string code, string message) => Error(StatusCodes.Status400BadRequest, code, message);
+
+    private static IResult InvalidRatingKey() =>
+        BadRequest("invalid_rating_key", $"rating keys must be plain decimal ids of at most {MaxRatingKeyDigits} digits");
+
+    private static IResult Unauthorized() => Error(StatusCodes.Status401Unauthorized, "unauthorized", "unauthorized");
+
+    private static IResult TooLarge() => Error(StatusCodes.Status413PayloadTooLarge, "body_too_large", "body too large");
+
+    private static IResult QueueFull(HttpContext ctx)
+    {
+        ctx.Response.Headers.RetryAfter = QueueFullRetrySeconds.ToString(CultureInfo.InvariantCulture);
+        return Error(StatusCodes.Status429TooManyRequests, "queue_full", "the run queue is full; try again later");
+    }
+
+    private static IResult PlexFailure(ILoggerFactory loggers, PlexException ex)
+    {
+        loggers.CreateLogger(LogCategory).LogWarning("plex.tv request failed: {Message}", ex.Message);
+        return Error(StatusCodes.Status502BadGateway, "plex_unavailable", "plex.tv request failed");
     }
 }

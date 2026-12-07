@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -13,10 +12,11 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
+using Shoko.Plugin.PlexReconciler.Storage;
 using Shoko.Plugin.PlexReconciler.Web;
-using Microsoft.AspNetCore.Routing;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
 
@@ -29,6 +29,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         public string? PollToken { get; set; }
         public bool Fail { get; set; }
         public List<string> StartedWith { get; } = [];
+        public List<long> Polled { get; } = [];
         public List<(string Token, string ClientId)> ResourceCalls { get; } = [];
 
         public Task<PlexPin> StartPinAsync(string clientId, CancellationToken ct = default)
@@ -39,8 +40,11 @@ public sealed class WebEndpointsTests : IAsyncDisposable
             return Task.FromResult(new PlexPin(99, "CODE", PlexOAuthClient.BuildAuthUrl(clientId, "CODE")));
         }
 
-        public Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default) =>
-            Fail ? throw new PlexException("plex.tv GET failed secret-token") : Task.FromResult(PollToken);
+        public Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default)
+        {
+            Polled.Add(pinId);
+            return Fail ? throw new PlexException("plex.tv GET failed secret-token") : Task.FromResult(PollToken);
+        }
 
         public Task<IReadOnlyList<PlexServer>> GetResourcesAsync(string token, string clientId, CancellationToken ct = default)
         {
@@ -69,8 +73,10 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     }
 
     private readonly RunnerHarness _h = new();
+    private readonly TempDirectory _tmp = new();
     private readonly FakeOAuth _oauth = new();
     private readonly PlexReconcilerConfig _config;
+    private readonly ReconcileRunner _runner;
     private readonly ReconcileWorker _worker;
     private readonly FakeSettings _settings;
     private readonly Microsoft.AspNetCore.Builder.WebApplication _app;
@@ -83,12 +89,19 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         _config.PlexSections = [];
         _config.PollMinutes = 15;
         _settings = new FakeSettings(_config);
-        _worker = new ReconcileWorker(_h.Runner, _settings, NullLogger<ReconcileWorker>.Instance);
+        var reports = new ReportWriter(_tmp.File("reports"));
+        _runner = new ReconcileRunner(
+            _h.Plex, _h.Shoko, _h.Shoko, _h.Ledger, reports, _settings, new FixedTime(RunnerHarness.Now),
+            NullLogger<ReconcileRunner>.Instance);
+        _worker = new ReconcileWorker(_runner, _settings, NullLogger<ReconcileWorker>.Instance);
 
         var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<IReconcileSettings>(_settings);
         builder.Services.AddSingleton<IPlexOAuthClient>(_oauth);
+        builder.Services.AddSingleton<PlexLinkService>();
+        builder.Services.AddSingleton(reports);
+        builder.Services.AddSingleton<ReportReader>();
         builder.Services.AddSingleton(_worker);
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", null);
         builder.Services.AddAuthorization(o => o.AddPolicy("Admin", p => p.RequireRole("Admin")));
@@ -105,21 +118,38 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     {
         _client.Dispose();
         await _app.DisposeAsync();
+        _tmp.Dispose();
         _h.Dispose();
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private static HttpRequestMessage Req(HttpMethod method, string url, string? auth = null, HttpContent? content = null)
+    private static HttpRequestMessage Req(
+        HttpMethod method, string url, string? auth = null, HttpContent? content = null, params (string Name, string Value)[] headers)
     {
         var r = new HttpRequestMessage(method, url) { Content = content };
         if (auth is not null)
             r.Headers.Add("X-Test-Auth", auth);
+        foreach (var (name, value) in headers)
+            r.Headers.TryAddWithoutValidation(name, value);
         return r;
     }
 
+    private Task<HttpResponseMessage> Send(
+        HttpMethod method, string url, string? auth = null, HttpContent? content = null, params (string Name, string Value)[] headers) =>
+        _client.SendAsync(Req(method, url, auth, content, headers), Ct);
+
     private static async Task<JsonElement> Json(HttpResponseMessage r) =>
         JsonDocument.Parse(await r.Content.ReadAsStringAsync(Ct)).RootElement.Clone();
+
+    /// <summary>Asserts the status and the stable machine-readable code every JSON error carries beside its text.</summary>
+    private static async Task AssertError(HttpResponseMessage response, HttpStatusCode status, string code)
+    {
+        Assert.Equal(status, response.StatusCode);
+        var body = await Json(response);
+        Assert.Equal(code, body.GetProperty("code").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(body.GetProperty("error").GetString()));
+    }
 
     private static MultipartFormDataContent Form(string payload)
     {
@@ -133,19 +163,81 @@ public sealed class WebEndpointsTests : IAsyncDisposable
 
     private TriggerRequest? Dequeued() => _worker.TryDequeue(out var r) ? r : null;
 
+    /// <summary>Takes every scoped place in the queue with requests too large to merge into.</summary>
+    private void FillTheQueue()
+    {
+        var size = ReconcileWorker.MaxRatingKeysPerRequest;
+        foreach (var apply in new[] { true, false })
+            for (var i = 0; i < ReconcileWorker.MaxQueuedScopedRequests / 2; i++)
+            {
+                var keys = Enumerable.Range(1_000_000 + i * size, size)
+                    .Select(k => k.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
+                Assert.Equal(EnqueueOutcome.Queued, _worker.TryEnqueue(new TriggerRequest(keys, apply, "filler")));
+            }
+    }
+
     // ---- auth endpoints ----
 
+    public static TheoryData<string, string> AuthRoutes => new()
+    {
+        { "POST", "/pxar/auth/plex/start" },
+        { "GET", "/pxar/auth/plex/poll?pinId=99" },
+        { "GET", "/pxar/auth/plex/resources" },
+        { "POST", "/pxar/auth/plex/unlink" },
+    };
+
     [Theory]
-    [InlineData("POST", "/pxar/auth/plex/start")]
-    [InlineData("GET", "/pxar/auth/plex/poll?pinId=1")]
-    [InlineData("GET", "/pxar/auth/plex/resources")]
-    [InlineData("POST", "/pxar/auth/plex/unlink")]
+    [MemberData(nameof(AuthRoutes))]
     public async Task AuthEndpointsRequireAnAdmin(string method, string url)
     {
-        Assert.Equal(HttpStatusCode.Unauthorized,
-            (await _client.SendAsync(Req(new HttpMethod(method), url), Ct)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden,
-            (await _client.SendAsync(Req(new HttpMethod(method), url, "apikey"), Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(new HttpMethod(method), url)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(new HttpMethod(method), url, "apikey")).StatusCode);
+    }
+
+    [Theory]
+    [MemberData(nameof(AuthRoutes))]
+    public async Task AuthEndpointsRefuseAnotherOrigin(string method, string url)
+    {
+        _config.PlexToken = "linked-token";
+        _oauth.PollToken = "attacker-approved-token";
+        foreach (var header in new[]
+                 {
+                     ("Origin", "http://evil.example"),
+                     ("Referer", "http://evil.example/page"),
+                     ("Sec-Fetch-Site", "cross-site"),
+                 })
+        {
+            var response = await Send(new HttpMethod(method), url, "admin", null, header);
+            await AssertError(response, HttpStatusCode.Forbidden, "cross_origin");
+        }
+
+        Assert.Equal("linked-token", _config.PlexToken);
+        Assert.Empty(_oauth.StartedWith);
+        Assert.Empty(_oauth.Polled);
+        Assert.Empty(_oauth.ResourceCalls);
+    }
+
+    [Fact]
+    public async Task AuthEndpointsAcceptTheirOwnOrigin()
+    {
+        var response = await Send(
+            HttpMethod.Post, "/pxar/auth/plex/start", "admin", null,
+            ("Origin", "http://localhost"), ("Referer", "http://localhost/pxar"), ("Sec-Fetch-Site", "same-origin"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AuthResponsesAreNeverCached()
+    {
+        var started = await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
+        var pending = await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin");
+        var badPin = await Send(HttpMethod.Get, "/pxar/auth/plex/poll", "admin");
+        var notLinked = await Send(HttpMethod.Get, "/pxar/auth/plex/resources", "admin");
+        var unlinked = await Send(HttpMethod.Post, "/pxar/auth/plex/unlink", "admin");
+        var refused = await Send(HttpMethod.Post, "/pxar/auth/plex/unlink", "admin", null, ("Origin", "http://evil.example"));
+
+        foreach (var response in new[] { started, pending, badPin, notLinked, unlinked, refused })
+            Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
     }
 
     [Fact]
@@ -153,7 +245,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     {
         _config.PlexClientIdentifier = "persisted-id";
 
-        var response = await _client.SendAsync(Req(HttpMethod.Post, "/pxar/auth/plex/start", "admin"), Ct);
+        var response = await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await Json(response);
@@ -168,7 +260,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     {
         _config.PlexClientIdentifier = "";
 
-        var response = await _client.SendAsync(Req(HttpMethod.Post, "/pxar/auth/plex/start", "admin"), Ct);
+        var response = await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.True(Guid.TryParse(_config.PlexClientIdentifier, out _));
@@ -178,29 +270,52 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task PollReportsPendingThenPersistsTheTokenWhenLinked()
     {
-        var pending = await _client.SendAsync(Req(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin"), Ct);
+        await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
+
+        var pending = await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin");
         Assert.False((await Json(pending)).GetProperty("linked").GetBoolean());
         Assert.Equal("", _config.PlexToken);
 
         _oauth.PollToken = "plex-auth-token";
-        var linked = await _client.SendAsync(Req(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin"), Ct);
+        var linked = await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin");
         Assert.True((await Json(linked)).GetProperty("linked").GetBoolean());
         Assert.Equal("plex-auth-token", _config.PlexToken);
     }
 
+    [Theory]
+    [InlineData(false, 99)]
+    [InlineData(true, 12345)]
+    public async Task PollForAPinThisServerDidNotStartIsRefusedWithoutAskingPlex(bool started, long pinId)
+    {
+        if (started)
+            await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
+        _oauth.PollToken = "attacker-approved-token";
+
+        var response = await Send(HttpMethod.Get, $"/pxar/auth/plex/poll?pinId={pinId}", "admin");
+
+        await AssertError(response, HttpStatusCode.Conflict, "unknown_pin");
+        Assert.Equal("", _config.PlexToken);
+        Assert.Empty(_oauth.Polled);
+    }
+
     [Fact]
     public async Task PollWithoutAPinIdIsABadRequest() =>
-        Assert.Equal(HttpStatusCode.BadRequest,
-            (await _client.SendAsync(Req(HttpMethod.Get, "/pxar/auth/plex/poll", "admin"), Ct)).StatusCode);
+        await AssertError(await Send(HttpMethod.Get, "/pxar/auth/plex/poll", "admin"), HttpStatusCode.BadRequest, "pin_id_required");
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-3")]
+    public async Task PollWithANonPositivePinIdIsABadRequest(string pinId) =>
+        await AssertError(
+            await Send(HttpMethod.Get, $"/pxar/auth/plex/poll?pinId={pinId}", "admin"), HttpStatusCode.BadRequest, "pin_id_required");
 
     [Fact]
     public async Task ResourcesNeedALinkedAccountAndListServers()
     {
-        Assert.Equal(HttpStatusCode.Conflict,
-            (await _client.SendAsync(Req(HttpMethod.Get, "/pxar/auth/plex/resources", "admin"), Ct)).StatusCode);
+        await AssertError(await Send(HttpMethod.Get, "/pxar/auth/plex/resources", "admin"), HttpStatusCode.Conflict, "not_linked");
 
         _config.PlexToken = "linked-token";
-        var response = await _client.SendAsync(Req(HttpMethod.Get, "/pxar/auth/plex/resources", "admin"), Ct);
+        var response = await Send(HttpMethod.Get, "/pxar/auth/plex/resources", "admin");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var server = (await Json(response)).GetProperty("servers")[0];
@@ -212,14 +327,35 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task UnlinkClearsTheToken()
+    public async Task UnlinkClearsTheTokenAndThePendingPin()
     {
         _config.PlexToken = "linked-token";
+        await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
 
-        var response = await _client.SendAsync(Req(HttpMethod.Post, "/pxar/auth/plex/unlink", "admin"), Ct);
+        var response = await Send(HttpMethod.Post, "/pxar/auth/plex/unlink", "admin");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False((await Json(response)).GetProperty("linked").GetBoolean());
         Assert.Equal("", _config.PlexToken);
+        await AssertError(await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin"), HttpStatusCode.Conflict, "unknown_pin");
+    }
+
+    [Fact]
+    public async Task UpstreamPlexFailuresAre502WithoutLeakingDetails()
+    {
+        _config.PlexToken = "linked-token";
+        _oauth.Fail = true;
+        var start = await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
+        _oauth.Fail = false;
+        await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
+        _oauth.Fail = true;
+        var poll = await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin");
+
+        foreach (var response in new[] { start, poll })
+        {
+            Assert.DoesNotContain("secret-token", await response.Content.ReadAsStringAsync(Ct));
+            await AssertError(response, HttpStatusCode.BadGateway, "plex_unavailable");
+        }
     }
 
     // ---- Plex Pass webhook ----
@@ -227,10 +363,12 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task ScrobbleWebhookEnqueuesAScopedApplyRun()
     {
-        var response = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "555", 4))), Ct);
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "555", 4)));
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var body = await Json(response);
+        Assert.True(body.GetProperty("queued").GetBoolean());
+        Assert.False(body.GetProperty("coalesced").GetBoolean());
         var queued = Dequeued();
         Assert.NotNull(queued);
         Assert.Equal(["555"], queued.RatingKeys);
@@ -240,12 +378,48 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task NonScrobbleEventsAreAcceptedButIgnored()
+    public async Task WebhookAcceptsTheTokenAsAHeader()
     {
-        var response = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.play", "555", 4))), Ct);
+        var response = await Send(
+            HttpMethod.Post, "/pxar/webhook/plex", null, Form(Scrobble("media.scrobble", "555", 4)), ("X-Pxar-Token", Token));
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(["555"], Dequeued()!.RatingKeys);
+    }
+
+    [Fact]
+    public async Task ARepeatedScrobbleIsAcceptedAsCoalesced()
+    {
+        await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "555", 4)));
+        var again = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "555", 4)));
+
+        Assert.Equal(HttpStatusCode.Accepted, again.StatusCode);
+        var body = await Json(again);
+        Assert.False(body.GetProperty("queued").GetBoolean());
+        Assert.True(body.GetProperty("coalesced").GetBoolean());
+        Assert.Equal(["555"], Dequeued()!.RatingKeys);
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task WebhookAnswers429WhenTheQueueIsFull()
+    {
+        FillTheQueue();
+
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "555", 4)));
+
+        await AssertError(response, HttpStatusCode.TooManyRequests, "queue_full");
+        Assert.NotNull(response.Headers.RetryAfter);
+        Assert.Equal(ReconcileWorker.MaxQueuedScopedRequests, _worker.Status.QueuedRequests);
+    }
+
+    [Fact]
+    public async Task NonScrobbleEventsAreAcceptedButIgnored()
+    {
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.play", "555", 4)));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.True((await Json(response)).GetProperty("ignored").GetBoolean());
         Assert.Null(Dequeued());
     }
 
@@ -254,13 +428,11 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     {
         _config.PlexSections = [4];
 
-        var other = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "1", 9))), Ct);
+        var other = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "1", 9)));
         Assert.Equal(HttpStatusCode.Accepted, other.StatusCode);
         Assert.Null(Dequeued());
 
-        var mine = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "2", 4))), Ct);
+        var mine = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "2", 4)));
         Assert.Equal(HttpStatusCode.Accepted, mine.StatusCode);
         Assert.Equal(["2"], Dequeued()!.RatingKeys);
     }
@@ -271,36 +443,49 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     public async Task WebhookRejectsAMissingOrWrongToken(string token)
     {
         var url = token.Length == 0 ? "/pxar/webhook/plex" : $"/pxar/webhook/plex?token={token}";
-        var response = await _client.SendAsync(
-            Req(HttpMethod.Post, url, content: Form(Scrobble("media.scrobble", "555", 4))), Ct);
+        var response = await Send(HttpMethod.Post, url, content: Form(Scrobble("media.scrobble", "555", 4)));
 
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        await AssertError(response, HttpStatusCode.Unauthorized, "unauthorized");
+        Assert.Null(Dequeued());
+    }
+
+    [Theory]
+    [InlineData("/pxar/webhook/plex")]
+    [InlineData("/pxar/webhook/plex?token=")]
+    [InlineData("/pxar/webhook/plex?token=anything")]
+    public async Task WebhookWithNoConfiguredTokenIsDisabled(string url)
+    {
+        _config.WebhookToken = "";
+
+        var response = await Send(HttpMethod.Post, url, content: Form(Scrobble("media.scrobble", "7", 4)));
+
+        await AssertError(response, HttpStatusCode.Unauthorized, "unauthorized");
         Assert.Null(Dequeued());
     }
 
     [Fact]
-    public async Task WebhookWithNoConfiguredTokenIsOpen()
+    public async Task RepeatedOrConflictingWebhookTokensAreNotAuthorized()
     {
-        _config.WebhookToken = "";
+        var repeatedQuery = await Send(
+            HttpMethod.Post, $"/pxar/webhook/plex?token=wrong&token={Token}", content: Form(Scrobble("media.scrobble", "555", 4)));
+        var conflicting = await Send(
+            HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", null, Form(Scrobble("media.scrobble", "555", 4)), ("X-Pxar-Token", "wrong"));
 
-        var response = await _client.SendAsync(
-            Req(HttpMethod.Post, "/pxar/webhook/plex", content: Form(Scrobble("media.scrobble", "7", 4))), Ct);
-
-        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        Assert.Equal(["7"], Dequeued()!.RatingKeys);
+        Assert.Equal(HttpStatusCode.Unauthorized, repeatedQuery.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, conflicting.StatusCode);
+        Assert.Null(Dequeued());
     }
 
     [Theory]
-    [InlineData("not json")]
-    [InlineData("[1,2]")]
-    [InlineData("{\"event\":\"media.scrobble\"}")]
-    [InlineData("{\"event\":\"media.scrobble\",\"Metadata\":{\"ratingKey\":\"abc\"}}")]
-    public async Task MalformedPayloadsAreRejected(string payload)
+    [InlineData("not json", "payload_invalid")]
+    [InlineData("[1,2]", "payload_invalid")]
+    [InlineData("{\"event\":\"media.scrobble\"}", "metadata_missing")]
+    [InlineData("{\"event\":\"media.scrobble\",\"Metadata\":{\"ratingKey\":\"abc\"}}", "rating_key_missing")]
+    public async Task MalformedPayloadsAreRejected(string payload, string code)
     {
-        var response = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload)), Ct);
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload));
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        await AssertError(response, HttpStatusCode.BadRequest, code);
         Assert.Null(Dequeued());
     }
 
@@ -308,12 +493,23 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     public async Task MissingPayloadFieldAndNonFormBodiesAreRejected()
     {
         var empty = new MultipartFormDataContent { { new StringContent("x"), "other" } };
-        Assert.Equal(HttpStatusCode.BadRequest,
-            (await _client.SendAsync(Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: empty), Ct)).StatusCode);
+        await AssertError(
+            await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: empty), HttpStatusCode.BadRequest, "payload_missing");
 
         var json = new StringContent("{}", Encoding.UTF8, "application/json");
-        Assert.Equal(HttpStatusCode.BadRequest,
-            (await _client.SendAsync(Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: json), Ct)).StatusCode);
+        await AssertError(
+            await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: json), HttpStatusCode.BadRequest, "multipart_required");
+    }
+
+    [Fact]
+    public async Task ATruncatedMultipartBodyIsABadRequest()
+    {
+        var content = new StringContent("--b\r\nContent-Disposition: form-data; name=\"payload\"\r\n\r\n{\"event\":", Encoding.UTF8);
+        content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse("multipart/form-data; boundary=b");
+
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: content);
+
+        await AssertError(response, HttpStatusCode.BadRequest, "malformed_form");
     }
 
     // ---- Tautulli trigger ----
@@ -323,45 +519,51 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task TriggerWithRepeatedQueryKeysIsScoped()
     {
-        var response = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=10&rating_key=11&rating_key=10"), Ct);
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=10&rating_key=11&rating_key=10");
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var body = await Json(response);
         Assert.True(body.GetProperty("queued").GetBoolean());
+        Assert.False(body.GetProperty("coalesced").GetBoolean());
         Assert.Equal("scoped", body.GetProperty("scope").GetString());
+        Assert.True(body.GetProperty("apply").GetBoolean());
+        Assert.Equal(["10", "11"], body.GetProperty("ratingKeys").EnumerateArray().Select(k => k.GetString()));
         var queued = Dequeued()!;
         Assert.Equal(["10", "11"], queued.RatingKeys);
         Assert.True(queued.Apply);
-        Assert.Equal("tautulli", queued.Source);
+        Assert.Equal("trigger_token", queued.Source);
+    }
+
+    [Fact]
+    public async Task TriggerAcceptsTheTokenAsAHeader()
+    {
+        var response = await Send(HttpMethod.Post, "/pxar/trigger?rating_key=5", null, null, ("X-Pxar-Token", Token));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal("trigger_token", Dequeued()!.Source);
     }
 
     [Fact]
     public async Task TriggerAcceptsJsonRatingKeyStringOrNumberAndRatingKeys()
     {
-        await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=1", content: JsonBody("""{"rating_key":"2","rating_keys":[3,"4"]}""")), Ct);
+        await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=1", content: JsonBody("""{"rating_key":"2","rating_keys":[3,"4"]}"""));
         Assert.Equal(["1", "2", "3", "4"], Dequeued()!.RatingKeys);
 
-        await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: JsonBody("""{"rating_key":42}""")), Ct);
+        await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: JsonBody("""{"rating_key":42}"""));
         Assert.Equal(["42"], Dequeued()!.RatingKeys);
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    [InlineData("not json")]
-    [InlineData("[1]")]
+    [InlineData("{}")]
     [InlineData("""{"rating_key":""}""")]
-    [InlineData("""{"rating_key":"12abc"}""")]
-    [InlineData("""{"rating_key":-5}""")]
-    [InlineData("""{"rating_key":true}""")]
-    [InlineData("""{"rating_key":"123456789012345678901"}""")]
-    public async Task EmptyOrInvalidBodiesTriggerAFullRun(string? body)
+    [InlineData("""{"rating_key":null}""")]
+    [InlineData("""{"title":"something else"}""")]
+    public async Task NoBodyOrNoRatingKeyTriggersAFullRun(string? body)
     {
         var content = body is null ? null : JsonBody(body);
-        var response = await _client.SendAsync(Req(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: content), Ct);
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=", content: content);
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Equal("full", (await Json(response)).GetProperty("scope").GetString());
@@ -370,47 +572,182 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         Assert.True(queued.Apply);
     }
 
-    [Fact]
-    public async Task TriggerAcceptsTheApiKeyIdentityWithoutAToken()
+    [Theory]
+    [InlineData("not json", "invalid_json")]
+    [InlineData("{\"rating_key\":", "invalid_json")]
+    [InlineData("[1]", "invalid_body")]
+    [InlineData("\"5\"", "invalid_body")]
+    [InlineData("""{"rating_key":"12abc"}""", "invalid_rating_key")]
+    [InlineData("""{"rating_key":-5}""", "invalid_rating_key")]
+    [InlineData("""{"rating_key":1.5}""", "invalid_rating_key")]
+    [InlineData("""{"rating_key":true}""", "invalid_rating_key")]
+    [InlineData("""{"rating_key":{"id":5}}""", "invalid_rating_key")]
+    [InlineData("""{"rating_key":"123456789012345678901"}""", "invalid_rating_key")]
+    [InlineData("""{"rating_keys":"5"}""", "invalid_rating_key")]
+    [InlineData("""{"rating_keys":["5","x"]}""", "invalid_rating_key")]
+    [InlineData("""{"rating_key":"5","rating_keys":[7,-1]}""", "invalid_rating_key")]
+    public async Task AMalformedBodyIsRejectedInsteadOfBecomingAFullRun(string body, string code)
     {
-        var response = await _client.SendAsync(Req(HttpMethod.Post, "/pxar/trigger?rating_key=5", "apikey"), Ct);
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: JsonBody(body));
+
+        await AssertError(response, HttpStatusCode.BadRequest, code);
+        Assert.Null(Dequeued());
+    }
+
+    [Theory]
+    [InlineData("rating_key=abc")]
+    [InlineData("rating_key=5&rating_key=abc")]
+    [InlineData("rating_key=-5")]
+    [InlineData("rating_key=123456789012345678901")]
+    public async Task AnInvalidQueryRatingKeyIsRejected(string query)
+    {
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}&{query}");
+
+        await AssertError(response, HttpStatusCode.BadRequest, "invalid_rating_key");
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task TriggerMergesDuplicateKeysAcrossQueryAndBody()
+    {
+        var response = await Send(
+            HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=5&rating_key=5",
+            content: JsonBody("""{"rating_key":"6","rating_keys":["5",7,"7"," 8 "]}"""));
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        Assert.Equal(["5"], Dequeued()!.RatingKeys);
+        Assert.Equal(["5", "6", "7", "8"], Dequeued()!.RatingKeys);
+    }
+
+    [Theory]
+    [InlineData("apply=false", false)]
+    [InlineData("apply=False", false)]
+    [InlineData("apply=true", true)]
+    [InlineData("rating_key=5&apply=false", false)]
+    public async Task TriggerApplyFalseQueuesADryRun(string query, bool apply)
+    {
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}&{query}");
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(apply, (await Json(response)).GetProperty("apply").GetBoolean());
+        Assert.Equal(apply, Dequeued()!.Apply);
+    }
+
+    [Theory]
+    [InlineData("apply=maybe")]
+    [InlineData("apply=")]
+    [InlineData("apply=0")]
+    [InlineData("apply=true&apply=false")]
+    public async Task TriggerRejectsAnApplyValueThatIsNotABoolean(string query)
+    {
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}&{query}");
+
+        await AssertError(response, HttpStatusCode.BadRequest, "invalid_apply");
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task TriggerReportsACoalescedFullRunTruthfully()
+    {
+        var first = await Json(await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}"));
+        var again = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}");
+
+        Assert.True(first.GetProperty("queued").GetBoolean());
+        Assert.Equal(HttpStatusCode.Accepted, again.StatusCode);
+        var body = await Json(again);
+        Assert.False(body.GetProperty("queued").GetBoolean());
+        Assert.True(body.GetProperty("coalesced").GetBoolean());
+        Assert.Equal("full", body.GetProperty("scope").GetString());
+        Assert.NotNull(Dequeued());
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task TriggerAnswers429WhenTheQueueIsFull()
+    {
+        FillTheQueue();
+
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=5");
+
+        await AssertError(response, HttpStatusCode.TooManyRequests, "queue_full");
+        Assert.NotNull(response.Headers.RetryAfter);
+        Assert.Equal(ReconcileWorker.MaxQueuedScopedRequests, _worker.Status.QueuedRequests);
+    }
+
+    [Fact]
+    public async Task TriggerRejectsMoreRatingKeysThanARequestMayName()
+    {
+        var keys = Enumerable.Range(1, ReconcileWorker.MaxRatingKeysPerRequest + 1);
+        var atLimit = JsonBody("{\"rating_keys\":[" + string.Join(',', keys.Take(ReconcileWorker.MaxRatingKeysPerRequest)) + "]}");
+        var over = JsonBody("{\"rating_keys\":[" + string.Join(',', keys) + "]}");
+
+        Assert.Equal(HttpStatusCode.Accepted, (await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: atLimit)).StatusCode);
+        Assert.NotNull(Dequeued());
+        await AssertError(
+            await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: over), HttpStatusCode.BadRequest, "too_many_rating_keys");
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task TriggerAcceptsAnAdminApiKeyWithoutAToken()
+    {
+        var response = await Send(HttpMethod.Post, "/pxar/trigger?rating_key=5", "admin");
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var queued = Dequeued()!;
+        Assert.Equal(["5"], queued.RatingKeys);
+        Assert.Equal("trigger_api_key", queued.Source);
+    }
+
+    [Fact]
+    public async Task TriggerRefusesAnAuthenticatedNonAdmin()
+    {
+        var response = await Send(HttpMethod.Post, "/pxar/trigger?rating_key=5", "apikey");
+
+        await AssertError(response, HttpStatusCode.Forbidden, "forbidden");
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task ANonAdminWithTheTokenIsStillATokenCaller()
+    {
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}", "apikey");
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal("trigger_token", Dequeued()!.Source);
     }
 
     [Fact]
     public async Task TriggerWithNeitherApiKeyNorValidTokenIsUnauthorized()
     {
-        Assert.Equal(HttpStatusCode.Unauthorized,
-            (await _client.SendAsync(Req(HttpMethod.Post, "/pxar/trigger?rating_key=5"), Ct)).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized,
-            (await _client.SendAsync(Req(HttpMethod.Post, "/pxar/trigger?rating_key=5&token=nope"), Ct)).StatusCode);
+        await AssertError(await Send(HttpMethod.Post, "/pxar/trigger?rating_key=5"), HttpStatusCode.Unauthorized, "unauthorized");
+        await AssertError(await Send(HttpMethod.Post, "/pxar/trigger?rating_key=5&token=nope"), HttpStatusCode.Unauthorized, "unauthorized");
         Assert.Null(Dequeued());
     }
 
     [Fact]
-    public async Task TriggerWithNoConfiguredTokenOnlyAcceptsTheApiKey()
+    public async Task TriggerWithNoConfiguredTokenOnlyAcceptsAnAdminApiKey()
     {
         _config.WebhookToken = "";
 
-        Assert.Equal(HttpStatusCode.Unauthorized,
-            (await _client.SendAsync(Req(HttpMethod.Post, "/pxar/trigger?rating_key=5&token="), Ct)).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized,
-            (await _client.SendAsync(Req(HttpMethod.Post, "/pxar/trigger?rating_key=5"), Ct)).StatusCode);
-        Assert.Equal(HttpStatusCode.Accepted,
-            (await _client.SendAsync(Req(HttpMethod.Post, "/pxar/trigger?rating_key=5", "apikey"), Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(HttpMethod.Post, "/pxar/trigger?rating_key=5&token=")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(HttpMethod.Post, "/pxar/trigger?rating_key=5")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(HttpMethod.Post, "/pxar/trigger?rating_key=5", "apikey")).StatusCode);
+        Assert.Null(Dequeued());
+        Assert.Equal(HttpStatusCode.Accepted, (await Send(HttpMethod.Post, "/pxar/trigger?rating_key=5", "admin")).StatusCode);
     }
 
     // ---- QA hardening ----
 
-    private sealed class ChunkedContent(string text, string contentType = "application/json") : HttpContent
+    private sealed class ChunkedContent(byte[] bytes) : HttpContent
     {
-        private readonly byte[] _bytes = Encoding.UTF8.GetBytes(text);
+        public ChunkedContent(string text)
+            : this(Encoding.UTF8.GetBytes(text))
+        {
+        }
 
         protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
         {
-            foreach (var chunk in _bytes.Chunk(7))
+            foreach (var chunk in bytes.Chunk(4096))
             {
                 await stream.WriteAsync(chunk);
                 await stream.FlushAsync();
@@ -422,8 +759,6 @@ public sealed class WebEndpointsTests : IAsyncDisposable
             length = 0;
             return false;
         }
-
-        public override string ToString() => contentType;
     }
 
     private static HttpContent Chunked(string json)
@@ -438,7 +773,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     {
         var content = Chunked("""{"rating_key":"77"}""");
         Assert.Null(content.Headers.ContentLength);
-        var response = await _client.SendAsync(Req(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: content), Ct);
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: content);
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Equal(["77"], Dequeued()!.RatingKeys);
@@ -448,36 +783,25 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     public async Task OversizedTriggerBodyIs413ByLengthAndWhenChunked()
     {
         var big = "{\"rating_key\":\"1\",\"pad\":\"" + new string('x', 1024 * 1024 + 10) + "\"}";
-        var sized = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: JsonBody(big)), Ct);
-        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, sized.StatusCode);
-
-        var chunked = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: Chunked(big)), Ct);
-        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, chunked.StatusCode);
+        await AssertError(
+            await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: JsonBody(big)),
+            HttpStatusCode.RequestEntityTooLarge, "body_too_large");
+        await AssertError(
+            await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: Chunked(big)),
+            HttpStatusCode.RequestEntityTooLarge, "body_too_large");
         Assert.Null(Dequeued());
-    }
-
-    [Fact]
-    public async Task TriggerMixesValidInvalidAndDuplicateKeysAcrossQueryAndBody()
-    {
-        var response = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=5&rating_key=abc&rating_key=5",
-                content: JsonBody("""{"rating_key":"6","rating_keys":["5","x",7,-1,"7",true]}""")), Ct);
-
-        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        Assert.Equal(["5", "6", "7"], Dequeued()!.RatingKeys);
     }
 
     [Fact]
     public async Task RepeatedTokenQueryValuesAreNotAuthorized()
     {
-        var response = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/trigger?token=wrong&token={Token}"), Ct);
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token=wrong&token={Token}");
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Null(Dequeued());
-        var none = await _client.SendAsync(Req(HttpMethod.Post, "/pxar/trigger?token=wrong&token=also-wrong"), Ct);
+        var none = await Send(HttpMethod.Post, "/pxar/trigger?token=wrong&token=also-wrong");
         Assert.Equal(HttpStatusCode.Unauthorized, none.StatusCode);
+        var both = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}&token={Token}");
+        Assert.Equal(HttpStatusCode.Unauthorized, both.StatusCode);
     }
 
     [Theory]
@@ -489,8 +813,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     {
         _config.PlexSections = [4];
         var payload = "{\"event\":\"media.scrobble\",\"Metadata\":{\"ratingKey\":\"9\",\"librarySectionID\":" + sectionJson + "}}";
-        var response = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload)), Ct);
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload));
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Equal(queued, Dequeued() is not null);
@@ -501,30 +824,57 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     {
         _config.PlexSections = [4];
         var payload = "{\"event\":\"media.scrobble\",\"Metadata\":{\"ratingKey\":\"9\"}}";
-        var response = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload)), Ct);
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload));
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Null(Dequeued());
     }
 
+    private static MultipartFormDataContent FormWithThumb(int thumbBytes)
+    {
+        var form = Form(Scrobble("media.scrobble", "555", 4));
+        var jpeg = new ByteArrayContent(Enumerable.Range(0, thumbBytes).Select(i => (byte)(i * 31)).ToArray());
+        jpeg.Headers.ContentType = new("image/jpeg");
+        form.Add(jpeg, "thumb", "poster.jpg");
+        return form;
+    }
+
     [Fact]
     public async Task WebhookAcceptsABinaryThumbPartAndRejectsOversizedBodies()
     {
-        var form = Form(Scrobble("media.scrobble", "555", 4));
-        var jpeg = new ByteArrayContent(Enumerable.Range(0, 300 * 1024).Select(i => (byte)(i * 31)).ToArray());
-        jpeg.Headers.ContentType = new("image/jpeg");
-        form.Add(jpeg, "thumb", "poster.jpg");
-        var response = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: form), Ct);
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: FormWithThumb(300 * 1024));
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Equal(["555"], Dequeued()!.RatingKeys);
 
-        var huge = Form(Scrobble("media.scrobble", "555", 4));
-        huge.Add(new ByteArrayContent(new byte[3 * 1024 * 1024]), "thumb", "poster.jpg");
-        var rejected = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: huge), Ct);
-        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, rejected.StatusCode);
+        var rejected = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: FormWithThumb(3 * 1024 * 1024));
+        await AssertError(rejected, HttpStatusCode.RequestEntityTooLarge, "body_too_large");
+        Assert.Null(Dequeued());
+    }
+
+    [Theory]
+    [InlineData(300 * 1024, HttpStatusCode.Accepted)]
+    [InlineData(3 * 1024 * 1024, HttpStatusCode.RequestEntityTooLarge)]
+    public async Task AChunkedWebhookBodyIsMeasuredWhileItIsRead(int thumbBytes, HttpStatusCode expected)
+    {
+        var form = FormWithThumb(thumbBytes);
+        var chunked = new ChunkedContent(await form.ReadAsByteArrayAsync(Ct));
+        chunked.Headers.ContentType = form.Headers.ContentType;
+        Assert.Null(chunked.Headers.ContentLength);
+
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: chunked);
+
+        Assert.Equal(expected, response.StatusCode);
+        Assert.Equal(expected == HttpStatusCode.Accepted, Dequeued() is not null);
+    }
+
+    [Fact]
+    public async Task AnOversizedPayloadFieldIs413()
+    {
+        var payload = "{\"event\":\"media.scrobble\",\"pad\":\"" + new string('x', 300 * 1024) + "\",\"Metadata\":{\"ratingKey\":\"9\"}}";
+
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload));
+
+        await AssertError(response, HttpStatusCode.RequestEntityTooLarge, "body_too_large");
         Assert.Null(Dequeued());
     }
 
@@ -532,36 +882,77 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     public async Task WebhookRejectsUrlEncodedBodies()
     {
         var content = new FormUrlEncodedContent([new("payload", Scrobble("media.scrobble", "555", 4))]);
-        var response = await _client.SendAsync(
-            Req(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: content), Ct);
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: content);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Null(Dequeued());
     }
 
-    [Fact]
-    public async Task UpstreamPlexFailuresAre502WithoutLeakingDetails()
+    // ---- read-only run API ----
+
+    [Theory]
+    [InlineData("/pxar/api/runs")]
+    [InlineData("/pxar/api/runs/20260301T120000Z-abcdef")]
+    public async Task RunApiRequiresAnAdmin(string url)
     {
-        _oauth.Fail = true;
-        _config.PlexToken = "linked-token";
-        foreach (var (method, url) in new[]
-                 {
-                     (HttpMethod.Post, "/pxar/auth/plex/start"),
-                     (HttpMethod.Get, "/pxar/auth/plex/poll?pinId=5"),
-                 })
-        {
-            var response = await _client.SendAsync(Req(method, url, "admin"), Ct);
-            Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
-            Assert.DoesNotContain("secret-token", await response.Content.ReadAsStringAsync(Ct));
-        }
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(HttpMethod.Get, url)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(HttpMethod.Get, url, "apikey")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(HttpMethod.Get, url + "?token=" + Token)).StatusCode);
+    }
+
+    [Fact]
+    public async Task RunApiListsNothingBeforeTheFirstRun()
+    {
+        var response = await Send(HttpMethod.Get, "/pxar/api/runs", "admin");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(0, (await Json(response)).GetProperty("runs").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task RunApiListsRunsAndReturnsOneWithItsRows()
+    {
+        _config.PlexSections = [4];
+        _h.NewWatch();
+        var dry = await _runner.RunAsync(false, ct: Ct);
+        var scoped = await _runner.RunAsync(false, scope: new RunScope(RatingKeys: new HashSet<string> { "rk1" }), ct: Ct);
+
+        var list = await Send(HttpMethod.Get, "/pxar/api/runs", "admin");
+
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        Assert.Equal("no-store", list.Headers.CacheControl?.ToString());
+        var runs = (await Json(list)).GetProperty("runs").EnumerateArray().ToDictionary(r => r.GetProperty("runId").GetString()!);
+        Assert.Equal(new[] { dry.RunId, scoped.RunId }.Order(), runs.Keys.Order());
+        var listed = runs[dry.RunId];
+        Assert.Equal("plan", listed.GetProperty("mode").GetString());
+        Assert.True(listed.GetProperty("full").GetBoolean());
+        Assert.False(runs[scoped.RunId].GetProperty("full").GetBoolean());
+        Assert.Equal("ok", listed.GetProperty("snapshot").GetString());
+        Assert.Equal(1, listed.GetProperty("rows").GetInt32());
+        Assert.Equal(1, listed.GetProperty("counts").GetProperty("dry_run").GetInt32());
+
+        var detail = await Send(HttpMethod.Get, "/pxar/api/runs/" + dry.RunId, "admin");
+
+        Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+        Assert.Equal("no-store", detail.Headers.CacheControl?.ToString());
+        var body = await Json(detail);
+        Assert.Equal(dry.RunId, body.GetProperty("run").GetProperty("runId").GetString());
+        var row = Assert.Single(body.GetProperty("rows").EnumerateArray());
+        Assert.Equal("R2", row.GetProperty("rule").GetString());
+        Assert.Equal("dry_run", row.GetProperty("status").GetString());
+        Assert.Equal("rk1", row.GetProperty("ratingKey").GetString());
+        Assert.Equal("1", row.GetProperty("fileId").GetString());
+        Assert.True(row.TryGetProperty("releaseGroup", out _));
+        Assert.True(row.TryGetProperty("anidbViewdate", out _));
+        Assert.False(row.TryGetProperty("rating_key", out _));
     }
 
     [Theory]
-    [InlineData("0")]
-    [InlineData("-3")]
-    public async Task PollWithANonPositivePinIdIsABadRequest(string pinId) =>
-        Assert.Equal(HttpStatusCode.BadRequest,
-            (await _client.SendAsync(Req(HttpMethod.Get, $"/pxar/auth/plex/poll?pinId={pinId}", "admin"), Ct)).StatusCode);
+    [InlineData("20260301T120000Z-abcdef")]
+    [InlineData("not-a-run-id")]
+    [InlineData("..%2F..%2Fledger")]
+    public async Task RunApiAnswers404ForAnUnknownOrMalformedId(string id) =>
+        await AssertError(await Send(HttpMethod.Get, "/pxar/api/runs/" + id, "admin"), HttpStatusCode.NotFound, "run_not_found");
 
     // ---- healthz ----
 
@@ -599,12 +990,15 @@ public sealed class WebEndpointsTests : IAsyncDisposable
             Heartbeat = DateTimeOffset.UtcNow,
             ConsecutiveFailures = 3,
             LastStatus = "error:PlexException",
+            LastError = "Plex answered 503 for http://plex.internal:32400",
         });
 
         var response = await _client.GetAsync("/pxar/healthz", Ct);
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
-        var body = await Json(response);
+        var text = await response.Content.ReadAsStringAsync(Ct);
+        Assert.DoesNotContain("plex.internal", text); // the anonymous route does not carry the error detail
+        var body = JsonDocument.Parse(text).RootElement;
         Assert.Equal("ok", body.GetProperty("loop").GetString());
         Assert.Equal(3, body.GetProperty("failedRuns").GetInt32());
         Assert.Contains("3 consecutive failed runs", body.GetProperty("unhealthy").GetString());
@@ -672,5 +1066,26 @@ public sealed class PxarHealthTests
         var three = PxarHealth.Evaluate(Beating(TimeSpan.Zero) with { ConsecutiveFailures = 3, LastStatus = "failed" }, 15, Now);
         Assert.False(three.Ok);
         Assert.Equal("3 consecutive failed runs (last: failed)", three.Unhealthy);
+    }
+
+    [Theory]
+    [InlineData(SnapshotState.Ok, "ok")]
+    [InlineData(SnapshotState.Stale, "stale")]
+    [InlineData(SnapshotState.Unavailable, "unavailable")]
+    public void TheSnapshotIsReportedByItsWireValue(SnapshotState state, string expected)
+    {
+        var run = new RunResult("20260101T120000Z-abcdef", new Dictionary<string, int>(), "/tmp/r.csv", state);
+        Assert.Equal(state.Value(), expected);
+        Assert.Equal(expected, PxarHealth.Evaluate(Beating(TimeSpan.Zero) with { LastRun = run }, 15, Now).Snapshot);
+    }
+
+    [Fact]
+    public void ANotConfiguredWorkerIsHealthyAndSaysSo()
+    {
+        var report = PxarHealth.Evaluate(
+            Beating(TimeSpan.Zero) with { LastStatus = WorkerStatus.NotConfigured, LastRunAt = Now }, 15, Now);
+        Assert.True(report.Ok);
+        Assert.Equal("not_configured", report.Status);
+        Assert.Null(report.Snapshot);
     }
 }

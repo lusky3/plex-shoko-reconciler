@@ -106,6 +106,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         builder.Services.AddSingleton<IReconcileSettings>(settings);
         builder.Services.AddSingleton<IPlexOAuthClient>(_oauth);
         builder.Services.AddSingleton<IPlexClient>(_plex);
+        builder.Services.AddSingleton<PlexLinkService>();
         builder.Services.AddSingleton<IShokoSnapshotReader>(_h.Shoko);
         builder.Services.AddSingleton(_worker);
         builder.Services.AddSingleton(_ledger);
