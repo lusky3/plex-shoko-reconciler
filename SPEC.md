@@ -1,298 +1,394 @@
-# Implementation Plan: `Shoko.Plugin.PlexReconciler` (PXAR as an Official Shoko 6 Plugin)
+# Design: `Shoko.Plugin.PlexReconciler`
 
-## 1. Goal & Scope
+This document describes how the plugin behaves. It is kept in line with the code; where the two disagree, the code and its tests win and this document needs fixing.
 
-Convert **PXAR (`plex-anidb-reconciler`)** from a standalone Python 3.14 Docker container into an official **Shoko Server 6 (`.NET 10`) plugin** built on `ShokoAnime/Plugin-Template` and `Shoko.Abstractions`.
+## 1. Purpose and scope
 
-The plugin must preserve **all** of PXAR's reconciliation semantics and safety guarantees while making the Shoko/AniDB side native in-process, adding **Plex OAuth PIN linking**, exposing **settings in Shoko's Settings UI**, embedding **PXAR's read-only Web UI** inside Shoko's Web UI (`PluginPage`), and maintaining full compatibility with both **Plex (Plex Pass webhooks)** and **Tautulli** (`/trigger`).
+`Shoko.Plugin.PlexReconciler` is a Shoko Server 6 plugin (.NET 10, `Shoko.Abstractions` 6) that reconciles watch state between a Plex Media Server and the AniDB MyList that Shoko manages. It replaces PXAR (`plex-anidb-reconciler`), a standalone Python container, and keeps PXAR's rules and reason strings. Its report format and ledger schema are PXAR's with columns appended. "PXAR" remains the short name in URLs (`/pxar/...`).
 
-### Non-Goals
+What the plugin does:
 
-- Shoko 5.x compatibility (`Shoko.Abstractions` v6 / `.NET 10` targets Shoko 6+).
-- Coupling to `Shoko.Server` internals or `Shoko.Plugin.LegacyPlex` (the plugin uses `Shoko.Abstractions` only and implements its own Plex OAuth PIN flow).
-- Marking anything unwatched in Plex or AniDB, or overwriting an existing AniDB/Shoko watched timestamp.
+- Reads Shoko's files and the AniDB MyList in-process through `Shoko.Abstractions`, and reads episodes and play history from Plex over HTTP.
+- Marks a Plex item played when AniDB has its episodes as watched (R1).
+- Saves a watch date on the exact Shoko file when Plex shows a play that AniDB doesn't have (R2, and R2b for a re-watch of a different release).
+- Reports anything it can't decide (R4) and writes nothing for it.
+- Links to a Plex account with the plex.tv PIN flow.
+- Exposes its settings in Shoko's settings page and an admin UI as a page inside Shoko's Web UI. The admin UI starts runs and links or unlinks Plex; it is not read-only.
+- Accepts Plex webhooks and a Tautulli-compatible trigger.
 
----
+Guarantees that hold everywhere:
 
-## 2. Repository & Project Layout
+- Nothing is ever marked unwatched on Plex, Shoko or AniDB.
+- A watch date that Shoko already has is never overwritten.
+- A dry run never writes to Plex or Shoko.
 
-Initialize from `ShokoAnime/Plugin-Template`:
+### Non-goals
+
+- Shoko 5.x.
+- Coupling to `Shoko.Server` internals or to `Shoko.Plugin.LegacyPlex`. The plugin uses `Shoko.Abstractions` only and has its own Plex link flow.
+- Writing to AniDB directly. The plugin saves Shoko user data; syncing that to AniDB is Shoko's concern.
+
+## 2. Repository layout
 
 ``` text
-Shoko.Plugin.PlexReconciler/
-├── .config/dotnet-tools.json
-├── .github/workflows/release.yml       # Plugin-Template release workflow -> metadata branch
+.
+├── .config/dotnet-tools.json            # shoko-build (Shoko.BuildTools)
+├── .github/workflows/                   # ci.yml, release.yml, factory-*.yml
 ├── global.json
-├── manifest.json                       # Matching GUID with Plugin.ID
+├── manifest.json                        # id matches Plugin.PluginId
 ├── Shoko.Plugin.PlexReconciler.slnx
+├── specs/                               # per-change specifications
+├── docs/factory.md                      # the agent workflows
 └── source/
     ├── Shoko.Plugin.PlexReconciler/
     │   ├── Shoko.Plugin.PlexReconciler.csproj   # net10.0, Shoko.Abstractions, Shoko.BuildTools.Targets, Microsoft.Data.Sqlite
-    │   ├── Plugin.cs                            # IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration, IPluginApplicationRegistration
+    │   ├── Plugin.cs                            # entry point, service and route registration
     │   ├── Config/
-    │   │   └── PlexReconcilerConfig.cs          # IPluginConfiguration, IVisibleConfiguration
+    │   │   └── PlexReconcilerConfig.cs          # settings, validation, IReconcileSettings
     │   ├── Domain/
-    │   │   ├── Models.cs                        # MyListSnapshotEntry, ShokoVideoEntry, PlexItem, Action, Outcome, RunMeta, etc.
-    │   │   ├── PathMatcher.cs                   # PATH_MAP prefix-boundary matching + dirname/filename fallback
-    │   │   └── ReconcilePlanner.cs              # Pure decision engine (R1, R2, R2b, R4, WatchState)
+    │   │   ├── EquatableArray.cs                # immutable array with value equality
+    │   │   ├── Models.cs                        # ShokoVideoEntry, PlexItem, ReconcileAction, Outcome, RunMeta, enums and wire values
+    │   │   ├── MyListIndex.cs                   # lookups over the MyList snapshot, SnapshotFreshness
+    │   │   ├── PathMatcher.cs                   # path map and Plex path to Shoko file lookup
+    │   │   ├── Reasons.cs                       # reason and detail strings
+    │   │   └── ReconcilePlanner.cs              # WatchState and the pure decision engine
     │   ├── Plex/
-    │   │   ├── PlexClient.cs                    # Plex HTTP API (/library/sections, /all, /history/all, /:/scrobble)
-    │   │   └── PlexOAuthClient.cs               # plex.tv/api/v2/pins & plex.tv/api/v2/resources
-    │   ├── Shoko/
-    │   │   ├── ShokoSnapshotReader.cs           # IVideoService + IMylistService adapter
-    │   │   └── ShokoWatchWriter.cs              # IUserDataService read/write adapter
-    │   ├── Storage/
-    │   │   ├── LedgerStore.cs                   # SQLite ledger (pending R1 rows, before/after audit JSON)
-    │   │   └── ReportWriter.cs                  # Atomic .json + .csv + .html reports + pruning
+    │   │   ├── IPlexClient.cs                   # IPlexClient, PlexSection, PlexException
+    │   │   ├── IPlexOAuthClient.cs              # IPlexOAuthClient and its records
+    │   │   ├── PlexClient.cs                    # Plex Media Server HTTP client
+    │   │   ├── PlexHeaders.cs                   # header value check
+    │   │   ├── PlexOAuthClient.cs               # plex.tv PINs and resources
+    │   │   └── PlexServiceCollectionExtensions.cs  # HttpClient registration
     │   ├── Runtime/
-    │   │   ├── ReconcileRunner.cs               # Plan / Apply orchestration, MaxWrites, pre-write re-checks
-    │   │   └── ReconcileWorker.cs               # BackgroundService (PeriodicTimer + Channel<TriggerRequest> + VideoUserDataSaved)
+    │   │   ├── ReconcileRunner.cs               # one run: read, plan, write under the cap, report
+    │   │   ├── ReconcileWorker.cs               # background loop, bounded queue, WorkerStatus
+    │   │   └── RunModels.cs                     # RunScope, RunResult, TriggerRequest
+    │   ├── Shoko/
+    │   │   ├── IShokoPorts.cs                   # IShokoSnapshotReader, IShokoWatchWriter, ShokoSnapshot, ShokoException
+    │   │   ├── ShokoSnapshotReader.cs           # IVideoService + IMylistService adapter
+    │   │   ├── ShokoTime.cs                     # Shoko DateTime to UTC
+    │   │   └── ShokoWatchWriter.cs              # IUserDataService adapter
+    │   ├── Storage/
+    │   │   ├── LedgerStore.cs                   # SQLite ledger
+    │   │   ├── LedgerUnavailableException.cs
+    │   │   ├── PythonJson.cs                    # JSON as Python's json.dumps(sort_keys=True) writes it
+    │   │   ├── ReportReader.cs                  # reads reports for the UI and the run API
+    │   │   └── ReportWriter.cs                  # CSV, run meta and HTML reports, pruning
     │   └── Web/
-    │       ├── PxarEndpoints.cs                 # Minimal API / controller routes under /pxar/*
-    │       └── PxarHtmlRenderer.cs              # Server-rendered HTML pages (Status, Runs, Reported, Ledger)
-    └── Shoko.Plugin.PlexReconciler.Tests/
-        ├── Shoko.Plugin.PlexReconciler.Tests.csproj   # xUnit, Moq
-        ├── PathMatcherTests.cs
-        ├── ReconcilePlannerTests.cs
-        ├── LedgerStoreTests.cs
-        ├── ReportWriterTests.cs
-        ├── PlexClientTests.cs
-        ├── PlexOAuthClientTests.cs
-        ├── ReconcileRunnerTests.cs
-        ├── ScenarioTests.cs
-        └── WebEndpointsTests.cs
+    │       ├── LimitedReadStream.cs             # request body size limit
+    │       ├── PlexLinkService.cs               # the pending PIN and the stored link
+    │       ├── PxarEndpoints.cs                 # JSON routes: link, webhook, trigger, run API, health
+    │       ├── PxarHealth.cs                    # the /pxar/healthz verdict
+    │       ├── PxarHtmlRenderer.cs              # HTML for the admin pages
+    │       ├── PxarUiEndpoints.cs               # admin page routes
+    │       ├── SameOrigin.cs                    # cross-site request check
+    │       └── TokenGuard.cs                    # shared-secret check
+    └── Shoko.Plugin.PlexReconciler.Tests/       # one test file per production type, plus ScenarioTests and RunnerHarness
 ```
 
----
+The repository root also holds the TypeScript tooling of the template it was created from (`package.json`, `scripts/factory-guardrails.mjs`, `src/`, `tests/`); see `docs/factory.md`.
 
-## 3. Plugin Entrypoint & Shoko DI / Lifecycle
+## 3. Plugin entry point and wiring
 
-### `Plugin.cs`
+`Plugin` implements `IPlugin<PlexReconcilerConfig>`, `IPluginServiceRegistration` and `IPluginApplicationRegistration`.
 
-Implements:
+- It has a public parameterless constructor and holds no state, because Shoko instantiates it twice (discovery, then load).
+- `ID` is `Plugin.PluginId` and must match `id` in `manifest.json`. CI and the release workflow check this.
+- `Name` is "Plex AniDB Reconciler".
+- `GetPages()` returns one `PluginPage`: name "Plex AniDB Reconciler", URL `/pxar`, `CanEmbed = true`, `Visibility = PluginPageVisibility.Admin`.
 
-- `IPlugin<PlexReconcilerConfig>`
-- `IPluginServiceRegistration`
-- `IPluginApplicationRegistration`
+Service registration (`RegisterServices(IServiceCollection, IApplicationPaths)`):
 
-Key requirements from `Shoko.Abstractions`:
+- The data directory is `<applicationPaths.DataPath>/plugins/<PluginId>/` and is created at registration.
+- `IReconcileSettings` reads the live Shoko-managed configuration through `ConfigurationProvider<PlexReconcilerConfig>`, so a settings change applies to the next run without a restart (the poll interval is the exception, see section 5.6).
+- `IPlexClient` uses a named `HttpClient` with no client timeout; `PlexClient` applies its own per-request timeouts, 60 seconds for reads and 25 seconds for the scrobble write. Its connection details (URL, token, client identifier) are read from the settings on every request.
+- `IPlexOAuthClient` is a typed `HttpClient` for `https://plex.tv/` with a 30 second timeout.
+- Neither client follows redirects, so the `X-Plex-Token` header can't be carried to another host. A 3xx answer is a `PlexException`.
+- Singletons: `LedgerStore` (`ledger.sqlite` in the data directory), `ReportWriter` (`reports/` in the data directory, keeping 200 runs), `ReportReader`, `ShokoSnapshotReader`, `ShokoWatchWriter`, `ReconcileRunner`, `ReconcileWorker` (also registered as the hosted service) and `PlexLinkService`.
 
-- `Plugin` must have a **public parameterless constructor** (Shoko instantiates it twice during discovery/load).
-- `ID` (`Guid`) must match `manifest.json`.
-- `Name`: `"Plex AniDB Reconciler"`.
-- `EmbeddedIconResourceName` / `EmbeddedThumbnailResourceName`: optional embedded SVG/PNG resources.
-- `IPluginServiceRegistration.RegisterServices(IServiceCollection services, IApplicationPaths paths)`:
-  - Register `PluginPaths<Plugin>` (or use `applicationPaths` + `IPluginManager` to resolve `<Data>/plugins/<PluginId>/`).
-  - Register `HttpClient`s via `IHttpClientFactory` (`PlexClient`, `PlexOAuthClient`) with separate timeouts:
-    - Planning reads: `60s`
-    - Write path (`/:/scrobble`): `25s`
-  - Register singletons: `LedgerStore`, `ReportWriter`, `ShokoSnapshotReader`, `ShokoWatchWriter`, `ReconcileRunner`, `ReconcileWorker` (and `IHostedService` forwarding to `ReconcileWorker`).
-- `Setup(IServiceProvider sp)`:
-  - Subscribe to `IUserDataService.VideoUserDataSaved` if `EnableR1EventTrigger` is enabled, queuing a `TriggerRequest` into `ReconcileWorker` when a video is marked watched in Shoko.
-- `IPluginApplicationRegistration.RegisterServices(IApplicationBuilder app, IApplicationPaths paths)`:
-  - Map `/pxar/*` endpoints (see Section 6).
-- `GetPages()`:
-  - Return a single `PluginPage`:
+Route registration (`RegisterServices(IApplicationBuilder, IApplicationPaths)`) maps the JSON routes (`MapPxarEndpoints`) and the admin pages (`MapPxarUiEndpoints`).
 
-    ``` csharp
-    new PluginPage
-    {
-        Name = "Plex Reconciler",
-        Url = "/pxar",
-        CanEmbed = true,
-        Visibility = PluginPageVisibility.Admin,
-    }
-    ```
-
----
+`Setup` always subscribes to `IUserDataService.VideoUserDataSaved`. The handler checks the settings on every event: when `EnableR1EventTrigger` is on, the saved data is watched, and the save is not the plugin's own (`ShokoWatchWriter.IsWriting`), it queues a full apply run with source `shoko_event`. Turning the setting on or off therefore takes effect without a restart.
 
 ## 4. Configuration (`PlexReconcilerConfig`)
 
-Implements `IPluginConfiguration, IVisibleConfiguration` so Shoko renders it natively in the Settings UI.
+Implements `IPluginConfiguration`, `IVisibleConfiguration` and `IConfigurationWithCustomValidation<PlexReconcilerConfig>`, so Shoko renders it in its settings page and calls `Validate` on save.
 
-| Property               | Type                               | Default                   | Purpose                                                                                                     |
-| ---------------------- | ---------------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `PlexUrl`              | `string`                           | `""`                      | Base URL of Plex Media Server (e.g. `http://plex:32400`). Set via OAuth discovery or manually.              |
-| `PlexToken`            | `string`                           | `""`                      | Plex X-Plex-Token (secret/masked in UI, never logged). Set via OAuth PIN flow or manually.                  |
-| `PlexClientIdentifier` | `string`                           | auto-generated GUID       | Persistent `X-Plex-Client-Identifier` for `plex.tv` OAuth & Plex API headers.                               |
-| `PlexSections`         | `List<int>`                        | `[]`                      | Plex library section IDs containing anime (must be `>= 1`).                                                 |
-| `PathMap`              | `List<PathMapEntry>`               | `[]`                      | Ordered `(PlexPrefix, ShokoPrefix)` pairs; longest prefix on path-component boundary wins.                  |
-| `R2bPolicy`            | `R2bPolicy` (`Record` \| `Ignore`) | `Record`                  | Whether re-watching a newer release records its own AniDB watch date (`Record`) or only reports (`Ignore`). |
-| `SnapshotMaxAgeHours`  | `int`                              | `26`                      | Max age of Shoko's `IMylistService` cache (`LastFetchedAt`) before `R2`/`R2b` gate as `stale_snapshot`.     |
-| `MaxWrites`            | `int`                              | `500`                     | Maximum write actions (`R1` + `R2` + `R2b`) executed per `apply` run.                                       |
-| `PollMinutes`          | `int`                              | `15`                      | Background full-run interval (`0` disables periodic polling if webhook-only).                               |
-| `EnableR1EventTrigger` | `bool`                             | `true`                    | Queue a run when `IUserDataService.VideoUserDataSaved` fires in Shoko.                                      |
-| `WebhookToken`         | `string`                           | auto-generated random hex | Optional shared query secret (`?token=...`) for unauthenticated Plex Pass webhooks and Tautulli triggers.   |
-| `ShokoUserId`          | `int?`                             | `null`                    | Shoko user ID whose `UserData` is read/written (defaults to primary/first admin user if null).              |
+| Property | Display name | Type | Default | Purpose and bounds |
+| --- | --- | --- | --- | --- |
+| `PlexUrl` | Plex URL | `string` | `""` | Base URL of the Plex Media Server. Set by the server picker or by hand. |
+| `PlexToken` | Plex token | `string` | `""` | The `X-Plex-Token`. Password field; never logged. Set by the link flow or by hand. |
+| `PlexClientIdentifier` | Plex client identifier | `string` | new GUID | `X-Plex-Client-Identifier` for plex.tv and the Plex server. Regenerated by the link flow if blank. |
+| `PlexSections` | Plex library sections | `List<int>` | `[]` | Plex library ids to scan; each at least 1. Nothing runs while empty. |
+| `PathMap` | Path map | `List<PathMapEntry>` | `[]` | `(PlexPrefix, ShokoPrefix)` pairs. `Validate` rejects a null entry or a blank prefix. |
+| `R2bPolicy` | Re-watch of a newer release | `Record` or `Ignore` | `Record` | Whether an R2b is written or only reported. |
+| `SnapshotMaxAgeHours` | Snapshot max age (hours) | `int` | `26` | 1 to 8760. Has no effect today; see section 5.1. |
+| `MaxWrites` | Max writes per run | `int` | `500` | Write cap of one apply run; 0 or more. |
+| `PollMinutes` | Poll interval (minutes) | `int` | `0` | 0 turns polling off; at most 10080 (7 days). `[RequiresRestart]`. |
+| `EnableR1EventTrigger` | Run when Shoko marks a file watched | `bool` | `false` | See section 3. |
+| `WebhookToken` | Webhook token | `string` | 16 random bytes as hex | Shared secret for the webhook and the trigger. Password field. Empty disables the webhook; see section 7. |
+| `ShokoUserId` | Shoko user id | `int?` | `null` | User whose watch data is read and written. Null: the first admin user by id, else the first user. |
 
----
+The numeric bounds are both `[Range]` attributes and checks in `Validate`. A fresh configuration starts nothing on its own: polling and the event trigger are off, and a run is skipped until a token, a URL and at least one section are set (section 5.6).
 
-## 5. Core Reconciliation Engine & Native Shoko Integration
+## 5. Reconciliation
 
-### 5.1 Native Shoko Reads (`ShokoSnapshotReader`)
+### 5.1 Reading Shoko (`ShokoSnapshotReader`)
 
-Replaces `shoko.py`, `shoko_index.json`, and `mylist.py` (`mylist.json.br`):
+Files come from `IVideoService.GetAllVideos()`. Each `IVideo` becomes a `ShokoVideoEntry`:
 
-- **Files (`IVideoService`):**
-  - Enumerate all Shoko videos (`IVideo`) and their files (`IVideoFile`).
-  - Extract:
-    - `VideoId` (Shoko internal file/video ID)
-    - `AniDBFileId` (`fid`, from `StoredReleaseInfo` / AniDB release URI; `null` if unrecognised)
-    - `EpisodeIds` (`eids`, AniDB episode IDs linked in Shoko)
-    - `ManualLink` (`bool`, true if manually linked / non-ED2K-matched)
-    - `AbsolutePaths` (`IReadOnlyList<string>`)
-    - `CreatedAt` (`DateTimeOffset?`, Shoko import timestamp)
-    - `AnimeId` (`aid`) & `ReleaseGroup` (report-only)
-- **MyList (`IMylistService`):**
-  - Call `await mylistService.GetEntriesAsync(MylistFetchMode.Auto, ct)` to get `IReadOnlyList<MylistEntry>`.
-  - Build `MyListIndex`:
-    - `AllFids`: all `FileID != 0`
-    - `WatchedFids`: `FileID != 0` where `entry.IsViewed || entry.ViewedAt is not null`
-    - `WatchedEids`: `EpisodeID != 0` where `entry.IsViewed || entry.ViewedAt is not null`
-    - `ViewsByEid`: `Dictionary<int, List<DateTimeOffset>>` for entries with `ViewedAt != null`
-    - `FidToEids`: `Dictionary<int, HashSet<int>>`
-    - `FileStates`: `Dictionary<int, MyListFileState>` (`State.ToString()`, max `ViewedAt`, `AnimeID`)
-  - **Freshness:** Compare `now - mylistCache.LastFetchedAt` (or expose freshness via `IMylistService` / `MylistCache.LastFetchedAt`) against `SnapshotMaxAgeHours`. If never fetched or older than `SnapshotMaxAgeHours`, `snapshotFresh = false` (`stale_snapshot` gates `R2`/`R2b`).
+- `VideoId`: `IVideo.LocalID` (`file_id` in reports and the ledger).
+- `AniDBFileId` (`fid`): taken from the release's `ReleaseURI` when it is an AniDB file URL (`https://anidb.net/file/<fid>`, or the legacy `animedb.pl?show=file&fid=<fid>` form). With no `ReleaseURI`, a release whose provider name includes `AniDB` and whose `ID` is a positive integer supplies it. Otherwise null. See `specs/shoko6-releaseinfo-audit.md`.
+- `EpisodeIds` (`eids`): the AniDB episode ids of the video's cross-references.
+- `ManualLink`: `IVideo.IsManuallyLinked`.
+- `AbsolutePaths`: the path of every file location. A location whose `Path` throws (its managed folder was deleted) is left out.
+- `CreatedAt`: `IVideo.ImportedAt`.
+- `AnimeId` and `ReleaseGroup`: for reports only.
 
-### 5.2 Path Matching (`PathMatcher`)
+The MyList comes from `IMylistService.GetEntriesAsync(MylistFetchMode.Auto)`, which serves Shoko's cache or refetches from AniDB by Shoko's own policy. `MyListIndex` holds:
 
-Exact port of PXAR's `paths.py`:
+- every file id in the list, and the episodes AniDB links each to;
+- watched file ids and watched episode ids, where watched means `IsViewed` or a `ViewedAt` date;
+- the view dates per episode, and which episodes have a watched entry without a date;
+- per file: state, latest view date and anime id, for the report columns.
 
-1. Normalize path separators / trailing slashes; match longest `PlexPrefix` on a **path-component boundary** (`path == prefix` or `path.StartsWith(prefix + "/")`).
-2. Exact lookup against Shoko `AbsolutePaths` → `Match(file, matchedShokoPath)`.
-3. Fallback lookup by `(parentDirName, fileName)` (case-insensitive) → `Match(file, matchedShokoPath: null)` → planner emits `R4 fallback_match` (never writes).
-4. Multiple distinct `VideoId`s matching the same path → `Ambiguous` → planner emits `R4 ambiguous_path` (never writes).
-5. No match → `null` → planner emits `R4 no_shoko_match`.
+If `GetEntriesAsync` throws, the run ends as `snapshot_unavailable`: an empty report is published and nothing is planned.
 
-### 5.3 Decision Engine (`ReconcilePlanner`)
+Freshness. Shoko exposes no time at which the MyList was fetched, so the plugin can't measure the age of the cache. A non-empty MyList counts as fresh and an empty one as stale. `SnapshotMaxAgeHours` is still validated and passed to `SnapshotFreshness.IsFresh`, but the age it is compared with is always zero, so no valid value changes the outcome. A stale snapshot blocks R2 and R2b (`stale_snapshot`); R1 is not affected.
 
-Pure, side-effect-free port of PXAR's `rules.py`:
+### 5.2 Path matching (`PathMatcher`)
 
-- **Pre-checks per Plex item:**
-  - Any path unmatched → `R4 no_shoko_match`
-  - Any path ambiguous → `R4 ambiguous_path`
-  - Any fallback match → `R4 fallback_match`
-  - Missing `fid` → `R4 unrecognised`
-  - `ManualLink == true` → `R4 manual_link`
-  - No `eids` → `R4 no_episodes`
-  - `eid_mismatch` (AniDB `MyListIndex.EidsForFid(fid)` non-empty and `!= Shoko eids`) → `R4 eid_mismatch` (blocks all writes including R1 for that item).
-- **R1 (AniDB → Plex):**
-  - Unwatched Plex item (`viewCount == 0` and no history):
-    - All `eids` in `WatchState.WatchedEids` → `MARK_PLEX_PLAYED` (`R1`, `anidb_episode_watched`).
-    - Some `eids` watched → `R4 partial_episode`.
-- **R2 / R2b (Plex → Shoko):**
-  - Watched Plex item with multiple distinct Shoko files → `R4 multi_version`.
-  - File `fid` already watched in `WatchState` → no action.
-  - File `fid` not in `MyListIndex` → `R4 not_in_snapshot`.
-  - **R2** (none of `eids` watched in `WatchState`):
-    - Use `min(plays)` from Plex history; if no history:
-      - If `ratingKey` is in `ledger.R1MarkedKeys()` → `R4 plex_marked_by_reconciler`.
-      - Else use `item.LastViewedAt`; require `CreatedAt != null` (`R4 unknown_file_age`) and `when >= CreatedAt` (`R4 predates_file`).
-    - Require `snapshotFresh` (`R4 stale_snapshot`).
-    - Emit `SET_FILE_WATCHED` (`R2`, `new_watch`).
-  - **R2b** (all `eids` watched in `WatchState`):
-    - Require `CreatedAt != null` (`R2b unknown_file_age`).
-    - Require `R2bPolicy == Record` (`R2b ignore_policy`).
-    - **Undated watch guard:** `WatchState.MaxWatch(eids)` returns `null` if **any** watched episode in `eids` lacks a `ViewedAt` timestamp in `MyListIndex` (blocks mixed dated/undated R2b writes).
-    - Filter `plays` to `t > cutoff && t > CreatedAt`; if empty → `R2b no_playback`.
-    - Require `snapshotFresh` (`R2b stale_snapshot`).
-    - If >1 planned R2 prerequisites → `R2b multiple_prerequisites`.
-    - Emit `SET_FILE_WATCHED` (`R2b`, `rewatch_new_release`, `depends_on_file_id`).
-- **Two-pass planning:** Pass 1 collects R2s into `WatchState` so Pass 2 sees them as prerequisites for R2b; shared files across multiple Plex items merge to the earliest `when` and carry `sourceRatingKeys`.
+1. `\` and `/` are the same separator in Plex paths, Shoko paths and both path map prefixes.
+2. Path map entries with a blank prefix on either side are skipped. Trailing separators on prefixes are ignored. The longest Plex prefix is tried first; entries of equal length keep their configured order.
+3. A prefix matches only on a path-component boundary: the path equals the prefix or starts with the prefix plus a separator. The matched prefix is replaced by the Shoko prefix.
+4. Exact lookup of the rewritten path among Shoko's paths (case-sensitive). A hit is a `Match` carrying the Shoko path as Shoko spells it.
+5. If there is no exact hit, a fallback lookup by parent folder name plus file name (case-insensitive). A hit is a `Match` with a null path, which the planner reports as `fallback_match` and never writes for.
+6. More than one Shoko file for the path is `Ambiguous`; none is `NoMatch`.
 
-### 5.4 Write Execution & Safety (`ReconcileRunner` + `ShokoWatchWriter`)
+### 5.3 Decision engine (`ReconcilePlanner`)
 
-- **R1 execution (Plex scrobble):**
-  1. Insert `pending` row in `LedgerStore` *before* calling `PlexClient.MarkPlayed(ratingKey)`.
-  2. Call Plex `/:/scrobble?identifier=com.plexapp.plugins.library&key={ratingKey}`.
-  3. Update ledger row to `applied` or `failed` (failed/pending R1 rows remain in `R1MarkedKeys()` forever so `LastViewedAt` can never leak back to AniDB).
-- **R2 / R2b execution (Shoko native write):**
-  1. Re-fetch `IVideo` from `IVideoService` and verify `fid`, `eids`, `!ManualLink`, and `matchedShokoPath` still match; otherwise fail with `shoko_changed`.
-  2. Read `IUserDataService.GetVideoUserData(video, user)`: if `LastPlayedAt != null` or `PlaybackCount > 0`, skip with `shoko_already_watched` (never overwrite).
-  3. Call `IUserDataService.SaveVideoUserData(...)` with `LastPlayedAt = when.UtcDateTime` (truncated to whole seconds).
-  4. Record `applied` or `failed` in `LedgerStore` with `before` (`anidb_state`, `anidb_viewdate`, `plex_view_count`, `shoko_last_watched_at`, `shoko_watched_count`) and `after`.
+The planner is pure: no I/O, no clock, no logging. Its inputs are the Plex items, the play history per rating key, a `PathMatcher`, the `MyListIndex`, the R2b policy, the freshness flag, and two things from the ledger: the rating keys the plugin has marked played, and the file watches it has already applied (the snapshot may not show those yet).
 
----
+Per Plex item, the first check that applies decides:
 
-## 6. Plex OAuth PIN Flow
+1. Any path with no match: R4 `no_shoko_match`.
+2. Any ambiguous path: R4 `ambiguous_path`.
+3. Any fallback match: R4 `fallback_match`, one row per file.
+4. Any file without a `fid`: R4 `unrecognised`.
+5. Any manually linked file: R4 `manual_link`.
+6. Any file without episodes: R4 `no_episodes`.
+7. Any file whose episodes in the MyList differ from Shoko's: R4 `eid_mismatch`. This blocks everything for the item, R1 included.
 
-Implemented in `PlexOAuthClient` and exposed to the admin UI:
+Then the item is either never played or played.
 
-- **`POST /pxar/auth/plex/start`:**
-  - Generates `PlexClientIdentifier` if empty and persists it.
-  - Calls `POST https://plex.tv/api/v2/pins?strong=true` with headers:
-    - `Accept: application/json`
-    - `X-Plex-Product: Shoko Plex Reconciler`
-    - `X-Plex-Client-Identifier: <id>`
-  - Returns `{ pinId, code, authUrl }` where `authUrl` is `https://app.plex.tv/auth#?clientID=<id>&code=<code>&context%5Bdevice%5D%5Bproduct%5D=Shoko%20Plex%20Reconciler`.
-- **`GET /pxar/auth/plex/poll?pinId=<id>`:**
-  - Calls `GET https://plex.tv/api/v2/pins/{pinId}` with `X-Plex-Client-Identifier`.
-  - When `authToken` is non-empty, saves `PlexToken` into `PlexReconcilerConfig` and returns `{ linked: true }`.
-- **`GET /pxar/auth/plex/resources`:**
-  - Calls `GET https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1` with `X-Plex-Token`.
-  - Filters `provides.Contains("server")` and returns server connections (`name`, `uri`, `local`) so the admin can pick `PlexUrl` and test `/library/sections` to select `PlexSections`.
-- **`POST /pxar/auth/plex/unlink`:**
-  - Clears `PlexToken` from `PlexReconcilerConfig`.
+Never played means `viewCount == 0` and no play in the history. Such an item follows R1:
 
----
+- every episode of its files is watched (in the snapshot or by an applied write from the ledger): `MARK_PLEX_PLAYED`, reason `anidb_episode_watched`;
+- some are watched: R4 `partial_episode`;
+- none: no action.
 
-## 7. Webhooks & Triggers (Plex Pass + Tautulli)
+An item with `viewCount == 0` but with history was played and later marked unwatched by the user. It is not R1 material (the plugin would be undoing the user's choice) and its plays still count, so it continues as a played item.
 
-Mounted via `IPluginApplicationRegistration`:
+A played item:
 
-1. **`POST /pxar/webhook/plex` (Plex Pass Webhook):**
-   - Validates optional `?token=<WebhookToken>` if configured (constant-time compare).
-   - Parses `multipart/form-data` field `payload` (JSON).
-   - Checks `event == "media.scrobble"`. (Other events like `media.play`, `media.pause`, `media.rate` return `202 Accepted` / ignored.)
-   - Extracts `Metadata.ratingKey` and `Metadata.librarySectionID`.
-   - If `PlexSections` is non-empty and `librarySectionID` is not in `PlexSections`, ignores and returns `202`.
-   - Enqueues scoped `TriggerRequest(RatingKeys: [ratingKey], Apply: true, Source: "plex_webhook")` onto `ReconcileWorker` and returns `202 Accepted`.
-2. **`POST /pxar/trigger` (Tautulli Compatibility):**
-   - Preserves PXAR's existing Tautulli contract:
-     - Accepts `?rating_key=...` (repeatable query parameter) and/or JSON body `{"rating_key": ...}` / `{"rating_keys": [...]}`.
-     - Empty `rating_key` triggers a full run; otherwise scoped to those `rating_key`s.
-   - Auth: accepts Shoko's standard `apikey` header/query **or** `?token=<WebhookToken>`.
-   - Returns `202 Accepted` with `{ queued: true, scope }`.
-3. **`GET /pxar/healthz`:**
-   - Returns `200 OK` (or `503 Service Unavailable`) with JSON `{ status, loop, snapshot, lastRun, failedRuns, unhealthy }`, matching PXAR's existing health semantics.
+- with more than one distinct Shoko file: R4 `multi_version`, one row per file;
+- whose file is already watched (in the snapshot, the ledger, or planned earlier in this plan): no action;
+- whose `fid` is not in the MyList: R4 `not_in_snapshot`;
+- with none of the file's episodes watched: R2;
+- with some but not all watched: R4 `partial_episode`;
+- with all watched: R2b.
 
----
+R2:
 
-## 8. Embedded Web UI (`/pxar/*`)
+- The date is the earliest play in the history.
+- Without history: if the plugin marked this item played itself, R4 `plex_marked_by_reconciler`. Otherwise the date is `lastViewedAt`; a missing one is R4 `no_date`, a file without an import date is R4 `unknown_file_age`, and a date before the import is R4 `predates_file`.
+- A stale snapshot: R4 `stale_snapshot`.
+- Otherwise `SET_FILE_WATCHED`, reason `new_watch`.
 
-Served via `IPluginApplicationRegistration` with Shoko `[Authorize(Policy = "Admin")]` (so only Shoko admins can access it; no `UI_TOKEN` or separate port needed). Response headers set `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'` so Shoko's Web UI can embed `/pxar` in an iframe (`CanEmbed = true`).
+R2b, each a report under rule R2b when it stops:
 
-### Pages & Endpoints
+- no import date: `unknown_file_age`;
+- policy `Ignore`: `ignore_policy`;
+- the candidate plays are those later than the latest known watch of the episodes and later than the file's import. The latest known watch is unknown when any watched entry of an episode has no date (the undated watch guard), and then there are no candidates. No candidates: `no_playback`;
+- a stale snapshot: `stale_snapshot`;
+- more than one R2 of this plan would have to be written first: `multiple_prerequisites`;
+- otherwise `SET_FILE_WATCHED` with the earliest candidate play, reason `rewatch_new_release`. If exactly one R2 of this plan is what makes the episode count as watched, the action carries that file as `DependsOnFileId`.
 
-- **`GET /pxar` (Status):**
-  - Plex connection & OAuth status (Link with Plex button → opens `authUrl`, polls `pinId`, then offers Server + Section picker; plus Unlink).
-  - Shoko MyList freshness (`LastFetchedAt`), worker loop state, next scheduled run, last run summary.
-  - Manual action buttons: `POST /pxar/run?apply=false` (**Run Plan**) and `POST /pxar/run?apply=true` (**Run Apply**).
-- **`GET /pxar/runs` & `GET /pxar/runs/{runId}` & `GET /pxar/runs/{runId}/csv`:**
-  - Lists all runs from `reports/*.json` (mode `plan`/`apply`, scope, snapshot state, counts).
-  - Per-run detail table with filters (`rule`, `status`, `reason`, search) and CSV download.
-- **`GET /pxar/reported`:**
-  - Latest full run's `R4` and `R2b` reported items grouped by `reason`, showing counts and delta vs. the previous full run (including reasons that dropped to `0`).
-- **`GET /pxar/ledger`:**
-  - Paginated view of `LedgerStore` rows with `rule`, `status`, `rating_key`, `file_id`, `fid`, `when`, and `before`/`after` JSON audit state.
+Merging. Several Plex items can resolve to one Shoko file. The plan keeps one SET per file, with the earliest date (ties go to the smallest rating key), and records every contributing item in `SourceRatingKeys`. It keeps one R1 per rating key.
 
----
+Settling R2 conflicts. Two different files of one episode must not both get an R2 in one run, because Plex history can't say which file was played and both would claim the same first-watch date. So planning repeats: after each pass, R2s of different files that share an episode are grouped, the earliest R2 of each group is committed as if written, and everything is planned again with those in the watch state. The other files of the episode then go through the R2b path, where only later plays count. This repeats until a pass finds no conflict. It is not a fixed two passes.
 
-## 9. Phased Delivery & Verification Plan
+R1 only looks at watches that exist (snapshot and ledger), never at SETs planned in the same run.
 
-1. **Phase 1 — Project Scaffold & Pure Domain Port**
-   - Create `Shoko.Plugin.PlexReconciler` from `Plugin-Template`.
-   - Port `Models`, `PathMatcher`, `ReconcilePlanner`, `LedgerStore`, and `ReportWriter`.
-   - **Verify:** Port all PXAR unit & scenario tests (`PathMatcherTests`, `ReconcilePlannerTests`, `LedgerStoreTests`, `ReportWriterTests`, `ScenarioTests`) to xUnit and achieve 100% pass.
-2. **Phase 2 — Shoko Native Adapters & Worker**
-   - Implement `ShokoSnapshotReader` (`IVideoService`, `IMylistService`), `ShokoWatchWriter` (`IUserDataService`), `PlexClient`, `ReconcileRunner`, and `ReconcileWorker`.
-   - **Verify:** Unit test `ReconcileRunner` with mocked `IVideoService`, `IMylistService`, `IUserDataService`, and `HttpMessageHandler` (covering `shoko_changed`, `shoko_already_watched`, `pending` R1 rows, `MaxWrites`, graceful shutdown).
-3. **Phase 3 — Plex OAuth PIN Flow & Webhook/Tautulli Endpoints**
-   - Implement `PlexOAuthClient`, `/pxar/auth/plex/*`, `/pxar/webhook/plex`, `/pxar/trigger`, and `/pxar/healthz`.
-   - **Verify:** Integration tests via `WebApplicationFactory` / `TestServer` covering Plex OAuth PIN polling, Plex Pass `multipart/form-data` `media.scrobble` parsing, Tautulli `/trigger` compatibility, and auth/token checks.
-4. **Phase 4 — Integrated Settings & Embedded Web UI**
-   - Implement `PlexReconcilerConfig` UI attributes and `PxarHtmlRenderer` for Status, Runs, Reported, and Ledger pages with `frame-ancestors 'self'`.
-   - **Verify:** Endpoint tests verifying HTML escaping, CSV formula-guard stripping in UI, filter queries, and admin authorization.
-5. **Phase 5 — Packaging & Live Smoke Test in Shoko 6**
-   - `dotnet build -c Release`, install into a Shoko 6 test instance's `plugins/` directory.
-   - Verify: plugin loads without errors, Settings UI renders `PlexReconcilerConfig`, `PluginPage` embeds cleanly in Shoko's Web UI, Plex OAuth PIN links and discovers servers/sections, `Plan` produces expected reports, and Plex Pass webhook + Tautulli `/trigger` both queue scoped `Apply` runs.
+### 5.4 Running (`ReconcileRunner`)
+
+Runs are serialized by a semaphore. One run:
+
+1. Reads the ledger (marked rating keys, applied SETs). If the ledger can't be opened the run throws `LedgerUnavailableException` before it reads Plex or Shoko: nothing is written and no report is published.
+2. Reads the Shoko snapshot (5.1). Unavailable: publish an empty report and return.
+3. Reads every configured section from Plex: episodes (`/library/sections/{id}/all?type=4`) and the owner account's history (`/status/sessions/history/all`), both paged.
+4. Plans (5.3) over everything, then keeps the actions the scope lists. Planning never depends on the scope, so a scoped run decides exactly what a full run would.
+5. Gives every report action the status `reported`, and executes the rest in this order: R1, then every R2, then every R2b.
+6. Publishes the report and returns counts per status.
+
+Scope (`RunScope`). Rating keys limit which actions are listed and executed; a merged SET is in scope when any of its source items is. Rules and a file id limit execution only.
+
+For each executable action, the first of these that applies decides its status:
+
+- the ledger already has it as applied: `skipped_ledger`;
+- it depends on an R2 that did not get the matching status in this run (`applied` in an apply run, `dry_run` in a dry run): `skipped`, detail `prerequisite_not_applied`. This includes a prerequisite outside the run's scope, which never executed;
+- the run is a dry run: `dry_run`;
+- shutdown was requested: `skipped`, detail `shutdown`;
+- the write budget is used up: `capped`;
+- otherwise it is written.
+
+The write budget is `MaxWrites`, or the smaller of that and a per-run limit when one is passed. Applied and failed writes use it. A SET that fails the pre-write re-check (`shoko_changed`) does not, because nothing was sent. Skipped writes do not.
+
+R1 write:
+
+1. A `pending` ledger row is stored before the request.
+2. `GET /:/scrobble?identifier=com.plexapp.plugins.library&key={ratingKey}` on the Plex server.
+3. The row becomes `applied` or `failed`.
+
+R2 and R2b write:
+
+1. Re-read the video. If Shoko no longer has it, its `fid` or episodes changed, it is now manually linked, or it no longer has the matched path: `failed`, detail `shoko_changed`.
+2. Read the user's data for the file. If it has a last-played date or a play count above 0: `skipped`, detail `shoko_already_watched`. No ledger row.
+3. `IUserDataService.SaveVideoUserData` with `PlaybackCount = 1` and `LastPlayedAt` set to the date in UTC, truncated to whole seconds.
+4. Record `applied` or `failed` in the ledger.
+
+Failures and shutdown:
+
+- An exception from one Plex or Shoko write fails that action only; the run continues. The detail is the message of a `PlexException` or `ShokoException`, and the type name of anything else.
+- A ledger failure during execution stops the run. The outcomes so far are published as a partial report before the exception leaves the runner.
+- The cancellation token is the graceful-stop signal. No write starts after it; the remaining actions are `skipped`/`shutdown`. A write in flight is not cancelled, so a pending R1 row always gets its outcome. Cancellation while still reading throws `OperationCanceledException`.
+
+### 5.5 Reports and ledger
+
+Reports (`ReportWriter`). Each run writes three files named after its run id (`yyyyMMddTHHmmssZ-` plus six hex characters) into `reports/`:
+
+- `<run id>.csv`: one row per outcome. Columns, in order: `rule`, `kind`, `status`, `rating_key`, `file_id`, `fid`, `eids`, `when`, `reason`, `detail`, `aid`, `release_group`, `anidb_state`, `anidb_viewdate`, `title`, `path`. New columns are only ever appended. `title` is the Plex item's display title (`Show S01E05 Episode title`, with missing parts left out). `path` is the Shoko path the item matched when the row is about a Shoko file, else the item's first Plex path. Every non-integer cell that starts with a formula character gets a leading apostrophe; `ReportReader` removes it again.
+- `<run id>.json`: the run meta: `run_id`, `mode` (`apply` or `plan`), `full`, `snapshot` (`ok`, `stale`, `unavailable`), `rules`, `file_id`, and `source` when the caller named what started the run.
+- `<run id>.html`: a static, escaped HTML table of the same rows.
+
+The CSV is written under a temporary name and renamed after the meta file exists, so a reader never sees a report without its meta. The HTML file is written last; if that fails, a warning is logged and the publish still succeeds. After each publish the directory is pruned to the newest 200 files of each type.
+
+`ReportReader` reads reports written before `title` and `path` existed; those cells are empty.
+
+Ledger (`LedgerStore`). A SQLite file with one table, `actions`, in the schema of PXAR's `ledger.sqlite`, so an existing ledger can be carried over. Columns: `id`, `run_id`, `rule`, `kind`, `rating_key`, `file_id`, `fid`, `eids`, `when_ts`, `status`, `detail`, `created_at`, `before`, `after`, `attempts`, `last_attempt_at`. Missing columns are added to an older ledger on open.
+
+- It holds `applied` and `failed` rows, plus `pending` for an R1 whose result was never recorded. Planned, skipped, capped and reported actions are only in the reports.
+- `before` and `after` are JSON: before a write, `anidb_state`, `anidb_viewdate`, `plex_view_count`, `shoko_last_watched_at` and `shoko_watched_count`; after it, `plex_played` for R1 or `shoko_last_watched_at` for a SET.
+- A write that fails the same way as its previous attempt (same kind, same rating key or file id, same detail) adds no row. The existing row's `attempts` goes up by one and its `last_attempt_at` is set. A failure with a different detail, or one after an applied row, gets a new row.
+- The rating keys of applied, pending and failed R1 rows all count as "marked by the reconciler", because Plex may have applied a scrobble whose response was lost.
+- The store opens the database on first use, not in its constructor, so a broken ledger doesn't stop Shoko from starting. When the file can't be opened or used (corrupt, locked, read-only, inaccessible), the operation throws `LedgerUnavailableException`, whose message names the cause and not the path. The next operation tries again. The store never recreates, replaces or truncates the file.
+
+### 5.6 Background worker (`ReconcileWorker`)
+
+A hosted service with one consumer loop, so runs never overlap.
+
+Queue. Requests (`TriggerRequest`: rating keys or none, apply or dry run, source) wait in a bounded queue:
+
+- A full run is coalesced into a waiting full run of the same mode. At most one full apply run and one full dry run wait, so a full run always fits.
+- A scoped request is merged into a waiting scoped request of the same mode while the merged request names at most 200 rating keys.
+- Otherwise a scoped request takes one of 32 places, or is rejected. A request naming more than 200 rating keys is rejected.
+- `TryEnqueue` reports `Queued`, `Coalesced` or `Rejected`.
+
+Sources in use: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key`, `web_ui`.
+
+Polling. With `PollMinutes` above 0 the worker queues a full apply run when it starts and then once per interval. The interval is read once at start (a stored value above the maximum is clamped), which is why a change needs a restart. `WorkerStatus.EffectivePollMinutes` is the interval in use.
+
+Not configured. Before each run the worker checks for a Plex token, a Plex URL and at least one section. If any is missing the run is skipped: status `not_configured`, an error text naming what is missing, and it does not count as a failure.
+
+Status. `WorkerStatus` is an immutable snapshot: last result and its time, last status (`ok`, `failed`, `snapshot_unavailable`, `not_configured` or `error:<ExceptionType>`), last error text, consecutive failures, heartbeat, the active run's start, mode and source, queue length, next poll time. A run counts as failed when it throws, when any write failed, or when the snapshot was unavailable. After a run that threw or was skipped, the last result is null so old counts are not shown beside a new failure. The loop refreshes its heartbeat every minute.
+
+## 6. Plex link
+
+`PlexLinkService` owns the link state: at most one pending PIN, held in memory on the server. `PlexOAuthClient` talks to plex.tv with `Accept: application/json`, `X-Plex-Product: Shoko Plex Reconciler` and the client identifier.
+
+JSON routes under `/pxar/auth/plex`. All need Shoko's Admin policy, carry `Cache-Control: no-store`, and refuse cross-site requests with 403 `cross_origin`. That check covers the GETs too, because the poll stores a token. A request is cross-site when `Sec-Fetch-Site` is `cross-site` or when `Origin` or `Referer` names another host or port; a request without those headers passes.
+
+- `POST /pxar/auth/plex/start`: generates and saves a client identifier if there is none, calls `POST https://plex.tv/api/v2/pins?strong=true`, makes the result the pending PIN (replacing any earlier one) and returns `{ pinId, code, authUrl }`. `authUrl` is `https://app.plex.tv/auth#?clientID=<id>&code=<code>&context[device][product]=Shoko Plex Reconciler`, URL-encoded.
+- `GET /pxar/auth/plex/poll?pinId=<id>`: completes only the PIN this server started. A missing or non-positive `pinId` is 400. Any other PIN is 409 `unknown_pin`, and plex.tv is not asked about it. For the pending PIN it calls `GET https://plex.tv/api/v2/pins/{id}`; with a token in the answer it stores `PlexToken`, clears the pending PIN and returns `{ linked: true }`, otherwise `{ linked: false }`. Asking again for the PIN just linked returns `{ linked: true }` without another call.
+- `GET /pxar/auth/plex/resources`: 409 `not_linked` without a token. Otherwise calls `GET https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1` and returns `{ servers: [{ name, connections: [{ name, uri, local }] }] }`. Only resources that provide `server` and have `owned: true` are listed: the account token is sent to the chosen server, and a server shared by someone else must not receive it.
+- `POST /pxar/auth/plex/unlink`: clears `PlexToken` and the pending PIN, returns `{ linked: false }`. `PlexUrl` and `PlexSections` are kept.
+
+A pending PIN is forgotten 30 minutes after it was started (`PlexLinkService.PinLifetime`); after that it is an unknown PIN. plex.tv expires PINs on its own schedule too. Either way the link has to be started again. A plex.tv failure is 502 `plex_unavailable`.
+
+## 7. Webhook, trigger, run API and health
+
+Every JSON error response is `{ error, code }`. `error` is text for people; `code` is stable.
+
+### Token check (`TokenGuard`)
+
+The webhook token is accepted as `?token=` or as the `X-Pxar-Token` header. A repeated value in either place is refused, and when both are sent both must match. The comparison is constant-time. An empty configured token never matches.
+
+### `POST /pxar/webhook/plex`
+
+Anonymous route for Plex webhooks (a Plex Pass feature).
+
+- Without a matching token: 401. With an empty `WebhookToken` that is every request, so an empty token disables the webhook.
+- The body must be `multipart/form-data` with a `payload` field holding JSON. Not multipart, malformed, no payload, not an object, or a `media.scrobble` without `Metadata.ratingKey`: 400. A body over 2 MiB or a payload over 262144 characters: 413.
+- Events other than `media.scrobble`, and scrobbles for a section that is not in `PlexSections` (when any are configured): 202 `{ queued: false, ignored: true }`.
+- A scrobble in scope queues an apply run for that one rating key, source `plex_webhook`: 202 `{ queued, coalesced }`.
+- Queue full: 429 `queue_full` with `Retry-After: 60`.
+
+### `POST /pxar/trigger`
+
+Anonymous route that does its own authentication, for Tautulli and scripts.
+
+- A matching token, or else Shoko's own authentication with the Admin policy (a Shoko admin API key). No authenticated caller: 401. An authenticated caller who is not an admin: 403.
+- `apply` query parameter: `true` (default) or `false` for a dry run. Anything else, or a repeated value: 400.
+- Rating keys: `rating_key` in the query (repeatable) and, in an optional JSON object body, `rating_key` and `rating_keys` (an array). A key is a plain decimal id of at most 20 digits, sent as a string or a number. A missing, null or empty key adds nothing (Tautulli sends an empty `rating_key` for events without an item). With no keys the request is a full run.
+- 400 for a body that is not valid JSON or not an object, an invalid key, a `rating_keys` that is not an array, or more than 200 keys. 413 for a body over 1 MiB.
+- 202 with `{ queued, coalesced, scope, apply, ratingKeys }`, where `scope` is `full` or `scoped`. The source is `trigger_token` or `trigger_api_key`.
+- Queue full: 429 `queue_full` with `Retry-After: 60`.
+
+### Run API
+
+Admin policy, `Cache-Control: no-store`, camelCase JSON.
+
+- `GET /pxar/api/runs`: `{ runs: [...] }`, newest first. Each run has `runId`, `mode`, `full`, `snapshot`, `rules`, `fileId`, `rows` and `counts` (rows per status).
+- `GET /pxar/api/runs/{runId}`: `{ run, rows }`. Each row has the report columns as camelCase fields (`ratingKey`, `fileId`, ...) with the formula guard removed. An unknown or malformed id: 404 `run_not_found`.
+
+### `GET /pxar/healthz`
+
+Anonymous. Returns `{ status, loop, snapshot, lastRun, failedRuns, unhealthy }`.
+
+- 200 while the loop is alive and fewer than 3 runs in a row have failed; otherwise 503.
+- The loop is alive while it is running and either an active run is younger than 360 minutes or, when idle, its heartbeat is no older than twice the poll interval plus 5 minutes.
+- `status` is the worker's last status, or `starting` before the first run. `snapshot` is the snapshot state of the last run that produced a result.
+
+## 8. Admin UI (`/pxar`)
+
+Server-rendered HTML pages for Shoko admins, shown inside Shoko's Web UI as the plugin page and usable directly.
+
+- Every route needs the Admin policy.
+- The pages use no JavaScript. Responses carry a Content-Security-Policy that allows no scripts (`default-src 'none'`, inline styles only), with `frame-ancestors 'self'` so Shoko's Web UI can embed them, plus `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`.
+- Every state change is a form POST, and POSTs from another origin are refused with 403.
+- Every dynamic value is HTML-encoded where it is written. Plex titles, paths, server names and error texts are untrusted.
+
+Pages:
+
+- Status (`GET /pxar`): whether a Plex token is stored, the chosen server and libraries, the worker's state (running or idle, last run and its result, next poll), and the controls to start a run. A dry run starts directly. An apply run goes through a confirmation step that says what apply will change. The intended flow is dry run first, read the result, then apply.
+- Plex link: start the link, open the plex.tv approval page, then press a button to check whether the link was approved. There is no automatic polling, because the pages run no script. After linking: a server picker (only addresses plex.tv returned for the account's own servers are accepted) and a library picker (only sections the server reports are accepted). Unlink removes the stored token.
+- Runs (`GET /pxar/runs`, `GET /pxar/runs/{runId}`, `GET /pxar/runs/{runId}/csv`): the stored runs; one run's rows with filters for rule, status and reason and a text search; the filtered rows as a CSV download.
+- Reported (`GET /pxar/reported`): the reported R4 and R2b rows of the latest run that listed everything, counted per rule and reason, with the change against an earlier such run. Reasons that dropped to zero stay listed.
+- Ledger (`GET /pxar/ledger`): the ledger rows, newest first, in pages of 100 by default and at most 500.
+
+A run started from the UI is a full run with source `web_ui`.
+
+## 9. Delivery history
+
+The plugin was built in five phases. Their specifications are in `specs/`.
+
+1. Scaffold and domain port: the project layout from `ShokoAnime/Plugin-Template`, and `Models`, `MyListIndex`, `PathMatcher`, `ReconcilePlanner`, `LedgerStore` and `ReportWriter` ported from PXAR with their tests (`specs/phase-1-domain-port.md`).
+2. Shoko adapters and worker: `ShokoSnapshotReader`, `ShokoWatchWriter`, `PlexClient`, `ReconcileRunner`, `ReconcileWorker` and the plugin entry point (`specs/phase-2-adapters-worker.md`).
+3. Plex link and HTTP triggers: `PlexOAuthClient` and the `/pxar/auth/plex`, `/pxar/webhook/plex`, `/pxar/trigger` and `/pxar/healthz` routes.
+4. Settings and admin UI: the settings attributes and the `/pxar` pages.
+5. Packaging: the .NET CI job and the release workflow. A live smoke test in a Shoko 6 instance was planned for this phase; the repository holds no record of one.
+
+Later changes:
+
+- `specs/shoko6-releaseinfo-audit.md`: reading the AniDB file id from Shoko 6 release info, and locations without a path.
+- `specs/audit-*.md`: fixes from a code audit across the planner, runner, Plex clients, storage, JSON API, worker and admin UI.
