@@ -35,6 +35,26 @@
       "platformAutomerge": true
     },
     {
+      "description": "Require review on 0.x packages, where any release may break the API",
+      "matchCurrentVersion": "/^v?0\\./",
+      "automerge": false
+    },
+    {
+      "description": "Require review on GitHub Actions updates, which change code that runs with repository tokens",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Require review on build tooling that runs in the release build",
+      "matchPackageNames": [
+        "Shoko.BuildTools.Targets",
+        "shoko.buildtools"
+      ],
+      "automerge": false
+    },
+    {
       "description": "Require review on major version updates",
       "matchUpdateTypes": [
         "major"
