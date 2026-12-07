@@ -42,12 +42,30 @@ public sealed class PlexReconcilerConfigTests
         Assert.True(range.IsValid(minimum));
     }
 
+    [Theory]
+    [InlineData(nameof(PlexReconcilerConfig.PollMinutes), PlexReconcilerConfig.MaxPollMinutes)]
+    [InlineData(nameof(PlexReconcilerConfig.SnapshotMaxAgeHours), PlexReconcilerConfig.MaxSnapshotAgeHours)]
+    public void IntervalsHaveAnUpperBound(string name, int maximum)
+    {
+        var range = Prop(name).GetCustomAttribute<RangeAttribute>()!;
+        Assert.Equal(maximum, range.Maximum);
+        Assert.True(range.IsValid(maximum));
+        Assert.False(range.IsValid(maximum + 1));
+    }
+
+    [Fact]
+    public void ThePollCeilingIsSevenDaysAndFitsAPeriodicTimer()
+    {
+        Assert.Equal(7 * 24 * 60, PlexReconcilerConfig.MaxPollMinutes);
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(PlexReconcilerConfig.MaxPollMinutes));
+    }
+
     [Fact]
     public void PollIntervalRequiresARestart() =>
         Assert.NotNull(Prop(nameof(PlexReconcilerConfig.PollMinutes)).GetCustomAttribute<RequiresRestartAttribute>());
 
     [Fact]
-    public void DefaultsAreUnchanged()
+    public void AFreshConfigurationStartsNothingAutomatically()
     {
         var c = new PlexReconcilerConfig();
         Assert.Equal("", c.PlexUrl);
@@ -57,8 +75,8 @@ public sealed class PlexReconcilerConfigTests
         Assert.Empty(c.PathMap);
         Assert.Equal(26, c.SnapshotMaxAgeHours);
         Assert.Equal(500, c.MaxWrites);
-        Assert.Equal(15, c.PollMinutes);
-        Assert.True(c.EnableR1EventTrigger);
+        Assert.Equal(0, c.PollMinutes);
+        Assert.False(c.EnableR1EventTrigger);
         Assert.Equal(32, c.WebhookToken.Length);
         Assert.Null(c.ShokoUserId);
     }
@@ -72,6 +90,78 @@ public sealed class PlexReconcilerConfigTests
         Assert.Empty(PlexReconcilerConfig.Validate(ok, null!, null!));
         Assert.Empty(PlexReconcilerConfig.Validate(nullSections, null!, null!));
         Assert.Contains(nameof(PlexReconcilerConfig.PlexSections), PlexReconcilerConfig.Validate(bad, null!, null!).Keys);
+    }
+
+    private static IReadOnlyDictionary<string, IReadOnlyList<string>> Errors(PlexReconcilerConfig config) =>
+        PlexReconcilerConfig.Validate(config, null!, null!);
+
+    [Fact]
+    public void AFreshConfigurationIsValid() => Assert.Empty(Errors(new PlexReconcilerConfig()));
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(PlexReconcilerConfig.MaxPollMinutes, true)]
+    [InlineData(PlexReconcilerConfig.MaxPollMinutes + 1, false)]
+    [InlineData(int.MaxValue, false)]
+    public void PollMinutesIsBounded(int minutes, bool valid) =>
+        Assert.Equal(valid, !Errors(new PlexReconcilerConfig { PollMinutes = minutes }).ContainsKey(nameof(PlexReconcilerConfig.PollMinutes)));
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(PlexReconcilerConfig.MaxSnapshotAgeHours, true)]
+    [InlineData(PlexReconcilerConfig.MaxSnapshotAgeHours + 1, false)]
+    public void SnapshotMaxAgeHoursIsBounded(int hours, bool valid) =>
+        Assert.Equal(valid, !Errors(new PlexReconcilerConfig { SnapshotMaxAgeHours = hours }).ContainsKey(nameof(PlexReconcilerConfig.SnapshotMaxAgeHours)));
+
+    [Fact]
+    public void NegativeMaxWritesIsRejected()
+    {
+        Assert.Contains(nameof(PlexReconcilerConfig.MaxWrites), Errors(new PlexReconcilerConfig { MaxWrites = -1 }).Keys);
+        Assert.Empty(Errors(new PlexReconcilerConfig { MaxWrites = 0 }));
+    }
+
+    [Theory]
+    [InlineData("/plex", "/shoko", true)]
+    [InlineData("", "/shoko", false)]
+    [InlineData("/plex", "", false)]
+    [InlineData("  ", "/shoko", false)]
+    [InlineData(null, "/shoko", false)]
+    [InlineData("/plex", null, false)]
+    public void PathMapPrefixesMustNotBeBlank(string? plex, string? shoko, bool valid)
+    {
+        var config = new PlexReconcilerConfig { PathMap = [new Domain.PathMapEntry(plex!, shoko!)] };
+        Assert.Equal(valid, !Errors(config).ContainsKey(nameof(PlexReconcilerConfig.PathMap)));
+    }
+
+    [Fact]
+    public void NullPathMapEntriesAreRejectedAndANullListIsNot()
+    {
+        Assert.Contains(nameof(PlexReconcilerConfig.PathMap), Errors(new PlexReconcilerConfig { PathMap = [null!] }).Keys);
+        Assert.Empty(Errors(new PlexReconcilerConfig { PathMap = null! }));
+    }
+
+    [Fact]
+    public void TheWebhookTokenDescriptionSaysAnEmptyTokenDisablesTheWebhook()
+    {
+        var text = Prop(nameof(PlexReconcilerConfig.WebhookToken)).GetCustomAttribute<DisplayAttribute>()!.Description!;
+        Assert.Contains("X-Pxar-Token", text);
+        Assert.Contains("the webhook is disabled", text);
+    }
+
+    [Fact]
+    public void DescriptionsDoNotUseUnexplainedRuleCodesOrEmDashes()
+    {
+        foreach (var property in typeof(PlexReconcilerConfig).GetProperties())
+        {
+            if (property.GetCustomAttribute<DisplayAttribute>() is not { } display)
+                continue;
+            Assert.DoesNotContain("R2", display.Name);
+            Assert.DoesNotContain("—", display.Description);
+            Assert.DoesNotContain("R1", display.Description);
+            Assert.DoesNotContain("R2", display.Description);
+        }
     }
 
     [Fact]
