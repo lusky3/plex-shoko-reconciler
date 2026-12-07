@@ -14,6 +14,8 @@ public sealed class TokenGuardTests
     [InlineData("s3cret", "", false)]
     [InlineData("s3cret", null, false)]
     [InlineData("", "", false)]
+    [InlineData(" ", " ", false)]
+    [InlineData("\t \n", "\t \n", false)]
     [InlineData(null, "x", false)]
     [InlineData("tökén", "tökén", true)]
     public void ComparesExactlyAndNeverMatchesAnEmptySecret(string? expected, string? provided, bool match) =>

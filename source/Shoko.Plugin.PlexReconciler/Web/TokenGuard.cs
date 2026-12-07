@@ -15,17 +15,20 @@ public static class TokenGuard
 
     /// <summary>
     /// True when <paramref name="provided"/> equals <paramref name="expected"/>. Both sides are hashed first so the
-    /// comparison always runs over equal-length buffers: neither content nor length leaks through timing. An empty
-    /// <paramref name="expected"/> (no secret configured) never matches.
+    /// comparison always runs over equal-length buffers: neither content nor length leaks through timing. An
+    /// <paramref name="expected"/> that is empty or only whitespace (no secret configured) never matches.
     /// </summary>
     public static bool Matches(string? expected, string? provided)
     {
-        if (string.IsNullOrEmpty(expected) || provided is null)
+        if (!IsSet(expected) || provided is null)
             return false;
         var a = SHA256.HashData(Encoding.UTF8.GetBytes(expected));
         var b = SHA256.HashData(Encoding.UTF8.GetBytes(provided));
         return CryptographicOperations.FixedTimeEquals(a, b);
     }
+
+    /// <summary>Whether <paramref name="secret"/> is a configured secret; blanks are what a cleared field leaves behind.</summary>
+    public static bool IsSet([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? secret) => !string.IsNullOrWhiteSpace(secret);
 
     /// <summary>
     /// True when the request carries <paramref name="expected"/> as <c>?token=</c> or as the <c>X-Pxar-Token</c> header.
