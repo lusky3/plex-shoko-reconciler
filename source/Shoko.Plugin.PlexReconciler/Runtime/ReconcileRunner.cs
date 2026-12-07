@@ -78,11 +78,21 @@ public sealed class ReconcileRunner(
             _ledger.AppliedSets()).Where(scope.Lists).ToList();
 
         var executor = new Executor(this, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct);
-        var reported = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported));
-        var outcomes = reported.Concat(await executor.RunAsync(ExecutionOrder(actions, scope)).ConfigureAwait(false)).ToList();
-
+        var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
         var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
-        var reportPath = reports.Publish(Meta(runId, apply, scope, state), outcomes, snapshot.Index.FileState);
+        var meta = Meta(runId, apply, scope, state);
+        try
+        {
+            await executor.RunAsync(ExecutionOrder(actions, scope), outcomes).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Writes made before the failure stay applied, so their report must not be lost with the run.
+            PublishPartial(meta, outcomes, snapshot.Index.FileState, ex);
+            throw;
+        }
+
+        var reportPath = reports.Publish(meta, outcomes, snapshot.Index.FileState);
         var counts = outcomes.GroupBy(o => o.Status.Value()).ToDictionary(g => g.Key, g => g.Count());
         if (executor.ShokoChanged > 0)
             counts["shoko_changed"] = executor.ShokoChanged;
@@ -93,6 +103,20 @@ public sealed class ReconcileRunner(
             state.Value(),
             counts.Count == 0 ? "no actions" : string.Join(' ', counts.OrderBy(c => c.Key).Select(c => $"{c.Key}={c.Value}")));
         return new RunResult(runId, counts, reportPath, state);
+    }
+
+    private void PublishPartial(RunMeta meta, List<Outcome> outcomes, FileStateLookup fileState, Exception failure)
+    {
+        try
+        {
+            var reportPath = reports.Publish(meta, outcomes, fileState);
+            logger.LogError(failure, "run {RunId} failed partway; partial report at {ReportPath}", meta.RunId, reportPath);
+        }
+        catch (Exception ex)
+        {
+            // the caller rethrows the run's own failure, which is the one worth surfacing
+            logger.LogError(ex, "run {RunId}: the partial report could not be written either", meta.RunId);
+        }
     }
 
     private RunResult SnapshotUnavailable(string runId, bool apply, RunScope scope, string reason)
@@ -165,17 +189,27 @@ public sealed class ReconcileRunner(
 
         public int ShokoChanged { get; private set; }
 
-        public async Task<List<Outcome>> RunAsync(List<ReconcileAction> actions)
+        /// <summary>Appends each outcome to <paramref name="outcomes"/> as it is decided, so a failure keeps the earlier ones.</summary>
+        public async Task RunAsync(List<ReconcileAction> actions, List<Outcome> outcomes)
         {
-            var outcomes = new List<Outcome>(actions.Count);
             foreach (var action in actions)
             {
-                var outcome = WithoutWrite(action) ?? await WriteAsync(action).ConfigureAwait(false);
+                Outcome outcome;
+                try
+                {
+                    outcome = WithoutWrite(action) ?? await WriteAsync(action).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    // The write calls turn their own exceptions into outcomes, so this is the ledger failing.
+                    // Without it nothing remembers what was written: record the action and stop the run.
+                    outcomes.Add(new Outcome(action, Status.Failed, ex.GetType().Name));
+                    throw;
+                }
                 if (action is { Kind: ActionKind.SetFileWatched, FileId: { } fileId })
                     _setStatus[fileId] = outcome.Status;
                 outcomes.Add(outcome);
             }
-            return outcomes;
         }
 
         /// <summary>The outcome of an action that is not written this run, or <c>null</c> if it should be written.</summary>
@@ -220,7 +254,8 @@ public sealed class ReconcileRunner(
         }
 
         // The write itself is never cancelled half way (the stop token only gates starting one), so the ledger row
-        // always gets its outcome; the clients bound each call with their own timeouts.
+        // always gets its outcome; the clients bound each call with their own timeouts. For the same reason any
+        // exception out of a write, a cancellation included, is that one action's failure and not a shutdown.
         private async Task<Outcome> MarkPlayedAsync(ReconcileAction action)
         {
             var before = ShokoAudit(null);
@@ -231,6 +266,10 @@ public sealed class ReconcileRunner(
             catch (PlexException ex)
             {
                 return new Outcome(action, Status.Failed, ex.Message, before);
+            }
+            catch (Exception ex)
+            {
+                return new Outcome(action, Status.Failed, ex.GetType().Name, before);
             }
             return new Outcome(action, Status.Applied, "", before, new Dictionary<string, object?> { ["plex_played"] = true });
         }
@@ -257,6 +296,11 @@ public sealed class ReconcileRunner(
             catch (ShokoException ex)
             {
                 return new Outcome(action, Status.Failed, ex.Message, ShokoAudit(stats));
+            }
+            catch (Exception ex)
+            {
+                // e.g. Shoko's own services throwing while the file is being re-read: fail this action only
+                return new Outcome(action, Status.Failed, ex.GetType().Name, ShokoAudit(stats));
             }
             var written = new Dictionary<string, object?>
             {

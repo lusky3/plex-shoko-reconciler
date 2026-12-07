@@ -27,6 +27,7 @@ internal sealed class FakePlex : IPlexClient
     public Dictionary<string, List<DateTimeOffset>> History { get; } = [];
     public List<string> Scrobbles { get; } = [];
     public HashSet<string> FailFor { get; } = [];
+    public Dictionary<string, Exception> ThrowFor { get; } = [];
     public Action<string>? OnScrobble { get; set; }
     public int Reads { get; private set; }
 
@@ -49,6 +50,8 @@ internal sealed class FakePlex : IPlexClient
         OnScrobble?.Invoke(ratingKey);
         if (FailFor.Contains(ratingKey))
             throw new PlexException("scrobble failed");
+        if (ThrowFor.TryGetValue(ratingKey, out var unexpected))
+            throw unexpected;
         Scrobbles.Add(ratingKey);
         return Task.CompletedTask;
     }
@@ -67,6 +70,11 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter
     public Action<int>? OnWrite { get; set; }
     public HashSet<int> GoneAfterRead { get; } = [];
 
+    /// <summary>Per file id: an exception the named call throws in place of its normal result.</summary>
+    public Dictionary<int, Exception> ThrowOnGetVideo { get; } = [];
+    public Dictionary<int, Exception> ThrowOnReadStats { get; } = [];
+    public Dictionary<int, Exception> ThrowOnWrite { get; } = [];
+
     public Task<ShokoSnapshot> ReadAsync(CancellationToken ct)
     {
         if (Unavailable)
@@ -74,13 +82,25 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter
         return Task.FromResult(new ShokoSnapshot([.. Files.Values], new MyListIndex(MyList), DateTimeOffset.UtcNow, Fresh));
     }
 
-    public ShokoVideoEntry? GetVideo(int videoId) => GoneAfterRead.Contains(videoId) ? null : Live.TryGetValue(videoId, out var v) ? v : Files.GetValueOrDefault(videoId);
+    public ShokoVideoEntry? GetVideo(int videoId)
+    {
+        if (ThrowOnGetVideo.TryGetValue(videoId, out var unexpected))
+            throw unexpected;
+        return GoneAfterRead.Contains(videoId) ? null : Live.TryGetValue(videoId, out var v) ? v : Files.GetValueOrDefault(videoId);
+    }
 
-    public ShokoUserStats ReadStats(int videoId) => Stats.GetValueOrDefault(videoId) ?? new ShokoUserStats(0, null);
+    public ShokoUserStats ReadStats(int videoId)
+    {
+        if (ThrowOnReadStats.TryGetValue(videoId, out var unexpected))
+            throw unexpected;
+        return Stats.GetValueOrDefault(videoId) ?? new ShokoUserStats(0, null);
+    }
 
     public Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct)
     {
         OnWrite?.Invoke(videoId);
+        if (ThrowOnWrite.TryGetValue(videoId, out var unexpected))
+            throw unexpected;
         Writes.Add((videoId, ShokoWatchWriter.TruncateToSeconds(when)));
         return Task.CompletedTask;
     }
@@ -101,12 +121,13 @@ internal sealed class RunnerHarness : IDisposable
         };
         LedgerPath = _tmp.File("ledger.sqlite");
         Ledger = new LedgerStore(LedgerPath);
+        ReportsPath = _tmp.File("reports");
         Runner = new ReconcileRunner(
             Plex,
             Shoko,
             Shoko,
             Ledger,
-            new ReportWriter(_tmp.File("reports")),
+            new ReportWriter(ReportsPath),
             new FakeSettings(Config),
             new FixedTime(Now),
             NullLogger<ReconcileRunner>.Instance);
@@ -116,6 +137,7 @@ internal sealed class RunnerHarness : IDisposable
     public FakePlex Plex { get; } = new();
     public FakeShoko Shoko { get; } = new();
     public string LedgerPath { get; }
+    public string ReportsPath { get; }
     public LedgerStore Ledger { get; }
     public ReconcileRunner Runner { get; }
 

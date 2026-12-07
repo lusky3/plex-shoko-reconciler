@@ -336,6 +336,72 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Equal("unavailable", Storage.ReportWriter.LoadRunMeta(Path.ChangeExtension(result.ReportPath, ".json"))!.Snapshot);
     }
 
+    // unexpected exceptions -------------------------------------------------------------------------------------
+    [Theory]
+    [InlineData("get_video")]
+    [InlineData("read_stats")]
+    [InlineData("write")]
+    public async Task UnexpectedExceptionInOneSetFailsThatActionAndTheRunGoesOn(string stage)
+    {
+        for (var i = 1; i <= 3; i++)
+            _h.NewWatch(shokoId: i, fid: 1000 + i, eid: 50 + i, key: $"rk{i}");
+        var hook = stage switch
+        {
+            "get_video" => _h.Shoko.ThrowOnGetVideo,
+            "read_stats" => _h.Shoko.ThrowOnReadStats,
+            _ => _h.Shoko.ThrowOnWrite,
+        };
+        hook[1] = new InvalidOperationException("boom");
+        var result = await _h.Run();
+        Assert.Equal([2, 3], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.Contains(("R2", "failed", "new_watch", "InvalidOperationException"), Reasons(result));
+        Assert.Equal((1, 2), (result.Counts["failed"], result.Counts["applied"]));
+        Assert.True(File.Exists(result.ReportPath));
+        Assert.False(_h.Ledger.SeenSuccess(ActionKind.SetFileWatched, 1)); // retried next run
+        Assert.Contains(("set_file_watched", "failed"), _h.LedgerRows().Select(r => (r.Kind, r.Status)));
+    }
+
+    [Fact]
+    public async Task UnexpectedExceptionInAScrobbleFailsThatActionAndNeverLeavesAPendingRow()
+    {
+        AnidbWatched();
+        _h.Shoko.MyList.Add(Ml(2002, 60, "2026-02-01T10:00:00+00:00"));
+        _h.AddFile(2, 2002, 60, "/shoko/b/e1.mkv");
+        _h.AddItem("rk2", "/plex/b/e1.mkv");
+        _h.Plex.ThrowFor["rk1"] = new InvalidOperationException("boom");
+        var result = await _h.Run();
+        Assert.Equal(["rk2"], _h.Plex.Scrobbles);
+        Assert.Contains(("R1", "failed", "anidb_episode_watched", "InvalidOperationException"), Reasons(result));
+        Assert.Equal(["failed", "applied"], _h.LedgerRows().Select(r => r.Status));
+        Assert.Contains("rk1", _h.Ledger.R1MarkedKeys()); // Plex may have applied it before throwing
+    }
+
+    [Fact]
+    public async Task CancelledWriteCallIsAFailedActionNotAnAbortedRun()
+    {
+        // writes are never given the stop token, so a cancellation coming out of one is that call's own timeout
+        _h.NewWatch(1, 1001, 51, "rk1");
+        _h.NewWatch(2, 1002, 52, "rk2");
+        _h.Shoko.ThrowOnWrite[1] = new TaskCanceledException();
+        var result = await _h.Run();
+        Assert.Equal([2], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.Contains(("R2", "failed", "new_watch", "TaskCanceledException"), Reasons(result));
+    }
+
+    [Fact]
+    public async Task ReportIsPublishedWhenTheRunFailsPartway()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        _h.NewWatch(2, 1002, 52, "rk2");
+        _h.Shoko.OnWrite = _ => _h.Ledger.Dispose(); // the ledger breaks while the first write is in flight
+        await Assert.ThrowsAnyAsync<Exception>(() => _h.Run());
+        Assert.Single(_h.Shoko.Writes); // no further write without a working ledger
+        var report = Assert.Single(Directory.GetFiles(_h.ReportsPath, "*.csv"));
+        var row = Assert.Single(Csv.Read(report));
+        Assert.Equal(("rk1", "failed"), (row["rating_key"], row["status"]));
+        Assert.NotEqual("", row["detail"]);
+    }
+
     // graceful cancellation -------------------------------------------------------------------------------------
     [Fact]
     public async Task CancellationBetweenWritesSkipsTheRestAsShutdown()
