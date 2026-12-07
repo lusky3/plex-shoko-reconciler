@@ -99,8 +99,7 @@ public static class PxarUiEndpoints
         }
     }
 
-    private static Markup RetryButton(string action, string label) => Markup.Trusted(
-        $"<form method=\"post\" action=\"{Markup.Encode(action)}\"><button type=\"submit\">{Markup.Encode(label)}</button></form>");
+    private static Markup RetryButton(string action, string label) => PxarHtmlRenderer.PostButton(action, label);
 
     private static Markup RetryLink(string href, string label) =>
         Markup.Trusted($"<a href=\"{Markup.Encode(href)}\">{Markup.Encode(label)}</a>");
@@ -278,28 +277,42 @@ public static class PxarUiEndpoints
         return Page(PxarHtmlRenderer.LinkPending(pending, minutes, notice));
     }
 
+    /// <summary>Name of the hidden form field that carries the id of the PIN a pending page was rendered for.</summary>
+    public const string PinField = "pin";
+
     /// <summary>
-    /// Completes the PIN this server is waiting on. The request names no PIN, so a crafted link or form cannot make
-    /// the server complete, or show, one that somebody else started.
+    /// Completes the PIN the form was rendered for, and only while it is the one this server is waiting on. The
+    /// pending PIN can be replaced from another tab or by another admin; without the id a stale page would then
+    /// complete a request its user never approved. The id comes from the form body alone and the code from nowhere,
+    /// so a crafted link cannot name a PIN, and a PIN this server did not start is never asked about.
     /// </summary>
-    private static async Task<IResult> LinkCheckAsync([FromServices] PlexLinkService link, CancellationToken ct)
+    private static async Task<IResult> LinkCheckAsync(HttpRequest request, [FromServices] PlexLinkService link, CancellationToken ct)
     {
-        if (link.Pending is not { } pending)
-            return link.IsLinked ? SeeOther("/pxar/link/servers") : Html(StatusCodes.Status410Gone, PxarHtmlRenderer.LinkExpired());
+        var form = await TryReadFormAsync(request, ct);
+        var named = long.TryParse(form?[PinField].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0;
+        if (!named)
+            return NotThePendingRequest(link);
         try
         {
-            return await link.CompleteAsync(pending.PinId, ct) switch
+            return await link.CompleteAsync(id, ct) switch
             {
                 PlexLinkState.Linked => SeeOther("/pxar/link/servers"),
                 PlexLinkState.Pending => SeeOther("/pxar/link/pending?waiting=1"),
-                _ => Html(StatusCodes.Status410Gone, PxarHtmlRenderer.LinkExpired()),
+                PlexLinkState.Expired => Html(StatusCodes.Status410Gone, PxarHtmlRenderer.LinkExpired()),
+                _ => NotThePendingRequest(link),
             };
         }
         catch (PlexException)
         {
-            return BadGateway(PxarHtmlRenderer.PlexTvUnavailable(RetryButton("/pxar/link/check", "Check again")));
+            return BadGateway(PxarHtmlRenderer.PlexTvUnavailable(PxarHtmlRenderer.PostButton("/pxar/link/check", "Check again", (PinField, id))));
         }
     }
+
+    /// <summary>The answer to a check that names no PIN, or another one than the pending one.</summary>
+    private static IResult NotThePendingRequest(PlexLinkService link) =>
+        link.Pending is not null ? Html(StatusCodes.Status409Conflict, PxarHtmlRenderer.LinkReplaced())
+        : link.IsLinked ? SeeOther("/pxar/link/servers")
+        : Html(StatusCodes.Status410Gone, PxarHtmlRenderer.LinkExpired());
 
     private static IResult PlexTvFailure(PlexException ex) => BadGateway(
         ex.Kind == PlexFailureKind.TokenRejected

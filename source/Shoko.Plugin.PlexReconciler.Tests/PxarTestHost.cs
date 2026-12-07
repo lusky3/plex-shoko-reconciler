@@ -30,13 +30,16 @@ internal sealed class TestAuthHandler(
     }
 }
 
-/// <summary>plex.tv double for the route tests: one PIN (id 99) and a switch for each way plex.tv can answer.</summary>
+/// <summary>plex.tv double for the route tests: PIN 99 unless told otherwise, and a switch for each way plex.tv can answer.</summary>
 internal sealed class FakePlexOAuth : IPlexOAuthClient
 {
     /// <summary>Text no response may contain: the fake's failures carry it the way a real one could carry a token.</summary>
     public const string SecretInFailures = "secret-token";
 
     public string? PollToken { get; set; }
+
+    /// <summary>The id of the next PIN that is started.</summary>
+    public long NextPinId { get; set; } = 99;
     public bool Fail { get; set; }
 
     /// <summary>plex.tv answers 404 for the PIN.</summary>
@@ -53,7 +56,7 @@ internal sealed class FakePlexOAuth : IPlexOAuthClient
         if (Fail)
             throw new PlexException("plex.tv POST failed " + SecretInFailures);
         StartedWith.Add(clientId);
-        return Task.FromResult(new PlexPin(99, "CODE", PlexOAuthClient.BuildAuthUrl(clientId, "CODE")) { ExpiresIn = ExpiresIn });
+        return Task.FromResult(new PlexPin(NextPinId, "CODE", PlexOAuthClient.BuildAuthUrl(clientId, "CODE")) { ExpiresIn = ExpiresIn });
     }
 
     public Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default)

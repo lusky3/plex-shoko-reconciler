@@ -141,8 +141,11 @@ public static class PxarHtmlRenderer
         + string.Concat(rows.Select(r => $"<tr><th scope=\"row\">{E(r.Label)}</th><td>{r.Value.Html}</td></tr>"))
         + "</tbody></table>";
 
-    private static Markup PostButton(string action, string label) =>
-        Raw($"<form method=\"post\" action=\"{E(action)}\"><button type=\"submit\">{E(label)}</button></form>");
+    /// <summary>A form of one button. <paramref name="hidden"/> fields are sent with it.</summary>
+    public static Markup PostButton(string action, string label, params (string Name, object Value)[] hidden) =>
+        Raw($"<form method=\"post\" action=\"{E(action)}\">"
+            + string.Concat(hidden.Select(h => $"<input type=\"hidden\" name=\"{E(h.Name)}\" value=\"{E(h.Value)}\">"))
+            + $"<button type=\"submit\">{E(label)}</button></form>");
 
     private static string Actions(params Markup[] actions) =>
         actions.Length == 0 ? "" : "<p class=\"actions\">" + string.Concat(actions.Select(a => a.Html + " ")) + "</p>";
@@ -209,6 +212,12 @@ public static class PxarHtmlRenderer
         "The sign-in request expired or was rejected. Start again.",
         NavPage.Status,
         PostButton("/pxar/link/start", "Link with Plex"), BackToStatus);
+
+    public static string LinkReplaced() => Message(
+        "Link with Plex",
+        "This sign-in request was replaced by a newer one. Use the newest tab or start again.",
+        NavPage.Status,
+        Link("/pxar/link/pending", "Open the newest request"), PostButton("/pxar/link/start", "Start over"), BackToStatus);
 
     public static string PlexTokenRejected() => Message(
         "Plex rejected the token",
@@ -478,7 +487,8 @@ public static class PxarHtmlRenderer
             + (string.IsNullOrEmpty(notice) ? "" : $"<p class=\"notice\" role=\"status\">{E(notice)}</p>")
             + $"<ol><li><a href=\"{E(pin.AuthUrl)}\" target=\"_blank\" rel=\"noopener noreferrer\">Open plex.tv and approve the link</a>"
             + $" (opens in a new tab). Approve within {E(Plural(minutesLeft, "minute", "minutes"))}.</li>"
-            + $"<li>Come back to this page and check: {PostButton("/pxar/link/check", "Check link status").Html}</li></ol>"
+            + $"<li>Come back to this page and check: {PostButton("/pxar/link/check", "Check link status", (PxarUiEndpoints.PinField, pin.PinId)).Html}</li></ol>"
+            + $"<p class=\"note\">This sign-in request was started {Time(pin.CreatedAt).Html}. Starting another one, here or in another tab, replaces it.</p>"
             + Actions(PostButton("/pxar/link/start", "Start over"), Cancel);
         return Layout("Link with Plex", body, NavPage.Status);
     }

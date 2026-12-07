@@ -155,6 +155,22 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
         }
     }
 
+    /// <summary>
+    /// What <see cref="CompleteAsync"/> would find for <paramref name="pinId"/> without asking plex.tv and without
+    /// storing anything: an approval that has not been completed yet still reads as <see cref="PlexLinkState.Pending"/>.
+    /// </summary>
+    public PlexLinkState Peek(long pinId)
+    {
+        lock (_gate)
+        {
+            if (_linkedPinId == pinId)
+                return PlexLinkState.Linked;
+            if (Live()?.PinId == pinId)
+                return PlexLinkState.Pending;
+            return _expiredPinId == pinId ? PlexLinkState.Expired : PlexLinkState.UnknownPin;
+        }
+    }
+
     /// <summary>Removes the stored Plex token and forgets any pending PIN.</summary>
     public void Unlink()
     {

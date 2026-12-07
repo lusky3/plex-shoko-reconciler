@@ -1228,22 +1228,25 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var html = await Get("/pxar/link/pending");
         Assert.Contains("target=\"_blank\" rel=\"noopener noreferrer\"", html);
         Assert.Contains("https://app.plex.tv/auth", html);
-        Assert.Contains("<form method=\"post\" action=\"/pxar/link/check\"><button type=\"submit\">Check link status</button></form>", html);
+        // The form names the request it checks (its id, never its code), so a stale tab cannot complete a newer one.
+        Assert.Contains(
+            "<form method=\"post\" action=\"/pxar/link/check\"><input type=\"hidden\" name=\"pin\" value=\"99\"><button type=\"submit\">Check link status</button></form>",
+            html);
         Assert.Contains("<form method=\"post\" action=\"/pxar/link/start\"><button type=\"submit\">Start over</button></form>", html);
         Assert.Contains("Approve within 30 minutes.", html);
-        Assert.DoesNotContain("name=\"pinId\"", html);
+        Assert.Contains("This sign-in request was started <time datetime=\"2026-03-01T12:00:00+00:00\">2026-03-01 12:00 UTC</time>.", html);
         Assert.DoesNotContain("name=\"code\"", html);
         Assert.DoesNotContain("(code ", html);
         Assert.DoesNotContain(">CODE<", html);
 
-        var waiting = await Post("/pxar/link/check");
+        var waiting = await Post("/pxar/link/check", ("pin", "99"));
         Assert.Equal(HttpStatusCode.SeeOther, waiting.StatusCode);
         Assert.Equal("/pxar/link/pending?waiting=1", waiting.Headers.Location!.OriginalString);
         Assert.Contains("Not approved yet. Approve the link on plex.tv, then check again.", await Get("/pxar/link/pending?waiting=1"));
         Assert.Equal("", _config.PlexToken);
 
         _oauth.PollToken = "NEW-TOKEN";
-        var done = await Post("/pxar/link/check");
+        var done = await Post("/pxar/link/check", ("pin", "99"));
         Assert.Equal(HttpStatusCode.SeeOther, done.StatusCode);
         Assert.Equal("/pxar/link/servers", done.Headers.Location!.OriginalString);
         Assert.Equal("NEW-TOKEN", _config.PlexToken);
@@ -1272,10 +1275,71 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
         // No PIN was started here: an approved PIN named in the URL must not be completed.
         _oauth.PollToken = "attacker-approved-token";
-        var r = await Post("/pxar/link/check?pinId=99&code=CODE");
+        var r = await Post("/pxar/link/check?pinId=99&code=CODE", ("pin", "99"), ("code", "CODE"));
         Assert.Equal(HttpStatusCode.Gone, r.StatusCode);
         Assert.Equal("", _config.PlexToken);
         Assert.Empty(_oauth.Polled);
+    }
+
+    [Fact]
+    public async Task ACheckFromAReplacedSignInRequestSaysSoAndAsksPlexNothing()
+    {
+        _config.PlexToken = "";
+        await Post("/pxar/link/start"); // the first tab: PIN 99
+        _oauth.NextPinId = 100;
+        await Post("/pxar/link/start"); // a second tab or admin replaces it
+        _oauth.PollToken = "token-of-the-newer-request";
+
+        var stale = await Post("/pxar/link/check", ("pin", "99"));
+
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var page = await Body(stale);
+        Assert.Contains("This sign-in request was replaced by a newer one. Use the newest tab or start again.", page);
+        Assert.Contains("<a href=\"/pxar/link/pending\">Open the newest request</a>", page);
+        Assert.Contains("<form method=\"post\" action=\"/pxar/link/start\"><button type=\"submit\">Start over</button></form>", page);
+        Assert.Equal("", _config.PlexToken);
+        Assert.Empty(_oauth.Polled);
+
+        var current = await Post("/pxar/link/check", ("pin", "100"));
+        Assert.Equal("/pxar/link/servers", current.Headers.Location!.OriginalString);
+        Assert.Equal("token-of-the-newer-request", _config.PlexToken);
+        Assert.Equal([100L], _oauth.Polled);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("abc")]
+    [InlineData("-99")]
+    [InlineData("99 ")]
+    public async Task ACheckThatDoesNotNameThePendingRequestCompletesNothing(string? pin)
+    {
+        _config.PlexToken = "";
+        await Post("/pxar/link/start");
+        _oauth.PollToken = "approved-token";
+
+        // The id in the query string is never read: only the form's hidden field counts.
+        var r = pin is null ? await Post("/pxar/link/check?pin=99") : await Post("/pxar/link/check?pin=99", ("pin", pin));
+
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
+        Assert.Contains("This sign-in request was replaced by a newer one.", await Body(r));
+        Assert.Equal("", _config.PlexToken);
+        Assert.Empty(_oauth.Polled);
+    }
+
+    [Fact]
+    public async Task ACheckOfARequestThatWasAlreadyLinkedGoesOnToTheServers()
+    {
+        _config.PlexToken = "";
+        await Post("/pxar/link/start");
+        _oauth.PollToken = "NEW-TOKEN";
+        await Post("/pxar/link/check", ("pin", "99"));
+
+        var again = await Post("/pxar/link/check", ("pin", "99")); // the same form sent twice
+
+        Assert.Equal(HttpStatusCode.SeeOther, again.StatusCode);
+        Assert.Equal("/pxar/link/servers", again.Headers.Location!.OriginalString);
+        Assert.Single(_oauth.Polled);
     }
 
     [Fact]
@@ -1308,7 +1372,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _config.PlexToken = "";
         await Post("/pxar/link/start");
         _oauth.PinGone = true;
-        var r = await Post("/pxar/link/check");
+        var r = await Post("/pxar/link/check", ("pin", "99"));
         Assert.Equal(HttpStatusCode.Gone, r.StatusCode);
         var page = await Body(r);
         Assert.Contains("The sign-in request expired or was rejected. Start again.", page);
@@ -1335,9 +1399,11 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _oauth.Fail = false;
         await Post("/pxar/link/start");
         _oauth.Fail = true;
-        var check = await Post("/pxar/link/check");
+        var check = await Post("/pxar/link/check", ("pin", "99"));
         Assert.Equal(HttpStatusCode.BadGateway, check.StatusCode);
-        Assert.Contains("action=\"/pxar/link/check\"", await Body(check));
+        Assert.Contains(
+            "<form method=\"post\" action=\"/pxar/link/check\"><input type=\"hidden\" name=\"pin\" value=\"99\"><button type=\"submit\">Check again</button></form>",
+            await Body(check));
 
         _config.PlexToken = PlexSecret;
         var servers = await Send(HttpMethod.Get, "/pxar/link/servers");

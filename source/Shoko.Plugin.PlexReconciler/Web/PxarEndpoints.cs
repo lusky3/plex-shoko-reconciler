@@ -40,14 +40,15 @@ public static class PxarEndpoints
     public static IEndpointRouteBuilder MapPxarEndpoints(this IEndpointRouteBuilder routes)
     {
         ArgumentNullException.ThrowIfNull(routes);
-        // The admin's browser session authorizes these, so another site must not be able to drive them: that
-        // covers the GETs too, because the poll stores the Plex token.
+        // The admin's browser session authorizes these, so another site must not be able to drive them. The GETs
+        // only read, and are covered as well so another site cannot probe them.
         var auth = routes.MapGroup("/pxar/auth/plex")
             .RequireAuthorization(AdminPolicy)
             .AddEndpointFilter(NoStoreAsync)
             .RequireSameOrigin(CrossOrigin);
         auth.MapPost("/start", StartAsync);
-        auth.MapGet("/poll", PollAsync);
+        auth.MapPost("/poll", PollAsync);
+        auth.MapGet("/poll", PollState);
         auth.MapGet("/resources", ResourcesAsync);
         auth.MapPost("/unlink", Unlink);
 
@@ -83,6 +84,7 @@ public static class PxarEndpoints
         }
     }
 
+    /// <summary>Asks plex.tv about the pending PIN and stores its token once approved. A POST: it changes state.</summary>
     private static async Task<IResult> PollAsync(
         long? pinId, [FromServices] PlexLinkService link, [FromServices] ILoggerFactory loggers, CancellationToken ct)
     {
@@ -90,21 +92,32 @@ public static class PxarEndpoints
             return BadRequest("pin_id_required", "pinId is required");
         try
         {
-            return await link.CompleteAsync(id, ct) switch
-            {
-                PlexLinkState.Linked => Results.Json(new { linked = true }),
-                PlexLinkState.Pending => Results.Json(new { linked = false }),
-                PlexLinkState.Expired => Results.Json(
-                    new { linked = false, expired = true, code = "pin_expired", error = "the link request expired; start the link again" },
-                    statusCode: StatusCodes.Status410Gone),
-                _ => Error(StatusCodes.Status409Conflict, "unknown_pin", "pinId is not the pending link request; start the link again"),
-            };
+            return LinkStateJson(await link.CompleteAsync(id, ct));
         }
         catch (PlexException ex)
         {
             return PlexFailure(loggers, ex);
         }
     }
+
+    /// <summary>
+    /// The GET form of the poll: what the server already knows about the PIN. It does not ask plex.tv and stores
+    /// nothing, so an approved PIN reads as not linked until the POST completes it.
+    /// </summary>
+    private static IResult PollState(long? pinId, [FromServices] PlexLinkService link) =>
+        pinId is not { } id || id <= 0
+            ? BadRequest("pin_id_required", "pinId is required")
+            : LinkStateJson(link.Peek(id));
+
+    private static IResult LinkStateJson(PlexLinkState state) => state switch
+    {
+        PlexLinkState.Linked => Results.Json(new { linked = true }),
+        PlexLinkState.Pending => Results.Json(new { linked = false }),
+        PlexLinkState.Expired => Results.Json(
+            new { linked = false, expired = true, code = "pin_expired", error = "the link request expired; start the link again" },
+            statusCode: StatusCodes.Status410Gone),
+        _ => Error(StatusCodes.Status409Conflict, "unknown_pin", "pinId is not the pending link request; start the link again"),
+    };
 
     private static async Task<IResult> ResourcesAsync(
         IReconcileSettings settings, IPlexOAuthClient oauth, [FromServices] ILoggerFactory loggers, CancellationToken ct)

@@ -104,6 +104,27 @@ public sealed class PlexLinkServiceTests
     }
 
     [Fact]
+    public async Task PeekReportsEveryStateWithoutAskingPlexOrStoringAnything()
+    {
+        Assert.Equal(PlexLinkState.UnknownPin, _link.Peek(100));
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "plex-auth-token";
+
+        Assert.Equal(PlexLinkState.Pending, _link.Peek(pending.PinId));
+        Assert.Equal(PlexLinkState.UnknownPin, _link.Peek(pending.PinId + 1));
+        Assert.Empty(_oauth.Polls);
+        Assert.False(_link.IsLinked);
+
+        await _link.CompleteAsync(pending.PinId, Ct);
+        Assert.Equal(PlexLinkState.Linked, _link.Peek(pending.PinId));
+
+        var next = await _link.StartAsync(Ct);
+        _oauth.Gone.Add(next.PinId);
+        await _link.CompleteAsync(next.PinId, Ct);
+        Assert.Equal(PlexLinkState.Expired, _link.Peek(next.PinId));
+    }
+
+    [Fact]
     public async Task AFailedStartLeavesThePreviousPendingPin()
     {
         var first = await _link.StartAsync(Ct);

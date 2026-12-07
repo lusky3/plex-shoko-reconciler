@@ -38,6 +38,12 @@ public static class SameOrigin
     /// <summary>
     /// Refuses requests that fail <see cref="IsSameOrigin"/> on every route of <paramref name="builder"/>, GETs
     /// included, answering with <paramref name="refused"/> (a 403 in the format the routes use).
+    /// <para>
+    /// The check compares host and port, not the scheme. Browsers send <c>Sec-Fetch-Site</c> only over HTTPS or to
+    /// localhost, so on a plain-HTTP install a cross-site request without <c>Origin</c> and <c>Referer</c> (an
+    /// image tag under a no-referrer policy) passes: no GET may change state. Behind a reverse proxy that rewrites
+    /// <c>Host</c>, the browser's <c>Origin</c> no longer matches and every form post is refused.
+    /// </para>
     /// </summary>
     public static TBuilder RequireSameOrigin<TBuilder>(this TBuilder builder, Func<IResult> refused)
         where TBuilder : IEndpointConventionBuilder

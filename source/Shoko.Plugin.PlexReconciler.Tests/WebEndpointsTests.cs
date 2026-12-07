@@ -129,6 +129,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     {
         { "POST", "/pxar/auth/plex/start" },
         { "GET", "/pxar/auth/plex/poll?pinId=99" },
+        { "POST", "/pxar/auth/plex/poll?pinId=99" },
         { "GET", "/pxar/auth/plex/resources" },
         { "POST", "/pxar/auth/plex/unlink" },
     };
@@ -219,14 +220,47 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     {
         await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
 
-        var pending = await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin");
+        var pending = await Send(HttpMethod.Post, "/pxar/auth/plex/poll?pinId=99", "admin");
         Assert.False((await Json(pending)).GetProperty("linked").GetBoolean());
         Assert.Equal("", _config.PlexToken);
 
         _oauth.PollToken = "plex-auth-token";
-        var linked = await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin");
+        var linked = await Send(HttpMethod.Post, "/pxar/auth/plex/poll?pinId=99", "admin");
         Assert.True((await Json(linked)).GetProperty("linked").GetBoolean());
         Assert.Equal("plex-auth-token", _config.PlexToken);
+    }
+
+    [Fact]
+    public async Task TheGetPollOnlyReportsAndNeverStoresTheToken()
+    {
+        await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
+        _oauth.PollToken = "plex-auth-token"; // approved on plex.tv
+
+        var approved = await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin");
+
+        Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
+        Assert.False((await Json(approved)).GetProperty("linked").GetBoolean());
+        Assert.Equal("", _config.PlexToken);
+        Assert.Empty(_oauth.Polled); // plex.tv is not asked either
+
+        await Send(HttpMethod.Post, "/pxar/auth/plex/poll?pinId=99", "admin");
+        var linked = await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin");
+        Assert.True((await Json(linked)).GetProperty("linked").GetBoolean());
+        Assert.Single(_oauth.Polled);
+    }
+
+    [Fact]
+    public async Task TheGetPollReportsAnExpiredAndAnUnknownPinLikeThePost()
+    {
+        await AssertError(await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin"), HttpStatusCode.Conflict, "unknown_pin");
+
+        await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
+        _oauth.PinGone = true;
+        await Send(HttpMethod.Post, "/pxar/auth/plex/poll?pinId=99", "admin");
+
+        var expired = await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin");
+        await AssertError(expired, HttpStatusCode.Gone, "pin_expired");
+        Assert.True((await Json(expired)).GetProperty("expired").GetBoolean());
     }
 
     [Theory]
@@ -238,7 +272,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
             await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
         _oauth.PollToken = "attacker-approved-token";
 
-        var response = await Send(HttpMethod.Get, $"/pxar/auth/plex/poll?pinId={pinId}", "admin");
+        var response = await Send(HttpMethod.Post, $"/pxar/auth/plex/poll?pinId={pinId}", "admin");
 
         await AssertError(response, HttpStatusCode.Conflict, "unknown_pin");
         Assert.Equal("", _config.PlexToken);
@@ -251,7 +285,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
         _oauth.PinGone = true;
 
-        var response = await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin");
+        var response = await Send(HttpMethod.Post, "/pxar/auth/plex/poll?pinId=99", "admin");
 
         await AssertError(response, HttpStatusCode.Gone, "pin_expired");
         var body = await Json(response);
@@ -261,15 +295,22 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task PollWithoutAPinIdIsABadRequest() =>
+    public async Task PollWithoutAPinIdIsABadRequest()
+    {
         await AssertError(await Send(HttpMethod.Get, "/pxar/auth/plex/poll", "admin"), HttpStatusCode.BadRequest, "pin_id_required");
+        await AssertError(await Send(HttpMethod.Post, "/pxar/auth/plex/poll", "admin"), HttpStatusCode.BadRequest, "pin_id_required");
+    }
 
     [Theory]
     [InlineData("0")]
     [InlineData("-3")]
-    public async Task PollWithANonPositivePinIdIsABadRequest(string pinId) =>
+    public async Task PollWithANonPositivePinIdIsABadRequest(string pinId)
+    {
         await AssertError(
             await Send(HttpMethod.Get, $"/pxar/auth/plex/poll?pinId={pinId}", "admin"), HttpStatusCode.BadRequest, "pin_id_required");
+        await AssertError(
+            await Send(HttpMethod.Post, $"/pxar/auth/plex/poll?pinId={pinId}", "admin"), HttpStatusCode.BadRequest, "pin_id_required");
+    }
 
     [Fact]
     public async Task ResourcesNeedALinkedAccountAndListServers()
@@ -311,7 +352,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         _oauth.Fail = false;
         await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin");
         _oauth.Fail = true;
-        var poll = await Send(HttpMethod.Get, "/pxar/auth/plex/poll?pinId=99", "admin");
+        var poll = await Send(HttpMethod.Post, "/pxar/auth/plex/poll?pinId=99", "admin");
 
         foreach (var response in new[] { start, poll })
         {
