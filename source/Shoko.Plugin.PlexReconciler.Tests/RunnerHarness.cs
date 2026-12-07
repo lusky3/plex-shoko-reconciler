@@ -52,6 +52,9 @@ internal sealed class FakePlex : IPlexClient
     public Action<string>? OnScrobble { get; set; }
     public int Reads { get; private set; }
 
+    /// <summary>Runs at the start of every episode listing.</summary>
+    public Action? OnList { get; set; }
+
     /// <summary>
     /// When set, a scrobble changes the item the way Plex does: viewCount goes up and lastViewedAt becomes this
     /// clock's time (whole seconds), with no history row. Later runs then see the item as played.
@@ -64,6 +67,7 @@ internal sealed class FakePlex : IPlexClient
     public Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct)
     {
         Reads++;
+        OnList?.Invoke();
         ct.ThrowIfCancellationRequested();
         return Task.FromResult<IReadOnlyList<PlexItem>>(Items.Where(i => i.Section == section).ToList());
     }

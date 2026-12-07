@@ -399,8 +399,41 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Single(_h.Shoko.Writes); // no further write without a working ledger
         var report = Assert.Single(Directory.GetFiles(_h.ReportsPath, "*.csv"));
         var row = Assert.Single(Csv.Read(report));
-        Assert.Equal(("rk1", "failed"), (row["rating_key"], row["status"]));
-        Assert.NotEqual("", row["detail"]);
+        // The save reached Shoko, so the row says so; the detail says the ledger did not record it.
+        Assert.Equal(("rk1", "applied", "ledger_write_failed"), (row["rating_key"], row["status"], row["detail"]));
+    }
+
+    [Fact]
+    public async Task AScrobbleThatLandedBeforeTheLedgerFailedIsReportedAsApplied()
+    {
+        AnidbWatched();
+        _h.Plex.OnScrobble = _ => _h.Ledger.Dispose(); // the pending row is in; the ledger breaks before its outcome
+        await Assert.ThrowsAnyAsync<Exception>(() => _h.Run());
+        Assert.Equal(["rk1"], _h.Plex.Scrobbles);
+        var row = Assert.Single(Csv.Read(Assert.Single(Directory.GetFiles(_h.ReportsPath, "*.csv"))));
+        Assert.Equal(("R1", "rk1", "applied", "ledger_write_failed"), (row["rule"], row["rating_key"], row["status"], row["detail"]));
+    }
+
+    [Fact]
+    public async Task AWriteThatFailedBeforeTheLedgerFailedKeepsItsOwnReason()
+    {
+        AnidbWatched();
+        _h.Plex.FailFor.Add("rk1");
+        _h.Plex.OnScrobble = _ => _h.Ledger.Dispose();
+        await Assert.ThrowsAnyAsync<Exception>(() => _h.Run());
+        var row = Assert.Single(Csv.Read(Assert.Single(Directory.GetFiles(_h.ReportsPath, "*.csv"))));
+        Assert.Equal(("rk1", "failed", "scrobble failed"), (row["rating_key"], row["status"], row["detail"]));
+    }
+
+    [Fact]
+    public async Task ALedgerFailureBeforeAnyWriteIsReportedAsFailed()
+    {
+        _h.NewWatch();
+        _h.Plex.OnList = () => _h.Ledger.Dispose(); // after the ledger was read, before the first action
+        await Assert.ThrowsAnyAsync<Exception>(() => _h.Run());
+        Assert.Empty(_h.Shoko.Writes);
+        var row = Assert.Single(Csv.Read(Assert.Single(Directory.GetFiles(_h.ReportsPath, "*.csv"))));
+        Assert.Equal(("rk1", "failed", "ObjectDisposedException"), (row["rating_key"], row["status"], row["detail"]));
     }
 
     // graceful cancellation -------------------------------------------------------------------------------------

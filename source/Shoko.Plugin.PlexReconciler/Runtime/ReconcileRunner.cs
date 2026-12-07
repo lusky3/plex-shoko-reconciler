@@ -19,7 +19,8 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// </para>
 /// <para>
 /// An exception out of one Plex or Shoko write fails that action and the run goes on. A failing ledger stops the run,
-/// because nothing would remember further writes; the outcomes up to then are still published before it throws.
+/// because nothing would remember further writes; the outcomes up to then are still published before it throws. A
+/// write that was made before the ledger failed is listed as applied with <c>ledger_write_failed</c>.
 /// </para>
 /// <para>
 /// The ledger is read before Plex and Shoko are. When it cannot be opened the run throws
@@ -256,6 +257,9 @@ public sealed class ReconcileRunner(
     {
         private readonly Dictionary<int, Status> _setStatus = [];
 
+        /// <summary>What the current action's write call returned, until the ledger has recorded it.</summary>
+        private Outcome? _unrecorded;
+
         public int ShokoChanged { get; private set; }
 
         /// <summary>Appends each outcome to <paramref name="outcomes"/> as it is decided, so a failure keeps the earlier ones.</summary>
@@ -264,6 +268,7 @@ public sealed class ReconcileRunner(
             foreach (var action in actions)
             {
                 Outcome outcome;
+                _unrecorded = null;
                 try
                 {
                     outcome = WithoutWrite(action) ?? await WriteAsync(action).ConfigureAwait(false);
@@ -271,8 +276,14 @@ public sealed class ReconcileRunner(
                 catch (Exception ex)
                 {
                     // The write calls turn their own exceptions into outcomes, so this is the ledger failing.
-                    // Without it nothing remembers what was written: record the action and stop the run.
-                    outcomes.Add(new Outcome(action, Status.Failed, ex.GetType().Name));
+                    // Without it nothing remembers what was written: record the action and stop the run. The row
+                    // must still say what happened to Plex or Shoko, not what happened to the ledger.
+                    outcomes.Add(_unrecorded switch
+                    {
+                        { Status: Status.Applied } made => made with { Detail = Reasons.LedgerWriteFailed },
+                        { } failed => failed,
+                        null => new Outcome(action, Status.Failed, ex.GetType().Name),
+                    });
                     throw;
                 }
                 if (action is { Kind: ActionKind.SetFileWatched, FileId: { } fileId })
@@ -319,6 +330,7 @@ public sealed class ReconcileRunner(
             else
                 budget--;
             outcome = outcome with { Before = AuditBefore(outcome) };
+            _unrecorded = outcome;
             if (pending is { } row)
                 ledger.Finish(row, outcome.Status, outcome.Detail, outcome.Before, outcome.After);
             else
