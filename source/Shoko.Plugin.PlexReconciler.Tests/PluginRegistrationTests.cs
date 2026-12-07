@@ -86,7 +86,7 @@ public sealed class PluginRegistrationTests : IDisposable
     {
         var directory = Path.Combine(_tmp.Path, "plugins", Plugin.PluginId.ToString());
         Assert.True(Directory.Exists(directory));
-        Assert.Equal(Path.Combine(directory, "reports"), _provider.GetRequiredService<ReportWriter>().Directory);
+        Assert.Equal(Path.Combine(directory, "reports"), _provider.GetRequiredService<ReportWriter>().ReportsDirectory);
     }
 
     [Fact]

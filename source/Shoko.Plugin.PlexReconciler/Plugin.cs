@@ -57,7 +57,10 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
             return new PlexConnection(config.PlexUrl, config.PlexToken, config.PlexClientIdentifier);
         });
         services.AddPlexOAuthClient();
-        services.AddSingleton(_ => new LedgerStore(Path.Combine(dataDirectory, "ledger.sqlite")));
+        services.AddSingleton(sp => new LedgerStore(
+            Path.Combine(dataDirectory, "ledger.sqlite"),
+            sp.GetService<Microsoft.Extensions.Logging.ILogger<LedgerStore>>(),
+            sp.GetService<TimeProvider>()));
         services.AddSingleton(sp => new ReportWriter(
             Path.Combine(dataDirectory, "reports"),
             ReportWriter.DefaultKeep,
