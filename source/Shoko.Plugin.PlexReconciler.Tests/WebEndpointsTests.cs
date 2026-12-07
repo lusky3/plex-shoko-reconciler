@@ -660,6 +660,79 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         Assert.Equal("trigger_api_key", queued.Source);
     }
 
+    // The admin identity may be a credential the browser sends by itself, so another site must not be able to use it.
+    [Theory]
+    [InlineData("Origin", "http://evil.example")]
+    [InlineData("Referer", "http://evil.example/page")]
+    [InlineData("Sec-Fetch-Site", "cross-site")]
+    public async Task TriggerRefusesAnAdminIdentityFromAnotherSite(string header, string value)
+    {
+        var response = await Send(HttpMethod.Post, "/pxar/trigger", "admin", null, (header, value));
+
+        await AssertError(response, HttpStatusCode.Forbidden, "cross_origin");
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task TriggerAcceptsAnAdminIdentityFromItsOwnOrigin()
+    {
+        var response = await Send(
+            HttpMethod.Post, "/pxar/trigger", "admin", null,
+            ("Origin", "http://localhost"), ("Referer", "http://localhost/pxar"), ("Sec-Fetch-Site", "same-origin"));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal("trigger_api_key", Dequeued()!.Source);
+    }
+
+    [Fact]
+    public async Task TheTokenBranchOfTheTriggerIsNotOriginChecked()
+    {
+        // Plex and Tautulli send no Origin; a caller that knows the secret is authorised whatever it sends.
+        var response = await Send(
+            HttpMethod.Post, $"/pxar/trigger?token={Token}", "admin", null,
+            ("Origin", "http://evil.example"), ("Sec-Fetch-Site", "cross-site"));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal("trigger_token", Dequeued()!.Source);
+    }
+
+    [Fact]
+    public async Task ANonAdminFromAnotherSiteIsStillToldItIsNotAnAdmin()
+    {
+        var response = await Send(HttpMethod.Post, "/pxar/trigger", "apikey", null, ("Origin", "http://evil.example"));
+
+        await AssertError(response, HttpStatusCode.Forbidden, "forbidden");
+    }
+
+    [Fact]
+    public async Task TriggerStopsReadingKeysOnceThereAreTooMany()
+    {
+        // The key after the limit is not a valid id. Reading stops before it, so the answer is about the count.
+        var keys = Enumerable.Range(1, ReconcileWorker.MaxRatingKeysPerRequest + 1).Select(k => k.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var body = JsonBody("{\"rating_keys\":[" + string.Join(',', keys) + ",\"not-a-key\"]}");
+        var query = string.Concat(keys.Select(k => "&rating_key=" + k)) + "&rating_key=not-a-key";
+
+        await AssertError(
+            await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}", content: body), HttpStatusCode.BadRequest, "too_many_rating_keys");
+        await AssertError(
+            await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}{query}"), HttpStatusCode.BadRequest, "too_many_rating_keys");
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task RepeatedKeysDoNotCountTowardsTheLimitAndKeepTheirFirstPlace()
+    {
+        var keys = Enumerable.Range(1, ReconcileWorker.MaxRatingKeysPerRequest).Select(k => k.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        var body = JsonBody("{\"rating_keys\":[" + string.Join(',', keys.Concat(keys).Reverse()) + "]}");
+
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=7", content: body);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var queued = Dequeued()!.RatingKeys!;
+        Assert.Equal(ReconcileWorker.MaxRatingKeysPerRequest, queued.Count);
+        Assert.Equal(["7", "200", "199"], queued.Take(3));
+    }
+
     [Fact]
     public async Task TriggerRefusesAnAuthenticatedNonAdmin()
     {

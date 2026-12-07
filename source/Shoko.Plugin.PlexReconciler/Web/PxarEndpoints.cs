@@ -45,7 +45,7 @@ public static class PxarEndpoints
         var auth = routes.MapGroup("/pxar/auth/plex")
             .RequireAuthorization(AdminPolicy)
             .AddEndpointFilter(NoStoreAsync)
-            .RequireSameOrigin(() => Error(StatusCodes.Status403Forbidden, "cross_origin", "cross-origin request refused"));
+            .RequireSameOrigin(CrossOrigin);
         auth.MapPost("/start", StartAsync);
         auth.MapGet("/poll", PollAsync);
         auth.MapGet("/resources", ResourcesAsync);
@@ -268,6 +268,10 @@ public static class PxarEndpoints
             switch (await AdminApiKeyAsync(ctx, authorization))
             {
                 case ApiKeyCaller.Admin:
+                    // Shoko's credential may be one a browser sends by itself, so this branch needs the same
+                    // check as the admin pages. The token branch does not: the secret is the authorisation.
+                    if (!SameOrigin.IsSameOrigin(ctx.Request))
+                        return CrossOrigin();
                     source = "trigger_api_key";
                     break;
                 case ApiKeyCaller.NotAdmin:
@@ -282,19 +286,16 @@ public static class PxarEndpoints
         if (applyValues.Count > 1 || (applyValues.Count == 1 && !bool.TryParse(applyValues[0], out apply)))
             return BadRequest("invalid_apply", "apply must be true or false");
 
-        var keys = new List<string>();
+        var collected = new RatingKeys();
         foreach (var raw in ctx.Request.Query["rating_key"])
         {
-            if (!TryAddKey(keys, raw))
-                return InvalidRatingKey();
+            if (collected.Add(raw) is { } keyError)
+                return keyError;
         }
-        if (await AddBodyKeysAsync(ctx.Request, keys) is { } bodyError)
+        if (await AddBodyKeysAsync(ctx.Request, collected) is { } bodyError)
             return bodyError;
-        if (keys.Count > ReconcileWorker.MaxRatingKeysPerRequest)
-            return BadRequest(
-                "too_many_rating_keys",
-                $"at most {ReconcileWorker.MaxRatingKeysPerRequest} rating keys per request");
 
+        var keys = collected.InOrder;
         var scoped = keys.Count > 0;
         var outcome = worker.TryEnqueue(new TriggerRequest(scoped ? keys : null, apply, source));
         if (outcome == EnqueueOutcome.Rejected)
@@ -346,13 +347,51 @@ public static class PxarEndpoints
     }
 
     /// <summary>
+    /// The distinct rating keys of one trigger request in first-seen order. Reading stops at the first key past
+    /// <see cref="ReconcileWorker.MaxRatingKeysPerRequest"/>, so a body of many keys costs no more than the limit.
+    /// </summary>
+    private sealed class RatingKeys
+    {
+        private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+
+        public List<string> InOrder { get; } = [];
+
+        /// <summary>
+        /// Adds a key once and returns <c>null</c>, or returns the error response. A missing or blank value adds
+        /// nothing and is fine (Tautulli sends an empty <c>rating_key</c> for events without an item).
+        /// </summary>
+        public IResult? Add(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return null;
+            if (Normalize(raw) is not { } key)
+                return InvalidRatingKey();
+            if (!_seen.Add(key))
+                return null;
+            if (InOrder.Count >= ReconcileWorker.MaxRatingKeysPerRequest)
+                return BadRequest(
+                    "too_many_rating_keys",
+                    $"at most {ReconcileWorker.MaxRatingKeysPerRequest} rating keys per request");
+            InOrder.Add(key);
+            return null;
+        }
+
+        public IResult? Add(JsonElement value) => value.ValueKind switch
+        {
+            JsonValueKind.Null => null,
+            JsonValueKind.String => Add(value.GetString()),
+            _ => ScalarText(value) is { } text ? Add(text) : InvalidRatingKey(),
+        };
+    }
+
+    /// <summary>
     /// Adds the rating keys of a Tautulli JSON body (<c>rating_key</c> string/number, <c>rating_keys</c> array) to
     /// <paramref name="keys"/> and returns <c>null</c>, or returns the error response. The body is read as a stream
     /// bounded to <see cref="MaxBodyBytes"/> (413 beyond that). No body means no keys. A body that is not a JSON
     /// object, or that names a key that is not a plain decimal id, is a 400: guessing "full run" from a broken
     /// request would start an unrequested apply run.
     /// </summary>
-    private static async Task<IResult?> AddBodyKeysAsync(HttpRequest request, List<string> keys)
+    private static async Task<IResult?> AddBodyKeysAsync(HttpRequest request, RatingKeys keys)
     {
         if (request.ContentLength > MaxBodyBytes)
             return TooLarge();
@@ -383,16 +422,16 @@ public static class PxarEndpoints
             using var doc = JsonDocument.Parse(body);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 return BadRequest("invalid_body", "body must be a JSON object");
-            if (doc.RootElement.TryGetProperty("rating_key", out var one) && !TryAddKey(keys, one))
-                return InvalidRatingKey();
+            if (doc.RootElement.TryGetProperty("rating_key", out var one) && keys.Add(one) is { } oneError)
+                return oneError;
             if (doc.RootElement.TryGetProperty("rating_keys", out var many) && many.ValueKind != JsonValueKind.Null)
             {
                 if (many.ValueKind != JsonValueKind.Array)
                     return InvalidRatingKey();
                 foreach (var item in many.EnumerateArray())
                 {
-                    if (!TryAddKey(keys, item))
-                        return InvalidRatingKey();
+                    if (keys.Add(item) is { } itemError)
+                        return itemError;
                 }
             }
             return null;
@@ -490,28 +529,6 @@ public static class PxarEndpoints
         return value is { Length: > 0 and <= MaxRatingKeyDigits } && value.All(char.IsAsciiDigit) ? value : null;
     }
 
-    /// <summary>
-    /// Adds a rating key once. A missing or blank value adds nothing and is fine (Tautulli sends an empty
-    /// <c>rating_key</c> for events without an item); anything else that is not a plain decimal id returns false.
-    /// </summary>
-    private static bool TryAddKey(List<string> keys, string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw))
-            return true;
-        if (Normalize(raw) is not { } key)
-            return false;
-        if (!keys.Contains(key))
-            keys.Add(key);
-        return true;
-    }
-
-    private static bool TryAddKey(List<string> keys, JsonElement value) => value.ValueKind switch
-    {
-        JsonValueKind.Null => true,
-        JsonValueKind.String => TryAddKey(keys, value.GetString()),
-        _ => ScalarText(value) is { } text && TryAddKey(keys, text),
-    };
-
     private static IResult Error(int status, string code, string message) =>
         Results.Json(new { error = message, code }, statusCode: status);
 
@@ -519,6 +536,9 @@ public static class PxarEndpoints
 
     private static IResult InvalidRatingKey() =>
         BadRequest("invalid_rating_key", $"rating keys must be plain decimal ids of at most {MaxRatingKeyDigits} digits");
+
+    private static IResult CrossOrigin() =>
+        Error(StatusCodes.Status403Forbidden, "cross_origin", "cross-origin request refused");
 
     private static IResult Unauthorized() => Error(StatusCodes.Status401Unauthorized, "unauthorized", "unauthorized");
 
