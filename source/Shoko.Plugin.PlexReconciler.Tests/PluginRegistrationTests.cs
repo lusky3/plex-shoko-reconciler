@@ -67,6 +67,7 @@ public sealed class PluginRegistrationTests : IDisposable
         typeof(ReconcileRunner),
         typeof(ReconcileWorker),
         typeof(PlexLinkService),
+        typeof(IPlexServerProbe),
     ];
 
     [Theory]

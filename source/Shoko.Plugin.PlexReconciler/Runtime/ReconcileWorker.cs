@@ -241,16 +241,21 @@ public sealed class ReconcileWorker(
         }
     }
 
+    /// <summary>The entries of <see cref="MissingSettings"/>: each is the name the settings page uses.</summary>
+    public const string MissingPlexToken = "Plex token";
+    public const string MissingPlexUrl = "Plex URL";
+    public const string MissingPlexLibraries = "Plex library sections";
+
     /// <summary>What a run cannot do without, by the name the settings page uses; empty when a run can start.</summary>
     internal static IReadOnlyList<string> MissingSettings(PlexReconcilerConfig config)
     {
         var missing = new List<string>();
         if (string.IsNullOrWhiteSpace(config.PlexToken))
-            missing.Add("Plex token");
+            missing.Add(MissingPlexToken);
         if (string.IsNullOrWhiteSpace(config.PlexUrl))
-            missing.Add("Plex URL");
+            missing.Add(MissingPlexUrl);
         if (config.PlexSections is not { Count: > 0 })
-            missing.Add("Plex library sections");
+            missing.Add(MissingPlexLibraries);
         return missing;
     }
 

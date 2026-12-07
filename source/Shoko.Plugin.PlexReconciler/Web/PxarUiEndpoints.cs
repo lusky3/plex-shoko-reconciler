@@ -1,30 +1,39 @@
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.Extensions.DependencyInjection;
 using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
-using Shoko.Plugin.PlexReconciler.Shoko;
 using Shoko.Plugin.PlexReconciler.Storage;
 
 namespace Shoko.Plugin.PlexReconciler.Web;
 
 /// <summary>
-/// The server-rendered admin pages of SPEC section 8. No JavaScript: the Plex link flow is forms and links, and the
-/// pages are served under a CSP that forbids scripts. Every route needs the Shoko Admin policy.
+/// The server-rendered admin pages of SPEC section 8. No JavaScript: every action is a form or a link, and the pages
+/// are served under a CSP that forbids scripts. Every route needs the Shoko Admin policy. A GET only reads; what
+/// changes state is a POST that must come from Shoko's own origin.
 /// </summary>
-public static partial class PxarUiEndpoints
+public static class PxarUiEndpoints
 {
-    public const string ContentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'";
+    /// <summary>
+    /// <c>form-action</c> and <c>base-uri</c> are listed because <c>default-src</c> does not cover them. A
+    /// <c>&lt;meta http-equiv="refresh"&gt;</c> is not subject to any of these directives.
+    /// </summary>
+    public const string ContentSecurityPolicy =
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'";
+
+    /// <summary>
+    /// Keeps page addresses out of requests to other sites. Not <c>no-referrer</c>: with that policy a browser sends
+    /// <c>Origin: null</c> on the page's own form posts, and the same-origin check would refuse them.
+    /// </summary>
+    public const string ReferrerPolicy = "same-origin";
+
     public const int DefaultPageSize = 100;
     public const int MaxPageSize = 500;
-
-    [GeneratedRegex(@"\A[A-Za-z0-9]{1,64}\z", RegexOptions.CultureInvariant)]
-    private static partial Regex PinCodePattern();
 
     public static IEndpointRouteBuilder MapPxarUiEndpoints(this IEndpointRouteBuilder routes)
     {
@@ -36,15 +45,16 @@ public static partial class PxarUiEndpoints
             headers.ContentSecurityPolicy = ContentSecurityPolicy;
             headers.XContentTypeOptions = "nosniff";
             headers.CacheControl = "no-store";
+            headers["Referrer-Policy"] = ReferrerPolicy;
             return await next(ctx);
         });
         // POSTs come from a form inside the embedded iframe: refuse any that another site initiated.
-        var post = ui.MapGroup("").AddEndpointFilter(async (ctx, next) =>
-            IsSameOrigin(ctx.HttpContext.Request)
-                ? await next(ctx)
-                : Html(StatusCodes.Status403Forbidden, PxarHtmlRenderer.Message("Forbidden", "Cross-origin request refused.")));
+        var post = ui.MapGroup("").RequireSameOrigin(() => Html(
+            StatusCodes.Status403Forbidden,
+            PxarHtmlRenderer.Message("Forbidden", "Cross-origin request refused.", NavPage.Status)));
 
-        ui.MapGet("", StatusAsync);
+        ui.MapGet("", Status);
+        ui.MapGet("/run/apply", ApplyConfirm);
         post.MapPost("/run", Run);
         ui.MapGet("/runs", Runs);
         ui.MapGet("/runs/{runId}", RunDetail);
@@ -53,32 +63,15 @@ public static partial class PxarUiEndpoints
         ui.MapGet("/ledger", Ledger);
 
         post.MapPost("/link/start", LinkStartAsync);
-        ui.MapGet("/link/check", LinkCheckAsync);
+        ui.MapGet("/link/pending", LinkPending);
+        post.MapPost("/link/check", LinkCheckAsync);
         ui.MapGet("/link/servers", LinkServersAsync);
         post.MapPost("/link/server", LinkServerAsync);
-        ui.MapGet("/link/sections", LinkSectionsAsync);
-        post.MapPost("/link/sections", LinkSaveSectionsAsync);
+        ui.MapGet("/link/sections", LinkLibrariesAsync);
+        post.MapPost("/link/sections", LinkSaveLibrariesAsync);
+        ui.MapGet("/link/unlink", LinkUnlinkConfirm);
         post.MapPost("/link/unlink", LinkUnlink);
         return routes;
-    }
-
-    /// <summary>True when the request carries no <c>Origin</c>/<c>Referer</c> or one whose host matches the request's.</summary>
-    internal static bool IsSameOrigin(HttpRequest request)
-    {
-        foreach (var name in new[] { "Origin", "Referer" })
-        {
-            if (!request.Headers.TryGetValue(name, out var values) || values.Count == 0)
-                continue;
-            if (!Uri.TryCreate(values.ToString(), UriKind.Absolute, out var uri)
-                || uri.Scheme is not ("http" or "https"))
-                return false;
-            var host = request.Host;
-            var same = string.Equals(uri.Host, host.Host, StringComparison.OrdinalIgnoreCase)
-                && (host.Port is null ? uri.IsDefaultPort : uri.Port == host.Port);
-            if (!same)
-                return false;
-        }
-        return true;
     }
 
     private static IResult Html(int status, string html) =>
@@ -86,56 +79,13 @@ public static partial class PxarUiEndpoints
 
     private static IResult Page(string html) => Html(StatusCodes.Status200OK, html);
 
-    private static IResult NotFound(string what) =>
-        Html(StatusCodes.Status404NotFound, PxarHtmlRenderer.Message("Not found", what + " not found."));
+    private static IResult BadRequest(string message, NavPage section = NavPage.Status, params Markup[] actions) =>
+        Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.Message("Bad request", message, section, actions));
 
-    private static IResult PlexUnavailable() =>
-        Html(StatusCodes.Status502BadGateway, PxarHtmlRenderer.Message("Plex unavailable", "Plex could not be reached. Check the server and try again."));
+    private static IResult NotFound(string what, NavPage section) =>
+        Html(StatusCodes.Status404NotFound, PxarHtmlRenderer.Message("Not found", what + " not found.", section));
 
-    // ---- status --------------------------------------------------------------------------------------------
-
-    private static async Task<IResult> StatusAsync(
-        HttpContext ctx, IReconcileSettings settings, ReconcileWorker worker, IShokoSnapshotReader shoko)
-    {
-        var config = settings.Current;
-        DateTimeOffset? fetchedAt = null;
-        bool? fresh = null;
-        string? error = null;
-        try
-        {
-            var snapshot = await shoko.ReadAsync(ctx.RequestAborted);
-            (fetchedAt, fresh) = (snapshot.FetchedAt, snapshot.Fresh);
-        }
-        catch (ShokoException)
-        {
-            error = "Shoko could not read the MyList";
-        }
-        var s = worker.Status;
-        return Page(PxarHtmlRenderer.Status(new StatusView(
-            !string.IsNullOrEmpty(config.PlexToken),
-            config.PlexUrl,
-            config.PlexSections,
-            !string.IsNullOrEmpty(config.WebhookToken),
-            fetchedAt,
-            fresh,
-            error,
-            s.LoopRunning,
-            s.RunStartedAt,
-            s.NextPollAt,
-            s.LastRunAt,
-            s.LastStatus,
-            s.LastRun?.RunId,
-            s.LastRun?.Counts,
-            config.PollMinutes)));
-    }
-
-    private static IResult Run(string? apply, ReconcileWorker worker)
-    {
-        if (!bool.TryParse(apply, out var applyRun))
-            return Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.Message("Bad request", "apply must be true or false."));
-        worker.Enqueue(new TriggerRequest(null, applyRun, "web_ui"));
-        return SeeOther("/pxar");
-    }
+    private static IResult BadGateway(string html) => Html(StatusCodes.Status502BadGateway, html);
 
     private static IResult SeeOther(string location) => new SeeOtherResult(location);
 
@@ -149,9 +99,104 @@ public static partial class PxarUiEndpoints
         }
     }
 
+    private static Markup RetryButton(string action, string label) => Markup.Trusted(
+        $"<form method=\"post\" action=\"{Markup.Encode(action)}\"><button type=\"submit\">{Markup.Encode(label)}</button></form>");
+
+    private static Markup RetryLink(string href, string label) =>
+        Markup.Trusted($"<a href=\"{Markup.Encode(href)}\">{Markup.Encode(label)}</a>");
+
+    // ---- status and starting a run -------------------------------------------------------------------------
+
+    /// <summary>
+    /// What the last form did, as a fixed sentence. Only known values of known parameters are mapped, so no text
+    /// from the query string is ever shown.
+    /// </summary>
+    internal static string? Notice(IQueryCollection query) =>
+        query["queued"].ToString() switch
+        {
+            "dry" => "Dry run queued.",
+            "apply" => "Apply run queued.",
+            "already" => "An apply run is already waiting.",
+            "already-dry" => "A dry run is already waiting.",
+            "full" => "The queue is full. Try again shortly.",
+            _ => query["unlinked"] == "1" ? "The Plex token was removed. The server and library choices are kept for linking again."
+                : query["saved"] == "libraries" ? "Libraries saved."
+                : null,
+        };
+
+    /// <summary>The worker's last attempt; after a restart, when it has none, the newest report on disk.</summary>
+    private static LastRunView LastRun(WorkerStatus s, ReportReader reports)
+    {
+        if (s.LastRunAt is not null || s.LastStatus is not null)
+            return new LastRunView(s.LastRunAt, s.LastStatus, s.LastRun?.RunId, s.LastRun?.Counts, s.LastRun?.Snapshot.Value(), FromHistory: false);
+        if (reports.Runs().FirstOrDefault() is not { } newest)
+            return LastRunView.Never;
+        var status = newest.Meta.Snapshot == SnapshotState.Unavailable.Value() ? WorkerStatus.SnapshotUnavailable
+            : newest.Counts.GetValueOrDefault(Domain.Status.Failed.Value()) > 0 ? WorkerStatus.Failed
+            : WorkerStatus.Ok;
+        return new LastRunView(PxarHtmlRenderer.RunStarted(newest.RunId), status, newest.RunId, newest.Counts, newest.Meta.Snapshot, FromHistory: true);
+    }
+
+    private static IResult Status(
+        HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] ReconcileWorker worker, [FromServices] ReportReader reports)
+    {
+        var config = settings.Current;
+        var s = worker.Status;
+        var last = LastRun(s, reports);
+        return Page(PxarHtmlRenderer.Status(new StatusView
+        {
+            Notice = Notice(request.Query),
+            PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),
+            PlexUrl = config.PlexUrl ?? "",
+            PlexLibraries = config.PlexSections ?? [],
+            WebhookTokenSet = !string.IsNullOrEmpty(config.WebhookToken),
+            PathMapEntries = config.PathMap?.Count ?? 0,
+            ShokoUserId = config.ShokoUserId,
+            BaseUrl = request.Scheme + "://" + request.Host.Value,
+            LoopRunning = s.LoopRunning,
+            RunStartedAt = s.RunStartedAt,
+            ActiveApply = s.ActiveApply,
+            ActiveSource = s.ActiveSource,
+            QueuedRequests = s.QueuedRequests,
+            NextPollAt = s.NextPollAt,
+            ConfiguredPollMinutes = Math.Clamp(config.PollMinutes, 0, PlexReconcilerConfig.MaxPollMinutes),
+            EffectivePollMinutes = s.EffectivePollMinutes,
+            Last = last,
+            // A problem read from the run history has no error text to explain.
+            Problem = last.FromHistory ? RunProblem.None : RunProblem.From(s.LastStatus, s.LastError),
+            MissingSettings = ReconcileWorker.MissingSettings(config),
+        }));
+    }
+
+    private static IResult ApplyConfirm([FromServices] IReconcileSettings settings, [FromServices] ReportReader reports)
+    {
+        var config = settings.Current;
+        return Page(PxarHtmlRenderer.ApplyConfirm(new ApplyConfirmView
+        {
+            MaxWrites = config.MaxWrites,
+            LatestDryRun = reports.Runs().FirstOrDefault(r => r.Meta.Full && r.Meta.Mode != RunModes.Apply),
+            MissingSettings = ReconcileWorker.MissingSettings(config),
+            PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),
+            PlexServerChosen = !string.IsNullOrEmpty(config.PlexUrl),
+        }));
+    }
+
+    private static IResult Run(string? apply, [FromServices] ReconcileWorker worker)
+    {
+        if (!bool.TryParse(apply, out var applyRun))
+            return BadRequest("apply must be true or false.");
+        var queued = worker.TryEnqueue(new TriggerRequest(null, applyRun, RunSources.WebUi)) switch
+        {
+            EnqueueOutcome.Queued => applyRun ? "apply" : "dry",
+            EnqueueOutcome.Coalesced => applyRun ? "already" : "already-dry",
+            _ => "full",
+        };
+        return SeeOther("/pxar?queued=" + queued);
+    }
+
     // ---- runs ----------------------------------------------------------------------------------------------
 
-    private static IResult Runs(ReportReader reports) => Page(PxarHtmlRenderer.Runs(reports.Runs()));
+    private static IResult Runs([FromServices] ReportReader reports) => Page(PxarHtmlRenderer.Runs(reports.Runs()));
 
     private static RunFilters FiltersOf(HttpRequest request) => new(
         request.Query["rule"].ToString(),
@@ -159,99 +204,127 @@ public static partial class PxarUiEndpoints
         request.Query["reason"].ToString(),
         request.Query["q"].ToString());
 
-    private static IResult RunDetail(string runId, HttpRequest request, ReportReader reports)
+    private static IResult RunDetail(string runId, HttpRequest request, [FromServices] ReportReader reports)
     {
         if (reports.Summary(runId) is not { } run || reports.Rows(runId) is not { } rows)
-            return NotFound("Run");
+            return NotFound("Run", NavPage.Runs);
         var filters = FiltersOf(request);
-        return Page(PxarHtmlRenderer.RunDetail(run, rows.Where(filters.Matches).ToList(), rows.Count, filters));
+        var reasons = rows.Select(r => r.Value("reason")).Where(r => r.Length > 0)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        return Page(PxarHtmlRenderer.RunDetail(run, rows.Where(filters.Matches).ToList(), rows.Count, filters, reasons));
     }
 
-    private static IResult RunCsv(string runId, HttpRequest request, ReportReader reports)
+    private static IResult RunCsv(string runId, HttpRequest request, [FromServices] ReportReader reports)
     {
         if (reports.Summary(runId) is null || reports.Rows(runId) is not { } rows)
-            return NotFound("Run");
+            return NotFound("Run", NavPage.Runs);
         var filters = FiltersOf(request);
         var csv = ReportReader.ToCsv(rows.Where(filters.Matches));
         return Results.File(Encoding.UTF8.GetBytes(csv), "text/csv; charset=utf-8", runId + ".csv");
     }
 
-    private static IResult Reported(ReportReader reports)
+    /// <summary>
+    /// The latest full run against the full run before it of the same mode. A dry run and an apply run a minute
+    /// apart list the same items, so comparing across modes would show no change almost every time.
+    /// </summary>
+    private static IResult Reported([FromServices] ReportReader reports)
     {
-        var full = reports.Runs().Where(r => r.ListsEverything).Take(2).ToList();
+        var full = reports.Runs().Where(r => r.ListsEverything).ToList();
         var latest = full.FirstOrDefault();
-        var previous = full.Count > 1 ? full[1] : null;
+        var previous = latest is null ? null : full.Skip(1).FirstOrDefault(r => r.Meta.Mode == latest.Meta.Mode);
         return Page(PxarHtmlRenderer.Reported(latest, previous, latest is null ? [] : ReportReader.ReasonChanges(latest, previous)));
     }
 
     // ---- ledger --------------------------------------------------------------------------------------------
 
-    private static IResult Ledger(HttpRequest request, LedgerStore ledger)
+    private static int QueryInt(HttpRequest request, string name, int fallback) =>
+        int.TryParse(request.Query[name], NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : fallback;
+
+    private static IResult Ledger(HttpRequest request, [FromServices] LedgerStore ledger)
     {
-        var size = int.TryParse(request.Query["pageSize"], NumberStyles.None, CultureInfo.InvariantCulture, out var s) ? s : DefaultPageSize;
-        size = Math.Clamp(size, 1, MaxPageSize);
-        var page = int.TryParse(request.Query["page"], NumberStyles.None, CultureInfo.InvariantCulture, out var p) ? p : 1;
-        var total = ledger.Count();
-        var last = (int)Math.Max(1, (total + size - 1) / size);
-        page = Math.Clamp(page, 1, last);
-        return Page(PxarHtmlRenderer.Ledger(ledger.Page((page - 1) * size, size), total, page, size));
+        try
+        {
+            var paging = Paging.For(
+                ledger.Count(), QueryInt(request, "page", 1), QueryInt(request, "pageSize", DefaultPageSize), MaxPageSize);
+            return Page(PxarHtmlRenderer.Ledger(ledger.Page(paging.Offset, paging.PageSize), paging));
+        }
+        catch (LedgerUnavailableException ex)
+        {
+            return Html(StatusCodes.Status503ServiceUnavailable, PxarHtmlRenderer.LedgerUnavailable(ex.Cause));
+        }
     }
 
     // ---- Plex link flow ------------------------------------------------------------------------------------
 
-    private static async Task<IResult> LinkStartAsync(IReconcileSettings settings, IPlexOAuthClient oauth, HttpContext ctx)
+    private static async Task<IResult> LinkStartAsync([FromServices] PlexLinkService link, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(settings.Current.PlexClientIdentifier))
-            settings.Update(c =>
+        try
+        {
+            await link.StartAsync(ct);
+            return SeeOther("/pxar/link/pending");
+        }
+        catch (PlexException)
+        {
+            return BadGateway(PxarHtmlRenderer.PlexTvUnavailable(RetryButton("/pxar/link/start", "Try again")));
+        }
+    }
+
+    private static IResult LinkPending(HttpRequest request, [FromServices] PlexLinkService link, [FromServices] TimeProvider clock)
+    {
+        if (link.Pending is not { } pending)
+            return link.IsLinked ? SeeOther("/pxar/link/servers") : Page(PxarHtmlRenderer.LinkExpired());
+        var minutes = Math.Max(1, (int)Math.Ceiling((pending.ExpiresAt - clock.GetUtcNow()).TotalMinutes));
+        var notice = request.Query["waiting"] == "1" ? "Not approved yet. Approve the link on plex.tv, then check again." : null;
+        return Page(PxarHtmlRenderer.LinkPending(pending, minutes, notice));
+    }
+
+    /// <summary>
+    /// Completes the PIN this server is waiting on. The request names no PIN, so a crafted link or form cannot make
+    /// the server complete, or show, one that somebody else started.
+    /// </summary>
+    private static async Task<IResult> LinkCheckAsync([FromServices] PlexLinkService link, CancellationToken ct)
+    {
+        if (link.Pending is not { } pending)
+            return link.IsLinked ? SeeOther("/pxar/link/servers") : Html(StatusCodes.Status410Gone, PxarHtmlRenderer.LinkExpired());
+        try
+        {
+            return await link.CompleteAsync(pending.PinId, ct) switch
             {
-                if (string.IsNullOrWhiteSpace(c.PlexClientIdentifier))
-                    c.PlexClientIdentifier = Guid.NewGuid().ToString("D");
-            });
-        try
-        {
-            return Page(PxarHtmlRenderer.LinkPending(await oauth.StartPinAsync(settings.Current.PlexClientIdentifier, ctx.RequestAborted)));
+                PlexLinkState.Linked => SeeOther("/pxar/link/servers"),
+                PlexLinkState.Pending => SeeOther("/pxar/link/pending?waiting=1"),
+                _ => Html(StatusCodes.Status410Gone, PxarHtmlRenderer.LinkExpired()),
+            };
         }
         catch (PlexException)
         {
-            return PlexUnavailable();
+            return BadGateway(PxarHtmlRenderer.PlexTvUnavailable(RetryButton("/pxar/link/check", "Check again")));
         }
     }
 
-    private static async Task<IResult> LinkCheckAsync(
-        string? pinId, string? code, IReconcileSettings settings, IPlexOAuthClient oauth, HttpContext ctx)
-    {
-        if (!long.TryParse(pinId, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0
-            || code is null || !PinCodePattern().IsMatch(code))
-            return Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.Message("Bad request", "pinId and code are required."));
-        var clientId = settings.Current.PlexClientIdentifier;
-        try
-        {
-            var token = await oauth.PollPinAsync(id, clientId, ctx.RequestAborted);
-            if (token is null)
-                return Page(PxarHtmlRenderer.LinkPending(
-                    new PlexPin(id, code, PlexOAuthClient.BuildAuthUrl(clientId, code)),
-                    "Not approved yet. Approve the link on plex.tv, then check again."));
-            settings.Update(c => c.PlexToken = token);
-            return SeeOther("/pxar/link/servers");
-        }
-        catch (PlexException)
-        {
-            return PlexUnavailable();
-        }
-    }
+    private static IResult PlexTvFailure(PlexException ex) => BadGateway(
+        PlexFailures.TokenRejected(ex.Message)
+            ? PxarHtmlRenderer.PlexTokenRejected()
+            : PxarHtmlRenderer.PlexTvUnavailable(RetryLink("/pxar/link/servers", "Try again")));
 
-    private static async Task<IResult> LinkServersAsync(IReconcileSettings settings, IPlexOAuthClient oauth, HttpContext ctx)
+    private static IResult PlexServerFailure(PlexException ex, string plexUrl) => BadGateway(
+        PlexFailures.TokenRejected(ex.Message)
+            ? PxarHtmlRenderer.PlexTokenRejected()
+            : PxarHtmlRenderer.PlexServerUnreachable(plexUrl));
+
+    private static async Task<IResult> LinkServersAsync(
+        [FromServices] IReconcileSettings settings, [FromServices] IPlexOAuthClient oauth, CancellationToken ct)
     {
         var config = settings.Current;
         if (string.IsNullOrEmpty(config.PlexToken))
             return SeeOther("/pxar");
         try
         {
-            return Page(PxarHtmlRenderer.Servers(await oauth.GetResourcesAsync(config.PlexToken, config.PlexClientIdentifier, ctx.RequestAborted)));
+            var servers = await oauth.GetResourcesAsync(config.PlexToken, config.PlexClientIdentifier, ct);
+            return Page(PxarHtmlRenderer.Servers(servers, config.PlexUrl ?? ""));
         }
-        catch (PlexException)
+        catch (PlexException ex)
         {
-            return PlexUnavailable();
+            return PlexTvFailure(ex);
         }
     }
 
@@ -269,76 +342,113 @@ public static partial class PxarUiEndpoints
         }
     }
 
-    private static async Task<IResult> LinkServerAsync(IReconcileSettings settings, IPlexOAuthClient oauth, HttpContext ctx)
+    private static async Task<IResult> LinkServerAsync(
+        HttpRequest request,
+        [FromServices] IReconcileSettings settings,
+        [FromServices] IPlexOAuthClient oauth,
+        [FromServices] IPlexServerProbe probe,
+        CancellationToken ct)
     {
         var config = settings.Current;
         if (string.IsNullOrEmpty(config.PlexToken))
             return SeeOther("/pxar");
-        var form = await TryReadFormAsync(ctx.Request, ctx.RequestAborted);
-        if (form is null)
-            return Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.Message("Bad request", "Form body required."));
+        if (await TryReadFormAsync(request, ct) is not { } form)
+            return BadRequest("Form body required.");
         var uri = form["uri"].ToString();
         try
         {
-            var servers = await oauth.GetResourcesAsync(config.PlexToken, config.PlexClientIdentifier, ctx.RequestAborted);
+            // Only an address plex.tv lists for this account may receive the account token.
+            var servers = await oauth.GetResourcesAsync(config.PlexToken, config.PlexClientIdentifier, ct);
             if (!servers.Any(s => s.Connections.Any(c => c.Uri == uri)))
-                return Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.Message("Bad request", "Unknown server address."));
+                return BadRequest("Unknown server address.", NavPage.Status, RetryLink("/pxar/link/servers", "Back to the server list"));
         }
-        catch (PlexException)
+        catch (PlexException ex)
         {
-            return PlexUnavailable();
+            return PlexTvFailure(ex);
+        }
+        try
+        {
+            await probe.ProbeAsync(uri, ct);
+        }
+        catch (PlexException ex)
+        {
+            return BadGateway(PlexFailures.TokenRejected(ex.Message)
+                ? PxarHtmlRenderer.PlexTokenRejected()
+                : PxarHtmlRenderer.AddressNotReachable(uri));
         }
         settings.Update(c => c.PlexUrl = uri);
         return SeeOther("/pxar/link/sections");
     }
 
-    private static async Task<IResult> LinkSectionsAsync(IReconcileSettings settings, IPlexClient plex, HttpContext ctx)
+    private static bool CanPickLibraries(PlexReconcilerConfig config) =>
+        !string.IsNullOrEmpty(config.PlexToken) && !string.IsNullOrEmpty(config.PlexUrl);
+
+    private static async Task<IResult> LinkLibrariesAsync(
+        [FromServices] IReconcileSettings settings, [FromServices] IPlexClient plex, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(settings.Current.PlexToken) || string.IsNullOrEmpty(settings.Current.PlexUrl))
+        var config = settings.Current;
+        if (!CanPickLibraries(config))
             return SeeOther("/pxar");
         try
         {
-            return Page(PxarHtmlRenderer.Sections(await plex.GetSectionsAsync(ctx.RequestAborted), settings.Current.PlexSections));
+            return Page(PxarHtmlRenderer.Libraries(await plex.GetSectionsAsync(ct), config.PlexSections ?? []));
         }
-        catch (PlexException)
+        catch (PlexException ex)
         {
-            return PlexUnavailable();
+            return PlexServerFailure(ex, config.PlexUrl);
         }
     }
 
-    private static async Task<IResult> LinkSaveSectionsAsync(IReconcileSettings settings, IPlexClient plex, HttpContext ctx)
+    /// <summary>
+    /// The ticked library ids of the picker form, sorted and without repeats; or why the form cannot be saved.
+    /// </summary>
+    internal static (IReadOnlyList<int>? Ids, string? Error) ParseLibraryIds(IFormCollection form)
     {
-        if (string.IsNullOrEmpty(settings.Current.PlexToken) || string.IsNullOrEmpty(settings.Current.PlexUrl))
-            return SeeOther("/pxar");
-        var form = await TryReadFormAsync(ctx.Request, ctx.RequestAborted);
-        if (form is null)
-            return Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.Message("Bad request", "Form body required."));
-        var picked = new List<int>();
+        var picked = new SortedSet<int>();
         foreach (var raw in form["section"])
         {
+            if (string.IsNullOrEmpty(raw))
+                continue;
             if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id < PlexReconcilerConfig.MinSectionId)
-                return Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.Message("Bad request", "Section ids must be whole numbers of at least 1."));
-            if (!picked.Contains(id))
-                picked.Add(id);
+                return (null, "Library ids must be whole numbers of at least 1.");
+            picked.Add(id);
         }
-        try
-        {
-            var known = (await plex.GetSectionsAsync(ctx.RequestAborted)).Select(s => s.Key).ToHashSet();
-            if (!picked.All(known.Contains))
-                return Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.Message("Bad request", "Unknown library section."));
-        }
-        catch (PlexException)
-        {
-            return PlexUnavailable();
-        }
-        picked.Sort();
-        settings.Update(c => c.PlexSections = picked);
-        return SeeOther("/pxar");
+        // With no library a run scans nothing and still reports success.
+        return picked.Count == 0 ? (null, "Select at least one library.") : ([.. picked], null);
     }
 
-    private static IResult LinkUnlink(IReconcileSettings settings)
+    private static async Task<IResult> LinkSaveLibrariesAsync(
+        HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] IPlexClient plex, CancellationToken ct)
     {
-        settings.Update(c => c.PlexToken = "");
-        return SeeOther("/pxar");
+        var config = settings.Current;
+        if (!CanPickLibraries(config))
+            return SeeOther("/pxar");
+        if (await TryReadFormAsync(request, ct) is not { } form)
+            return BadRequest("Form body required.");
+        var back = RetryLink("/pxar/link/sections", "Back to the library list");
+        var (picked, error) = ParseLibraryIds(form);
+        if (picked is null)
+            return BadRequest(error ?? "Select at least one library.", NavPage.Status, back);
+        try
+        {
+            var known = (await plex.GetSectionsAsync(ct)).Select(s => s.Key).ToHashSet();
+            if (!picked.All(known.Contains))
+                return BadRequest("Unknown library.", NavPage.Status, back);
+        }
+        catch (PlexException ex)
+        {
+            return PlexServerFailure(ex, config.PlexUrl);
+        }
+        settings.Update(c => c.PlexSections = [.. picked]);
+        return SeeOther("/pxar?saved=libraries");
+    }
+
+    private static IResult LinkUnlinkConfirm([FromServices] PlexLinkService link) =>
+        link.IsLinked ? Page(PxarHtmlRenderer.Unlink()) : SeeOther("/pxar");
+
+    private static IResult LinkUnlink([FromServices] PlexLinkService link)
+    {
+        link.Unlink();
+        return SeeOther("/pxar?unlinked=1");
     }
 }

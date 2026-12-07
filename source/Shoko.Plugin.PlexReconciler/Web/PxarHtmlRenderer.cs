@@ -1,76 +1,67 @@
 using System.Globalization;
-using System.Net;
 using System.Text;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
+using Shoko.Plugin.PlexReconciler.Runtime;
 using Shoko.Plugin.PlexReconciler.Storage;
 
 namespace Shoko.Plugin.PlexReconciler.Web;
 
-/// <summary>What the Status page shows; plain data so the renderer does no I/O.</summary>
-public sealed record StatusView(
-    bool PlexLinked,
-    string PlexUrl,
-    IReadOnlyList<int> PlexSections,
-    bool WebhookTokenSet,
-    DateTimeOffset? SnapshotFetchedAt,
-    bool? SnapshotFresh,
-    string? SnapshotError,
-    bool LoopRunning,
-    DateTimeOffset? RunStartedAt,
-    DateTimeOffset? NextPollAt,
-    DateTimeOffset? LastRunAt,
-    string? LastStatus,
-    string? LastRunId,
-    IReadOnlyDictionary<string, int>? LastRunCounts,
-    int PollMinutes);
-
-/// <summary>The query filters of a run detail page (empty string: not filtered).</summary>
-public sealed record RunFilters(string Rule, string Status, string Reason, string Q)
-{
-    public bool Matches(ReportRow row) =>
-        (Rule.Length == 0 || row.Value("rule") == Rule)
-        && (Status.Length == 0 || row.Value("status") == Status)
-        && (Reason.Length == 0 || row.Value("reason") == Reason)
-        && (Q.Length == 0 || Enumerable.Range(0, ReportWriter.Columns.Count)
-            .Any(i => row.Value(i).Contains(Q, StringComparison.OrdinalIgnoreCase)));
-}
-
 /// <summary>
-/// Pure HTML for the <c>/pxar</c> pages: full documents, inline <c>&lt;style&gt;</c> only and no script (the CSP is
-/// <c>default-src 'none'; style-src 'unsafe-inline'</c>). Every value that is not a literal here goes through
-/// <see cref="E"/>; report cells are shown without the CSV formula guard, still escaped.
+/// Pure HTML for the <c>/pxar</c> pages: full documents, inline <c>&lt;style&gt;</c> only and no script. Every value
+/// that is not a literal here goes through <see cref="E"/> or is passed as text to a helper that encodes it
+/// (<see cref="Markup"/>); report cells are shown without the CSV formula guard, still escaped.
 /// </summary>
 public static class PxarHtmlRenderer
 {
+    public const string ProductName = "Plex AniDB Reconciler";
+
+    /// <summary>Stands in for the webhook token in the addresses the status page shows; the token itself is never printed.</summary>
+    public const string TokenPlaceholder = "YOUR_WEBHOOK_TOKEN";
+
+    /// <summary>How often the status page reloads while a run is active or waiting.</summary>
+    public const int RefreshSeconds = 10;
+
+    private const string Focusable =
+        "a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,.scroll:focus-visible";
+
     private const string Style =
-        "body{font-family:system-ui,sans-serif;margin:1rem;color:#1a1a1a;background:#fff}"
-        + "nav a{margin-right:1rem}table{border-collapse:collapse;font-size:.85rem}"
-        + "th,td{border:1px solid #ccc;padding:.2rem .4rem;text-align:left;vertical-align:top}"
+        ":root{color-scheme:light dark}"
+        + "body{font-family:system-ui,sans-serif;margin:1rem;line-height:1.4;color:#1a1a1a;background:#fff}"
+        + "a{color:#0b57d0}nav a{display:inline-block;margin:0 1rem .5rem 0;padding:.2rem 0}"
+        + "nav a[aria-current]{font-weight:700;text-decoration:none;border-bottom:.2rem solid currentColor}"
+        + "table{border-collapse:collapse;font-size:.85rem;margin:.5rem 0}"
+        + "th,td{border:1px solid #ccc;padding:.25rem .45rem;text-align:left;vertical-align:top}"
         + "th{background:#f0f0f0}pre{margin:0;white-space:pre-wrap;max-width:28rem}"
         + "form{display:inline-block;margin:.25rem .5rem .25rem 0}label{margin-right:.5rem}"
-        + ".note{color:#555}.bad{color:#b00020}.ok{color:#1b7a2b}"
-        + "@media (prefers-color-scheme:dark){body{color:#e6e6e6;background:#161616}th{background:#2a2a2a}"
-        + "th,td{border-color:#444}.note{color:#aaa}a{color:#8ab4ff}}";
+        + "button,select,input{font:inherit}button{padding:.35rem .7rem}fieldset{margin:.5rem 0;padding:.5rem .75rem}"
+        + "code,.path{overflow-wrap:anywhere}small,.path{font-size:.8em;color:#555}"
+        + ".note{color:#555}.bad{color:#b00020}.ok{color:#1b7a2b}.warn{color:#8a4b00}"
+        + ".notice,.problem{border-left:.25rem solid #0b57d0;padding:.3rem .6rem;margin:.6rem 0}"
+        + ".problem{border-left-color:#b00020}.problem ul{margin:.2rem 0;padding-left:1.2rem}"
+        + ".actions a{margin-right:1rem}.scroll{overflow-x:auto;max-width:100%}.kv td{overflow-wrap:anywhere}"
+        + "dt{font-weight:700;margin-top:.4rem}dd{margin-left:1rem}"
+        + Focusable + "{outline:.2rem solid #0b57d0;outline-offset:.15rem}"
+        + "@media (prefers-color-scheme:dark){body{color:#e6e6e6;background:#161616}a{color:#8ab4ff}"
+        + "th{background:#2a2a2a}th,td{border-color:#555}small,.path,.note{color:#b0b0b0}"
+        + ".bad{color:#ff8a80}.ok{color:#7ddc8a}.warn{color:#ffc266}"
+        + ".notice{border-left-color:#8ab4ff}.problem{border-left-color:#ff8a80}"
+        + Focusable + "{outline-color:#8ab4ff}}";
 
-    private static readonly (string Path, string Label)[] Nav =
-        [("/pxar", "Status"), ("/pxar/runs", "Runs"), ("/pxar/reported", "Reported"), ("/pxar/ledger", "Ledger")];
-
-    private static readonly string[] Rules = ["R1", "R2", "R2b", "R4"];
-
-    private static readonly string[] Statuses =
+    private static readonly (NavPage Page, string Path, string Label)[] Nav =
     [
-        Domain.Status.Applied.Value(),
-        Domain.Status.Failed.Value(),
-        Domain.Status.DryRun.Value(),
-        Domain.Status.Reported.Value(),
-        Domain.Status.Capped.Value(),
-        Domain.Status.Skipped.Value(),
-        Domain.Status.SkippedLedger.Value(),
+        (NavPage.Status, "/pxar", "Status"),
+        (NavPage.Runs, "/pxar/runs", "Runs"),
+        (NavPage.Reported, "/pxar/reported", "Reported"),
+        (NavPage.Ledger, "/pxar/ledger", "Ledger"),
     ];
 
-    public static string E(object? value) =>
-        WebUtility.HtmlEncode(Convert.ToString(value, CultureInfo.InvariantCulture) ?? "");
+    private static readonly Markup BackToStatus = Raw("<a href=\"/pxar\">Back to status</a>");
+    private static readonly Markup Cancel = Raw("<a href=\"/pxar\">Cancel</a>");
+
+    public static string E(object? value) => Markup.Encode(value);
+
+    private static Markup Raw(string html) => Markup.Trusted(html);
 
     private static string Url(string path, params (string Key, string Value)[] query)
     {
@@ -79,133 +70,457 @@ public static class PxarHtmlRenderer
         return qs.Length == 0 ? path : path + "?" + qs;
     }
 
-    public static string Time(DateTimeOffset? value) => value is { } v ? IsoTime.Utc(v) : "never";
+    private static Markup Link(string href, string text) => Raw($"<a href=\"{E(href)}\">{E(text)}</a>");
 
-    public static string Layout(string title, string body, string current = "")
+    private static Markup RunLink(string runId) => Link("/pxar/runs/" + runId, runId);
+
+    private static Markup Span(string cssClass, string text) => Raw($"<span class=\"{E(cssClass)}\">{E(text)}</span>");
+
+    private static string Plural(long count, string one, string many) =>
+        count.ToString(CultureInfo.InvariantCulture) + " " + (count == 1 ? one : many);
+
+    // ---- time ----------------------------------------------------------------------------------------------------
+
+    /// <summary><c>2026-12-07 18:04 UTC</c> inside a <c>&lt;time&gt;</c> element that carries the exact instant.</summary>
+    public static Markup Time(DateTimeOffset value) => Raw(
+        $"<time datetime=\"{E(IsoTime.Utc(value))}\">{E(value.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))} UTC</time>");
+
+    /// <summary>A stored ISO timestamp as <see cref="Time(DateTimeOffset)"/>; text that is not a timestamp is shown as it is.</summary>
+    private static Markup Time(string stored) =>
+        DateTimeOffset.TryParse(stored, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var value)
+            ? Time(value)
+            : Markup.Text(stored);
+
+    /// <summary>When a run started, read from its id (<c>20261207T180411Z-ab12cd</c>).</summary>
+    public static DateTimeOffset? RunStarted(string runId) =>
+        ReportReader.IsValidRunId(runId)
+        && DateTimeOffset.TryParseExact(
+            runId[..16], "yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var started)
+            ? started
+            : null;
+
+    // ---- page parts ----------------------------------------------------------------------------------------------
+
+    /// <param name="section">The navigation entry the page is, or belongs to.</param>
+    /// <param name="isSectionPage">True for the navigation entry's own page, false for a page under it.</param>
+    /// <param name="refresh">Reload the status page every <see cref="RefreshSeconds"/> seconds.</param>
+    public static string Layout(string title, string body, NavPage section, bool isSectionPage = false, bool refresh = false)
     {
         var nav = string.Concat(Nav.Select(n =>
-            $"<a href=\"{E(n.Path)}\"{(n.Path == current ? " aria-current=\"page\"" : "")}>{E(n.Label)}</a>"));
+            $"<a href=\"{E(n.Path)}\"{(n.Page == section ? $" aria-current=\"{(isSectionPage ? "page" : "true")}\"" : "")}>{E(n.Label)}</a>"));
+        // The target drops the query, so a "queued" notice is not repeated on every reload.
+        var meta = refresh
+            ? $"<meta http-equiv=\"refresh\" content=\"{RefreshSeconds.ToString(CultureInfo.InvariantCulture)};url=/pxar\">"
+            : "";
         return "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
-            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-            + $"<title>{E(title)} - Plex Reconciler</title><style>{Style}</style></head><body>"
-            + $"<nav>{nav}</nav>{body}</body></html>\n";
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" + meta
+            + $"<title>{E(title)} - {ProductName}</title><style>{Style}</style></head><body>"
+            + $"<nav aria-label=\"{ProductName}\">{nav}</nav><main>{body}</main></body></html>\n";
     }
 
-    private static string Table(IEnumerable<string> headers, IEnumerable<IEnumerable<string>> rows, string empty = "Nothing to show.")
+    /// <summary>A data table. Cells are encoded unless they are <see cref="Markup"/> the caller built.</summary>
+    /// <param name="scrollLabel">Set for a wide table: it then scrolls sideways inside a region of this name.</param>
+    private static string Table(
+        IEnumerable<string> headers, IEnumerable<IEnumerable<Markup>> rows, string empty, string? scrollLabel = null)
     {
         var list = rows.ToList();
         if (list.Count == 0)
             return $"<p class=\"note\">{E(empty)}</p>";
-        return "<table><thead><tr>" + string.Concat(headers.Select(h => $"<th>{E(h)}</th>")) + "</tr></thead><tbody>"
-            + string.Concat(list.Select(r => "<tr>" + string.Concat(r.Select(c => $"<td>{c}</td>")) + "</tr>"))
+        var table = "<table><thead><tr>" + string.Concat(headers.Select(h => $"<th scope=\"col\">{E(h)}</th>")) + "</tr></thead><tbody>"
+            + string.Concat(list.Select(r => "<tr>" + string.Concat(r.Select(c => $"<td>{c.Html}</td>")) + "</tr>"))
             + "</tbody></table>";
+        return scrollLabel is null
+            ? table
+            : $"<div class=\"scroll\" role=\"region\" aria-label=\"{E(scrollLabel)}\" tabindex=\"0\">{table}</div>";
     }
 
-    private static string PostButton(string action, string label, string hidden = "") =>
-        $"<form method=\"post\" action=\"{E(action)}\">{hidden}<button type=\"submit\">{E(label)}</button></form>";
+    /// <summary>A two-column table whose first column is the row header.</summary>
+    private static string KeyValues(params (string Label, Markup Value)[] rows) =>
+        "<table class=\"kv\"><tbody>"
+        + string.Concat(rows.Select(r => $"<tr><th scope=\"row\">{E(r.Label)}</th><td>{r.Value.Html}</td></tr>"))
+        + "</tbody></table>";
 
-    private static string Counts(IReadOnlyDictionary<string, int>? counts) =>
-        counts is null || counts.Count == 0
-            ? "no actions"
-            : string.Join(", ", counts.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{E(c.Key)}: {E(c.Value)}"));
+    private static Markup PostButton(string action, string label) =>
+        Raw($"<form method=\"post\" action=\"{E(action)}\"><button type=\"submit\">{E(label)}</button></form>");
 
-    // ---- status and the Plex link flow -------------------------------------------------------------------------
+    private static string Actions(params Markup[] actions) =>
+        actions.Length == 0 ? "" : "<p class=\"actions\">" + string.Concat(actions.Select(a => a.Html + " ")) + "</p>";
 
-    public static string Status(StatusView v, string? notice = null)
+    /// <summary>What a run with no rows means: a clean library is not the same as a run that could not compare.</summary>
+    private static string NothingToShow(string? snapshot, bool full) =>
+        snapshot == SnapshotState.Unavailable.Value() ? "Nothing was compared: Shoko could not load the AniDB MyList."
+        : snapshot == SnapshotState.Stale.Value() ? "Nothing to change. The MyList was stale or empty, so watch dates from Plex were not written to Shoko."
+        : full ? "Nothing to change."
+        : "Nothing to change for the items this run covered.";
+
+    private static int CountOrder(string key)
     {
-        var sb = new StringBuilder("<h1>Plex Reconciler</h1>");
-        if (!string.IsNullOrEmpty(notice))
-            sb.Append($"<p class=\"note\">{E(notice)}</p>");
-
-        sb.Append("<h2>Plex</h2>");
-        sb.Append(Table(["Setting", "Value"],
-        [
-            ["Link", v.PlexLinked ? "<span class=\"ok\">linked</span>" : "<span class=\"bad\">not linked</span>"],
-            ["Plex token", v.PlexLinked ? "set" : "not set"],
-            ["Server URL", v.PlexUrl.Length == 0 ? "not set" : E(v.PlexUrl)],
-            ["Library sections", v.PlexSections.Count == 0 ? "none (all)" : E(string.Join(", ", v.PlexSections))],
-            ["Webhook token", v.WebhookTokenSet ? "set" : "not set"],
-        ]));
-        sb.Append(v.PlexLinked
-            ? PostButton("/pxar/link/unlink", "Unlink Plex")
-              + "<a href=\"/pxar/link/servers\">Choose server and libraries</a>"
-            : PostButton("/pxar/link/start", "Link with Plex"));
-
-        sb.Append("<h2>Shoko MyList</h2>");
-        sb.Append(v.SnapshotError is { } error
-            ? $"<p class=\"bad\">MyList unavailable: {E(error)}</p>"
-            : "<p>Last fetched: " + E(Time(v.SnapshotFetchedAt)) + (v.SnapshotFresh is { } fresh ? (fresh ? " (fresh)" : " (stale)") : "") + "</p>");
-
-        sb.Append("<h2>Worker</h2>");
-        sb.Append(Table(["Item", "Value"],
-        [
-            ["Loop", v.LoopRunning ? "running" : "stopped"],
-            ["Run in progress since", v.RunStartedAt is null ? "idle" : E(Time(v.RunStartedAt))],
-            ["Next scheduled run", v.PollMinutes <= 0 ? "polling off" : E(Time(v.NextPollAt))],
-            ["Last run", E(Time(v.LastRunAt))],
-            ["Last status", E(v.LastStatus ?? "none yet")],
-            ["Last run counts", v.LastRunId is null ? "none yet" : $"<a href=\"{E(Url("/pxar/runs/" + v.LastRunId))}\">{E(v.LastRunId)}</a>: {Counts(v.LastRunCounts)}"],
-        ]));
-        sb.Append(PostButton("/pxar/run?apply=false", "Run Plan"));
-        sb.Append(PostButton("/pxar/run?apply=true", "Run Apply"));
-        return Layout("Status", sb.ToString(), "/pxar");
+        for (var i = 0; i < PxarLabels.Statuses.Count; i++)
+            if (PxarLabels.Statuses[i].Wire == key)
+                return i;
+        return PxarLabels.Statuses.Count;
     }
 
-    public static string LinkPending(PlexPin pin, string? notice = null)
+    private static Markup Counts(IReadOnlyDictionary<string, int>? counts, string? snapshot, bool full = true)
+    {
+        // The snapshot state has its own place on every page that shows counts.
+        var shown = (counts ?? new Dictionary<string, int>())
+            .Where(c => c.Key != Reasons.SnapshotUnavailable)
+            .OrderBy(c => CountOrder(c.Key))
+            .ThenBy(c => c.Key, StringComparer.Ordinal)
+            .ToList();
+        return shown.Count == 0
+            ? Markup.Text(NothingToShow(snapshot, full))
+            : Raw(string.Join(", ", shown.Select(c => $"<span title=\"{E(c.Key)}\">{E(PxarLabels.ForCount(c.Key))}: {E(c.Value)}</span>")));
+    }
+
+    /// <summary>A label with its wire value in small text; a value without a label is shown as it is.</summary>
+    private static Markup Labelled(Label? label, string wire) =>
+        label is null ? Markup.Text(wire) : Raw($"{E(label.Name)} <small>{E(wire)}</small>");
+
+    private static string Legend(IEnumerable<string> reasons)
+    {
+        var sb = new StringBuilder("<details><summary>What the rules, results and reasons mean</summary><dl>");
+        foreach (var (rule, description) in PxarLabels.Rules)
+            sb.Append($"<dt>{E(rule)}</dt><dd>{E(description)}</dd>");
+        foreach (var (wire, label) in PxarLabels.Statuses)
+            sb.Append($"<dt>{Labelled(label, wire).Html}</dt><dd>{E(label.Description)}</dd>");
+        foreach (var reason in reasons.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            if (PxarLabels.ForReason(reason) is { } label)
+                sb.Append($"<dt>{Labelled(label, reason).Html}</dt><dd>{E(label.Description)}</dd>");
+        return sb.Append("</dl></details>").ToString();
+    }
+
+    // ---- messages ------------------------------------------------------------------------------------------------
+
+    /// <summary>A page with one message and the next steps it offers; without any, a link back to the status page.</summary>
+    public static string Message(string title, Markup message, NavPage section, params Markup[] actions) =>
+        Layout(title, $"<h1>{E(title)}</h1><p>{message.Html}</p>" + Actions(actions.Length == 0 ? [BackToStatus] : actions), section);
+
+    public static string PlexTvUnavailable(Markup retry) => Message(
+        "plex.tv did not respond",
+        "plex.tv did not respond. Check that the Shoko server has internet access, then try again.",
+        NavPage.Status,
+        retry, BackToStatus);
+
+    public static string LinkExpired() => Message(
+        "Link with Plex",
+        "The sign-in request expired or was rejected. Start again.",
+        NavPage.Status,
+        PostButton("/pxar/link/start", "Link with Plex"), BackToStatus);
+
+    public static string PlexTokenRejected() => Message(
+        "Plex rejected the token",
+        "Plex rejected the stored token. Unlink and link with Plex again.",
+        NavPage.Status,
+        Link("/pxar/link/unlink", "Unlink Plex..."), BackToStatus);
+
+    public static string PlexServerUnreachable(string plexUrl) => Message(
+        "Plex server not reachable",
+        $"Shoko could not reach your Plex server at {plexUrl}. Pick a different address.",
+        NavPage.Status,
+        Link("/pxar/link/servers", "Choose a server"), BackToStatus);
+
+    public static string AddressNotReachable(string uri) => Message(
+        "Plex server not reachable",
+        $"Shoko could not reach {uri}. The address was not saved.",
+        NavPage.Status,
+        Link("/pxar/link/servers", "Pick a different address"), BackToStatus);
+
+    public static string LedgerUnavailable(string cause) => Message(
+        "Ledger unavailable",
+        $"The ledger file could not be opened ({cause}). No run will write until it can. Shoko's log has the details.",
+        NavPage.Ledger);
+
+    // ---- status --------------------------------------------------------------------------------------------------
+
+    public static string Status(StatusView v)
+    {
+        var sb = new StringBuilder($"<h1>{ProductName}</h1>");
+        if (!string.IsNullOrEmpty(v.Notice))
+            sb.Append($"<p class=\"notice\" role=\"status\">{E(v.Notice)}</p>");
+
+        var canPickLibraries = v.PlexTokenStored && v.PlexUrl.Length > 0;
+        sb.Append("<h2>Plex</h2>");
+        if (v.Problem.IsPlex)
+            sb.Append(Problem(v));
+        sb.Append(KeyValues(
+            ("Plex account", PlexAccount(v)),
+            ("Server", v.PlexUrl.Length > 0 ? v.PlexUrl
+                : v.PlexTokenStored ? Raw("not chosen. ") + Link("/pxar/link/servers", "Next step: choose a server")
+                : "not chosen"),
+            ("Libraries", v.PlexLibraries.Count > 0 ? string.Join(", ", v.PlexLibraries)
+                : Span("warn", "none selected: runs will scan nothing")
+                  + (canPickLibraries ? Raw(" ") + Link("/pxar/link/sections", "Choose libraries") : Raw(""))),
+            ("Path map", Plural(v.PathMapEntries, "entry", "entries")),
+            ("Shoko user", v.ShokoUserId is { } user ? "id " + user.ToString(CultureInfo.InvariantCulture) : "the first admin user"),
+            ("Webhook token", v.WebhookTokenSet ? "set" : Span("warn", "not set: the Plex webhook is disabled"))));
+        sb.Append(v.PlexTokenStored
+            ? Actions(
+                Link("/pxar/link/servers", "Choose server"),
+                canPickLibraries ? Link("/pxar/link/sections", "Choose libraries") : Raw(""),
+                Link("/pxar/link/unlink", "Unlink Plex..."))
+            : Actions(PostButton("/pxar/link/start", "Link with Plex")));
+
+        sb.Append("<h3>Addresses for Plex and Tautulli</h3>");
+        sb.Append($"<p>Plex webhook: <code>{E(v.BaseUrl + "/pxar/webhook/plex?token=" + TokenPlaceholder)}</code></p>");
+        sb.Append($"<p>Tautulli trigger: <code>{E(v.BaseUrl + "/pxar/trigger?token=" + TokenPlaceholder)}</code></p>");
+        sb.Append($"<p class=\"note\">Replace {TokenPlaceholder} with the Webhook token from the plugin settings. "
+            + "Use the address Plex and Tautulli reach Shoko on if it differs from this one.</p>");
+        if (!v.WebhookTokenSet)
+            sb.Append("<p class=\"warn\">The webhook token is empty: the Plex webhook is disabled and the trigger accepts only a Shoko admin API key.</p>");
+
+        sb.Append("<h2>AniDB MyList</h2>").Append(MyList(v));
+
+        sb.Append("<h2>Runs</h2>");
+        if (v.Problem.Kind != ProblemKind.None && !v.Problem.IsPlex && v.Problem.Kind != ProblemKind.SnapshotUnavailable)
+            sb.Append(Problem(v));
+        sb.Append(KeyValues(
+            ("Now", Now(v)),
+            ("Waiting", Plural(v.QueuedRequests, "request", "requests")),
+            ("Background loop", v.LoopRunning ? "running" : "stopped"),
+            ("Poll interval", PollInterval(v)),
+            ("Next automatic apply run", NextPoll(v)),
+            ("Last run", LastRunTime(v.Last)),
+            ("Last result", LastResult(v.Last.Status)),
+            ("Last run counts", LastCounts(v.Last))));
+        sb.Append(v.Busy
+            ? $"<p class=\"note\">A run is active or waiting. This page reloads every {RefreshSeconds.ToString(CultureInfo.InvariantCulture)} seconds; the run controls return when the queue is empty.</p>"
+            : Actions(PostButton("/pxar/run?apply=false", "Dry run (changes nothing)"), Link("/pxar/run/apply", "Apply changes...")));
+
+        sb.Append($"<footer><p class=\"note\">PXAR in these addresses is the short name of {ProductName}.</p></footer>");
+        return Layout("Status", sb.ToString(), NavPage.Status, isSectionPage: true, refresh: v.Busy);
+    }
+
+    private static Markup PlexAccount(StatusView v)
+    {
+        if (v.PlexTokenStored)
+            return "token stored";
+        var kept = v.PlexUrl.Length > 0 || v.PlexLibraries.Count > 0;
+        return Span("bad", "not linked") + (kept ? ". The server and libraries below are kept for linking again." : "");
+    }
+
+    private static string MyList(StatusView v)
+    {
+        var state = v.Last.Snapshot;
+        var shown = state == SnapshotState.Ok.Value() ? Span("ok", "ok")
+            : state == SnapshotState.Stale.Value() ? Span("warn", "stale")
+            : state == SnapshotState.Unavailable.Value() ? Span("bad", "unavailable")
+            : Markup.Text("not known yet (no run has finished since Shoko started)");
+        var html = $"<p>MyList at last run: {shown.Html}</p>";
+        if (state == SnapshotState.Stale.Value())
+            html += $"<p>{E("Stale or empty: watch dates will not be written to Shoko until the MyList is available. Run 'Sync MyList' in Shoko.")}</p>";
+        if (state == SnapshotState.Unavailable.Value())
+        {
+            html += $"<p>{E("Unavailable: Shoko could not load the AniDB MyList. Check Shoko's AniDB login and ban status.")}</p>";
+            if (v.Problem.Kind == ProblemKind.SnapshotUnavailable && v.Problem.Detail.Length > 0)
+                html += $"<p class=\"note\">{E(v.Problem.Detail)}</p>";
+        }
+        return html;
+    }
+
+    private static Markup Now(StatusView v)
+    {
+        if (v.RunStartedAt is not { } started)
+            return "Idle";
+        var mode = v.ActiveApply == true ? "apply" : "dry run";
+        var source = string.IsNullOrEmpty(v.ActiveSource) ? "" : $" ({PxarLabels.ForSource(v.ActiveSource)})";
+        return Markup.Text($"Running: {mode}{source}, started ") + Time(started);
+    }
+
+    private static Markup PollInterval(StatusView v)
+    {
+        var inUse = v.EffectivePollMinutes ?? v.ConfiguredPollMinutes;
+        Markup shown = inUse > 0 ? "every " + Plural(inUse, "minute", "minutes") : "off";
+        // The worker reads the interval once, when Shoko starts.
+        return v.EffectivePollMinutes is { } effective && effective != v.ConfiguredPollMinutes
+            ? shown + Raw(" ") + Span("warn", "Poll interval changed: restart Shoko to apply.")
+            : shown;
+    }
+
+    private static Markup NextPoll(StatusView v) =>
+        (v.EffectivePollMinutes ?? v.ConfiguredPollMinutes) <= 0 ? "polling is off"
+        : v.NextPollAt is { } next ? Time(next)
+        : "not scheduled yet";
+
+    private static Markup LastRunTime(LastRunView last) =>
+        last.At is not { } at ? "never"
+        : last.FromHistory ? Time(at) + " (from the run history)"
+        : Time(at);
+
+    private static bool Threw(string? status) => status?.StartsWith(WorkerStatus.ErrorPrefix, StringComparison.Ordinal) == true;
+
+    private static Markup LastResult(string? status)
+    {
+        if (status is null)
+            return "none yet";
+        var label = status switch
+        {
+            WorkerStatus.Ok => Span("ok", "OK"),
+            WorkerStatus.Failed => Span("bad", "Writes failed"),
+            WorkerStatus.SnapshotUnavailable => Span("bad", "MyList unavailable"),
+            WorkerStatus.NotConfigured => Span("warn", "Did not start"),
+            _ => Span("bad", "Failed"),
+        };
+        return label + Raw($" <small>{E(status)}</small>");
+    }
+
+    private static Markup LastCounts(LastRunView last) =>
+        last.RunId is { } runId ? RunLink(runId) + Raw(": ") + Counts(last.Counts, last.Snapshot)
+        : last.Status == WorkerStatus.NotConfigured ? "none (run did not start)"
+        : Threw(last.Status) ? "none (run failed)"
+        : "none yet";
+
+    private static string Problem(StatusView v)
+    {
+        var p = v.Problem;
+        var body = p.Kind switch
+        {
+            ProblemKind.PlexTokenRejected =>
+                Markup.Text("Plex rejected the stored token. Unlink and link with Plex again. ") + Link("/pxar/link/unlink", "Unlink Plex..."),
+            ProblemKind.PlexUnreachable =>
+                Markup.Text($"Plex did not answer at {v.PlexUrl}. ") + Link("/pxar/link/servers", "Choose a server"),
+            ProblemKind.PlexError => Markup.Text("Plex answered with an error: " + p.Detail),
+            ProblemKind.LedgerUnavailable =>
+                Markup.Text($"The ledger file could not be opened ({p.Detail}). No run will write until it can. Shoko's log has the details."),
+            ProblemKind.FailedWrites =>
+                Markup.Text(p.Detail + ". ") + (v.Last.RunId is { } runId ? RunLink(runId) : Raw("")),
+            ProblemKind.NotConfigured => NotConfigured(v),
+            _ => Markup.Text($"The run stopped on an unexpected error ({p.Detail}). Shoko's log has the details."),
+        };
+        return $"<div class=\"problem\">{body.Html}</div>";
+    }
+
+    private static Markup NotConfigured(StatusView v)
+    {
+        if (v.MissingSettings.Count == 0)
+            return "The last run did not start because settings were missing. They are set now.";
+        return Raw("The last run did not start.<ul>"
+            + string.Concat(MissingSettingSteps(v.MissingSettings, v.PlexTokenStored, v.PlexUrl.Length > 0).Select(step => $"<li>{step.Html}</li>"))
+            + "</ul>");
+    }
+
+    /// <summary>One line per missing setting, with a link to the step that sets it when that step is open.</summary>
+    private static IEnumerable<Markup> MissingSettingSteps(IReadOnlyList<string> missing, bool tokenStored, bool serverChosen)
+    {
+        foreach (var name in missing)
+        {
+            yield return name switch
+            {
+                ReconcileWorker.MissingPlexToken => "No Plex token stored. Use Link with Plex on the status page.",
+                ReconcileWorker.MissingPlexUrl => Markup.Text("No Plex server chosen. ")
+                    + (tokenStored ? Link("/pxar/link/servers", "Choose a server") : "Link with Plex first."),
+                ReconcileWorker.MissingPlexLibraries => Markup.Text("No Plex libraries selected. ")
+                    + (tokenStored && serverChosen ? Link("/pxar/link/sections", "Choose libraries") : "Choose a server first."),
+                _ => Markup.Text("Missing setting: " + name),
+            };
+        }
+    }
+
+    // ---- apply confirmation and the Plex link flow ---------------------------------------------------------------
+
+    public static string ApplyConfirm(ApplyConfirmView v)
+    {
+        var sb = new StringBuilder("<h1>Apply changes</h1>");
+        sb.Append($"<p>Apply marks episodes played in Plex and sets watch dates in Shoko and AniDB, up to {E(Plural(v.MaxWrites, "write", "writes"))}.</p>");
+        sb.Append("<p>Nothing is ever marked unwatched.</p>");
+        if (v.LatestDryRun is { } dry)
+        {
+            var started = RunStarted(dry.RunId) is { } at ? Raw(" (started ") + Time(at) + Raw(")") : Raw("");
+            var writes = dry.Counts.GetValueOrDefault(Domain.Status.DryRun.Value());
+            sb.Append($"<p>The newest full dry run, {RunLink(dry.RunId).Html}{started.Html}, would make {E(Plural(writes, "write", "writes"))}.</p>");
+        }
+        else
+        {
+            sb.Append("<p>There is no full dry run yet. A dry run shows what apply would change, and changes nothing.</p>");
+        }
+        sb.Append("<p>Apply plans again when it starts, so what it changes can differ from the dry run.</p>");
+        if (v.MissingSettings.Count > 0)
+        {
+            sb.Append("<div class=\"problem\">Apply cannot start yet.<ul>"
+                + string.Concat(MissingSettingSteps(v.MissingSettings, v.PlexTokenStored, v.PlexServerChosen).Select(step => $"<li>{step.Html}</li>"))
+                + "</ul></div>");
+            sb.Append(Actions(BackToStatus));
+        }
+        else
+        {
+            sb.Append(Actions(PostButton("/pxar/run?apply=true", "Apply now"), Cancel));
+        }
+        return Layout("Apply changes", sb.ToString(), NavPage.Status);
+    }
+
+    /// <param name="minutesLeft">Whole minutes until the PIN stops being pending, rounded up.</param>
+    public static string LinkPending(PendingPlexLink pin, int minutesLeft, string? notice = null)
     {
         var body = "<h1>Link with Plex</h1>"
-            + (string.IsNullOrEmpty(notice) ? "" : $"<p class=\"note\">{E(notice)}</p>")
-            + $"<p>1. <a href=\"{E(pin.AuthUrl)}\" target=\"_blank\" rel=\"noopener noreferrer\">Open plex.tv and approve the link</a> (code {E(pin.Code)}).</p>"
-            + "<p>2. Then check the link status:</p>"
-            + "<form method=\"get\" action=\"/pxar/link/check\">"
-            + $"<input type=\"hidden\" name=\"pinId\" value=\"{E(pin.PinId)}\">"
-            + $"<input type=\"hidden\" name=\"code\" value=\"{E(pin.Code)}\">"
-            + "<button type=\"submit\">Check link status</button></form>";
-        return Layout("Link with Plex", body, "/pxar");
+            + (string.IsNullOrEmpty(notice) ? "" : $"<p class=\"notice\" role=\"status\">{E(notice)}</p>")
+            + $"<ol><li><a href=\"{E(pin.AuthUrl)}\" target=\"_blank\" rel=\"noopener noreferrer\">Open plex.tv and approve the link</a>"
+            + $" (opens in a new tab). Approve within {E(Plural(minutesLeft, "minute", "minutes"))}.</li>"
+            + $"<li>Come back to this page and check: {PostButton("/pxar/link/check", "Check link status").Html}</li></ol>"
+            + Actions(PostButton("/pxar/link/start", "Start over"), Cancel);
+        return Layout("Link with Plex", body, NavPage.Status);
     }
 
-    public static string Servers(IReadOnlyList<PlexServer> servers)
+    public static string Unlink() => Layout(
+        "Unlink Plex",
+        "<h1>Unlink Plex</h1><p>Remove the stored Plex token? Server and library choices are kept.</p>"
+        + "<p class=\"note\">Runs cannot start until Plex is linked again.</p>"
+        + Actions(PostButton("/pxar/link/unlink", "Remove the token"), Cancel),
+        NavPage.Status);
+
+    /// <param name="currentUrl">The saved server address, marked in the list.</param>
+    public static string Servers(IReadOnlyList<PlexServer> servers, string currentUrl)
     {
         var rows = servers.SelectMany(s => s.Connections.Select(c => new[]
         {
-            E(s.Name),
-            E(c.Uri),
-            c.Local ? "local" : "remote",
-            PostButton("/pxar/link/server", "Use this server", $"<input type=\"hidden\" name=\"uri\" value=\"{E(c.Uri)}\">"),
+            s.Name,
+            c.Uri == currentUrl ? Markup.Text(c.Uri) + Raw(" <strong>(current)</strong>") : c.Uri,
+            c.Local ? "local network" : "remote",
+            Raw($"<form method=\"post\" action=\"/pxar/link/server\"><input type=\"hidden\" name=\"uri\" value=\"{E(c.Uri)}\">"
+                + "<button type=\"submit\">Use this address</button></form>"),
         }));
-        var body = "<h1>Choose a Plex server</h1>" + Table(["Server", "Address", "Network", ""], rows, "No Plex servers found for this account.");
-        return Layout("Plex server", body, "/pxar");
+        var body = "<h1>Choose a Plex server</h1>"
+            + "<p class=\"note\">Shoko checks that the server answers at the address before saving it.</p>"
+            + Table(["Server", "Address", "Network", "Action"], rows, "No Plex servers found. Only servers this Plex account owns are listed.", "Plex servers")
+            + Actions(Cancel);
+        return Layout("Plex server", body, NavPage.Status);
     }
 
-    public static string Sections(IReadOnlyList<PlexSection> sections, IReadOnlyCollection<int> selected)
+    public static string Libraries(IReadOnlyList<PlexSection> libraries, IReadOnlyCollection<int> selected)
     {
-        var boxes = string.Concat(sections.Select(s =>
+        var boxes = string.Concat(libraries.Select(s =>
             $"<div><label><input type=\"checkbox\" name=\"section\" value=\"{E(s.Key)}\"{(selected.Contains(s.Key) ? " checked" : "")}> "
             + $"{E(s.Title)} <span class=\"note\">({E(s.Type)}, id {E(s.Key)})</span></label></div>"));
         var body = "<h1>Choose anime libraries</h1>"
-            + (sections.Count == 0
-                ? "<p class=\"note\">No library sections found on this server.</p>"
-                : $"<form method=\"post\" action=\"/pxar/link/sections\">{boxes}<button type=\"submit\">Save sections</button></form>");
-        return Layout("Plex sections", body, "/pxar");
+            + (libraries.Count == 0
+                ? "<p class=\"note\">No libraries found on this server.</p>" + Actions(BackToStatus)
+                : "<form method=\"post\" action=\"/pxar/link/sections\">"
+                  + $"<fieldset><legend>Libraries that hold anime</legend>{boxes}</fieldset>"
+                  + "<button type=\"submit\">Save libraries</button></form>" + Actions(Cancel));
+        return Layout("Plex libraries", body, NavPage.Status);
     }
 
-    public static string Message(string title, string message) =>
-        Layout(title, $"<h1>{E(title)}</h1><p>{E(message)}</p><p><a href=\"/pxar\">Back to status</a></p>");
-
-    // ---- runs ----------------------------------------------------------------------------------------------
+    // ---- runs ----------------------------------------------------------------------------------------------------
 
     public static string Runs(IReadOnlyList<RunSummary> runs)
     {
         var rows = runs.Select(r => new[]
         {
-            $"<a href=\"{E(Url("/pxar/runs/" + r.RunId))}\">{E(r.RunId)}</a>",
-            E(r.Meta.Mode),
-            E(ScopeLabel(r)),
-            E(r.Meta.Snapshot),
-            E(r.Rows),
-            Counts(r.Counts),
+            RunLink(r.RunId),
+            RunStarted(r.RunId) is { } started ? Time(started) : "",
+            PxarLabels.ForMode(r.Meta.Mode),
+            r.Meta.Source is { } source ? PxarLabels.ForSource(source) : "",
+            ScopeLabel(r),
+            r.Meta.Snapshot,
+            Markup.Text(r.Rows),
+            Counts(r.Counts, r.Meta.Snapshot, r.Meta.Full),
         });
-        return Layout("Runs", "<h1>Runs</h1>" + Table(["Run", "Mode", "Scope", "Snapshot", "Rows", "Counts"], rows, "No runs yet."), "/pxar/runs");
+        return Layout(
+            "Runs",
+            "<h1>Runs</h1>" + Table(["Run", "Started (UTC)", "Kind", "Trigger", "Scope", "MyList", "Rows", "Result"], rows, "No runs yet.", "Runs"),
+            NavPage.Runs,
+            isSectionPage: true);
     }
 
     private static string ScopeLabel(RunSummary r)
@@ -218,70 +533,174 @@ public static class PxarHtmlRenderer
         return string.Join(", ", parts);
     }
 
-    public static string RunDetail(RunSummary run, IReadOnlyList<ReportRow> rows, int total, RunFilters f)
+    private static readonly string[] RunHeaders =
+    [
+        "Episode and file", "What", "Rule", "Result", "Reason", "Detail", "Plex item", "Shoko file", "AniDB file",
+        "AniDB episodes", "AniDB anime", "Release group", "AniDB state", "AniDB view date (UTC)",
+    ];
+
+    private static Markup[] RunRow(ReportRow row)
     {
-        var path = "/pxar/runs/" + run.RunId;
-        var form = $"<form method=\"get\" action=\"{E(path)}\">"
-            + Select("rule", "Rule", Rules, f.Rule) + Select("status", "Status", Statuses, f.Status)
-            + $"<label>Reason <input name=\"reason\" value=\"{E(f.Reason)}\"></label>"
-            + $"<label>Search <input name=\"q\" value=\"{E(f.Q)}\"></label>"
-            + "<button type=\"submit\">Filter</button></form>";
-        var csv = Url(path + "/csv", ("rule", f.Rule), ("status", f.Status), ("reason", f.Reason), ("q", f.Q));
-        var body = $"<h1>Run {E(run.RunId)}</h1>"
-            + $"<p>{E(run.Meta.Mode)}, {E(ScopeLabel(run))}, snapshot {E(run.Meta.Snapshot)}. {Counts(run.Counts)}</p>"
-            + form
-            + $"<p class=\"note\">{E(rows.Count)} of {E(total)} rows. <a href=\"{E(csv)}\">Download CSV</a></p>"
-            + Table(ReportWriter.Columns, rows.Select(r => ReportWriter.Columns.Select((_, i) => E(r.Value(i)))), "No rows match.");
-        return Layout("Run " + run.RunId, body, "/pxar/runs");
+        var title = row.Value("title");
+        var path = row.Value("path");
+        var subject = title.Length == 0 && path.Length == 0
+            ? Span("note", "not recorded")
+            : Raw((title.Length > 0 ? $"<strong>{E(title)}</strong>" : "")
+                + (title.Length > 0 && path.Length > 0 ? "<br>" : "")
+                + (path.Length > 0 ? $"<span class=\"path\">{E(path)}</span>" : ""));
+        var kind = row.Value("kind");
+        var when = row.Value("when");
+        var what = kind == ActionKind.SetFileWatched.Value() && when.Length > 0
+            ? Markup.Text(PxarLabels.ForKind(kind) + " at ") + Time(when)
+            : PxarLabels.ForKind(kind);
+        var status = row.Value("status");
+        var reason = row.Value("reason");
+        var detail = row.Value("detail");
+        var viewed = row.Value("anidb_viewdate");
+        return
+        [
+            subject,
+            what,
+            row.Value("rule"),
+            Labelled(PxarLabels.ForStatus(status), status),
+            Labelled(PxarLabels.ForReason(reason), reason),
+            Labelled(PxarLabels.ForReason(detail), detail),
+            row.Value("rating_key"),
+            row.Value("file_id"),
+            row.Value("fid"),
+            row.Value("eids"),
+            row.Value("aid"),
+            row.Value("release_group"),
+            row.Value("anidb_state"),
+            viewed.Length > 0 ? Time(viewed) : "",
+        ];
     }
 
-    private static string Select(string name, string label, IEnumerable<string> options, string current)
+    private static string RunSummaryLine(RunSummary run)
     {
-        var all = options.Contains(current) || current.Length == 0 ? options : options.Append(current);
+        if (run.Meta.Mode == RunModes.Apply)
+        {
+            var applied = run.Counts.GetValueOrDefault(Domain.Status.Applied.Value());
+            var failed = run.Counts.GetValueOrDefault(Domain.Status.Failed.Value());
+            return $"<p>Apply run. {E(applied)} applied, {E(failed)} failed.</p>";
+        }
+        var writes = run.Counts.GetValueOrDefault(Domain.Status.DryRun.Value());
+        var would = writes == 1 ? "1 write would be made." : writes.ToString(CultureInfo.InvariantCulture) + " writes would be made.";
+        return $"<p>Dry run. Nothing was changed. {E(would)}"
+            + (writes > 0 ? " " + Link("/pxar/run/apply", "Apply changes...").Html : "") + "</p>";
+    }
+
+    /// <param name="reasons">The reasons that occur in the run, for the reason filter and the legend.</param>
+    public static string RunDetail(
+        RunSummary run, IReadOnlyList<ReportRow> rows, int total, RunFilters f, IReadOnlyList<string> reasons)
+    {
+        var path = "/pxar/runs/" + run.RunId;
+        var started = RunStarted(run.RunId) is { } at ? "Started " + Time(at).Html + ". " : "";
+        var trigger = run.Meta.Source is { } source ? $"Trigger: {E(PxarLabels.ForSource(source))}. " : "";
+        var facts = $"<p class=\"note\">{started}{trigger}Scope: {E(ScopeLabel(run))}. MyList: {E(run.Meta.Snapshot)}.</p>";
+        var form = $"<form method=\"get\" action=\"{E(path)}\">"
+            + Select("rule", "Rule", PxarLabels.Rules.Select(r => (r.Rule, r.Rule)), f.Rule)
+            + Select("status", "Result", PxarLabels.Statuses.Select(s => (s.Wire, $"{s.Label.Name} ({s.Wire})")), f.Status)
+            + Select("reason", "Reason", reasons.Select(r => (r, PxarLabels.ForReason(r) is { } label ? $"{label.Name} ({r})" : r)), f.Reason)
+            + $"<label>Search <input name=\"q\" value=\"{E(f.Search)}\"></label>"
+            + "<button type=\"submit\">Filter</button></form>";
+        var csv = Url(path + "/csv", ("rule", f.Rule), ("status", f.Status), ("reason", f.Reason), ("q", f.Search));
+        var body = $"<h1>Run {E(run.RunId)}</h1>"
+            + RunSummaryLine(run) + facts
+            + $"<p>{Counts(run.Counts, run.Meta.Snapshot, run.Meta.Full).Html}</p>"
+            + Legend(reasons)
+            + form
+            + $"<p class=\"note\">{E(rows.Count)} of {E(total)} rows. <a href=\"{E(csv)}\">Download CSV</a>"
+            + (f.Any ? " " + Link(path, "Clear filters").Html : "") + "</p>"
+            + Table(RunHeaders, rows.Select(RunRow), total == 0 ? "This run has no rows." : "No rows match the filters.", "Run rows");
+        return Layout("Run " + run.RunId, body, NavPage.Runs);
+    }
+
+    /// <summary>A dropdown; a current value that is not among the options is added so the form echoes it.</summary>
+    private static string Select(string name, string label, IEnumerable<(string Value, string Text)> options, string current)
+    {
+        var all = options.ToList();
+        if (current.Length > 0 && !all.Exists(o => o.Value == current))
+            all.Add((current, current));
         return $"<label>{E(label)} <select name=\"{E(name)}\"><option value=\"\">any</option>"
-            + string.Concat(all.Select(o => $"<option value=\"{E(o)}\"{(o == current ? " selected" : "")}>{E(o)}</option>"))
+            + string.Concat(all.Select(o => $"<option value=\"{E(o.Value)}\"{(o.Value == current ? " selected" : "")}>{E(o.Text)}</option>"))
             + "</select></label>";
     }
 
-    // ---- reported ------------------------------------------------------------------------------------------
+    // ---- reported ------------------------------------------------------------------------------------------------
 
+    /// <param name="previous">The full run before <paramref name="latest"/> of the same mode, which the change is against.</param>
     public static string Reported(RunSummary? latest, RunSummary? previous, IReadOnlyList<ReasonCount> counts)
     {
+        const string meaning = "<p>Reported means: needs your attention. Nothing was changed for these items.</p>";
         if (latest is null)
-            return Layout("Reported", "<h1>Reported items</h1><p class=\"note\">No complete run report yet.</p>", "/pxar/reported");
-        var intro = $"<p class=\"note\">From the latest full run, <a href=\"{E("/pxar/runs/" + latest.RunId)}\">{E(latest.RunId)}</a>. "
+            return Layout("Reported", "<h1>Reported items</h1>" + meaning + "<p class=\"note\">No complete run report yet.</p>", NavPage.Reported, isSectionPage: true);
+        var mode = latest.Meta.Mode == RunModes.Apply ? "apply run" : "dry run";
+        var intro = $"<p class=\"note\">From the latest full run, {RunLink(latest.RunId).Html} ({E(mode)}). "
             + (previous is null
-                ? "There is no previous full run to compare with."
-                : $"Change is against the previous full run, <a href=\"{E("/pxar/runs/" + previous.RunId)}\">{E(previous.RunId)}</a>.")
+                ? $"There is no earlier full {E(mode)} to compare with."
+                : $"Change is against the previous full {E(mode)}, {RunLink(previous.RunId).Html}.")
             + "</p>";
         var rows = counts.Select(c => new[]
         {
-            E(c.Rule),
-            $"<a href=\"{E(Url("/pxar/runs/" + latest.RunId, ("status", "reported"), ("rule", c.Rule), ("reason", c.Reason)))}\">{E(c.Reason)}</a>",
-            E(c.Count),
-            c.Change is { } d ? E(d > 0 ? "+" + d.ToString(CultureInfo.InvariantCulture) : d.ToString(CultureInfo.InvariantCulture)) : "n/a",
+            c.Rule,
+            ReasonLink(latest.RunId, c),
+            Markup.Text(c.Count),
+            c.Change is { } d ? (d > 0 ? "+" : "") + d.ToString(CultureInfo.InvariantCulture) : "n/a",
         });
-        return Layout("Reported", "<h1>Reported items</h1>" + intro + Table(["Rule", "Reason", "Items", "Change"], rows, "Nothing reported."), "/pxar/reported");
+        var body = "<h1>Reported items</h1>" + meaning + intro
+            + Legend(counts.Select(c => c.Reason))
+            + Table(["Rule", "Reason", "Items", "Change"], rows, "Nothing reported.");
+        return Layout("Reported", body, NavPage.Reported, isSectionPage: true);
     }
 
-    // ---- ledger --------------------------------------------------------------------------------------------
+    private static Markup ReasonLink(string runId, ReasonCount c)
+    {
+        var href = Url("/pxar/runs/" + runId, ("status", Domain.Status.Reported.Value()), ("rule", c.Rule), ("reason", c.Reason));
+        return PxarLabels.ForReason(c.Reason) is { } label
+            ? Link(href, label.Name) + Raw($" <small>{E(c.Reason)}</small>")
+            : Link(href, c.Reason);
+    }
 
-    public static string Ledger(IReadOnlyList<LedgerRow> rows, long total, int page, int pageSize)
+    // ---- ledger --------------------------------------------------------------------------------------------------
+
+    public static string Ledger(IReadOnlyList<LedgerRow> rows, Paging paging)
     {
         var table = Table(
-            ["id", "rule", "status", "rating_key", "file_id", "fid", "when", "before", "after"],
+            [
+                "Entry", "Run", "Recorded (UTC)", "Rule", "Action", "Result", "Plex item", "Shoko file", "AniDB file",
+                "Watch date written (UTC)", "Detail", "Attempts", "Before", "After",
+            ],
             rows.Select(r => new[]
             {
-                E(r.Id), E(r.Rule), E(r.Status), E(r.RatingKey), E(r.FileId), E(r.Fid), E(r.When),
-                $"<pre>{E(r.Before)}</pre>", $"<pre>{E(r.After)}</pre>",
+                Markup.Text(r.Id),
+                ReportReader.IsValidRunId(r.RunId) ? RunLink(r.RunId) : r.RunId,
+                r.CreatedAt.Length > 0 ? Time(r.CreatedAt) : "",
+                r.Rule,
+                PxarLabels.ForKind(r.Kind),
+                Labelled(PxarLabels.ForStatus(r.Status), r.Status),
+                r.RatingKey,
+                Markup.Text(r.FileId),
+                Markup.Text(r.Fid),
+                r.When.Length > 0 ? Time(r.When) : "",
+                Labelled(PxarLabels.ForReason(r.Detail), r.Detail),
+                Markup.Text(r.Attempts),
+                Raw($"<pre>{E(r.Before)}</pre>"),
+                Raw($"<pre>{E(r.After)}</pre>"),
             }),
-            "The ledger is empty.");
-        var last = (int)Math.Max(1, (total + pageSize - 1) / pageSize);
+            "The ledger is empty.",
+            "Ledger rows");
+        string PageUrl(int page) => Url(
+            "/pxar/ledger",
+            ("page", page.ToString(CultureInfo.InvariantCulture)),
+            ("pageSize", paging.PageSize.ToString(CultureInfo.InvariantCulture)));
         var pager = "<p>"
-            + (page > 1 ? $"<a href=\"{E(Url("/pxar/ledger", ("page", (page - 1).ToString(CultureInfo.InvariantCulture)), ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture))))}\">Newer</a> " : "")
-            + $"Page {E(page)} of {E(last)} ({E(total)} rows)"
-            + (page < last ? $" <a href=\"{E(Url("/pxar/ledger", ("page", (page + 1).ToString(CultureInfo.InvariantCulture)), ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture))))}\">Older</a>" : "")
+            + (paging.Page > 1 ? Link(PageUrl(paging.Page - 1), "Newer").Html + " " : "")
+            + $"Page {E(paging.Page)} of {E(paging.Last)} ({E(paging.Total)} rows)"
+            + (paging.Page < paging.Last ? " " + Link(PageUrl(paging.Page + 1), "Older").Html : "")
             + "</p>";
-        return Layout("Ledger", "<h1>Ledger</h1>" + pager + table, "/pxar/ledger");
+        var intro = "<p class=\"note\">Every change this plugin made or tried, newest first. "
+            + "It is what keeps a change from being made twice.</p>";
+        return Layout("Ledger", "<h1>Ledger</h1>" + intro + pager + table, NavPage.Ledger, isSectionPage: true);
     }
 }

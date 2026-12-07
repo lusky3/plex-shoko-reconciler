@@ -73,6 +73,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         services.AddSingleton<ReconcileRunner>();
         services.AddSingleton<ReconcileWorker>();
         services.AddSingleton<PlexLinkService>();
+        services.AddSingleton<IPlexServerProbe, PlexServerProbe>();
         services.AddHostedService(sp => sp.GetRequiredService<ReconcileWorker>());
     }
 
