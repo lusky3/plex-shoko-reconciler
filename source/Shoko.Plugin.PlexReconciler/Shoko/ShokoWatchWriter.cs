@@ -32,7 +32,7 @@ public sealed class ShokoWatchWriter(
     {
         var (video, user) = Resolve(videoId);
         var data = userData.GetVideoUserData(video, user);
-        return data is null ? new ShokoUserStats(0, null) : new ShokoUserStats(data.PlaybackCount, data.LastPlayedAt is { } at ? Utc(at) : null);
+        return data is null ? new ShokoUserStats(0, null) : new ShokoUserStats(data.PlaybackCount, data.LastPlayedAt is { } at ? ShokoTime.Utc(at) : null);
     }
 
     public async Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct)
@@ -79,7 +79,4 @@ public sealed class ShokoWatchWriter(
         var all = users.GetUsers().OrderBy(u => u.LocalID).ToList();
         return all.FirstOrDefault(u => u.IsAdmin) ?? all.FirstOrDefault() ?? throw new ShokoException("no Shoko user");
     }
-
-    private static DateTimeOffset Utc(DateTime value) =>
-        new(value.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : value.ToUniversalTime());
 }

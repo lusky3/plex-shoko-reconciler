@@ -55,7 +55,7 @@ public sealed class ShokoSnapshotReader(
         entry.FileID == 0 ? null : entry.FileID,
         entry.EpisodeID == 0 ? null : entry.EpisodeID,
         entry.AnimeID == 0 ? null : entry.AnimeID,
-        entry.ViewedAt is { } viewed ? ToOffset(viewed) : null,
+        entry.ViewedAt is { } viewed ? ShokoTime.Utc(viewed) : null,
         entry.State.ToString(),
         entry.IsViewed);
 
@@ -71,7 +71,7 @@ public sealed class ShokoSnapshotReader(
             new EquatableArray<int>(episodeIds),
             video.IsManuallyLinked,
             new EquatableArray<string>(video.Files.Select(TryGetPath).OfType<string>()),
-            video.ImportedAt is { } imported ? ToOffset(imported) : null,
+            video.ImportedAt is { } imported ? ShokoTime.Utc(imported) : null,
             animeId == 0 ? null : animeId,
             ReleaseGroupName(release?.Group));
     }
@@ -87,65 +87,62 @@ public sealed class ShokoSnapshotReader(
     {
         if (release is null)
             return null;
-        if (TryParseAniDbFileUri(release.ReleaseURI, out var uriFileId))
-            return uriFileId;
+        if (AniDbFileIdFromUri(release.ReleaseURI) is { } fromUri)
+            return fromUri;
         if (!string.IsNullOrWhiteSpace(release.ReleaseURI))
             return null;
-        if (HasProviderName(release.ProviderName, "AniDB")
-            && int.TryParse(release.ID, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
-            && id > 0)
-            return id;
-        return null;
+        return HasProviderName(release.ProviderName, "AniDB") && release.ID is { } id ? PositiveInt(id) : null;
     }
 
-    private static bool TryParseAniDbFileUri(string? releaseUri, out int fileId)
+    /// <summary>The fid in an AniDB file page URL, current (<c>/file/&lt;fid&gt;</c>) or legacy (<c>animedb.pl</c>).</summary>
+    private static int? AniDbFileIdFromUri(string? releaseUri)
     {
-        fileId = 0;
-        if (string.IsNullOrWhiteSpace(releaseUri))
-            return false;
-        if (!Uri.TryCreate(releaseUri.Trim(), UriKind.Absolute, out var uri))
-            return false;
-        if (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-            && !uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
-            return false;
-        if (!uri.Host.Equals("anidb.net", StringComparison.OrdinalIgnoreCase)
-            && !uri.Host.Equals("www.anidb.net", StringComparison.OrdinalIgnoreCase))
-            return false;
-
+        if (AniDbUri(releaseUri) is not { } uri)
+            return null;
         var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Length == 2 && segments[0].Equals("file", StringComparison.OrdinalIgnoreCase))
-            return int.TryParse(segments[1], NumberStyles.None, CultureInfo.InvariantCulture, out fileId) && fileId > 0;
-
-        if (segments.Length == 2
-            && segments[0].Equals("perl-bin", StringComparison.OrdinalIgnoreCase)
-            && segments[1].Equals("animedb.pl", StringComparison.OrdinalIgnoreCase))
-        {
-            var isFileShow = false;
-            var parsedFid = 0;
-            foreach (var part in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var eq = part.IndexOf('=');
-                if (eq <= 0)
-                    continue;
-                var key = part[..eq];
-                var value = part[(eq + 1)..];
-                if (key.Equals("show", StringComparison.OrdinalIgnoreCase) && value.Equals("file", StringComparison.OrdinalIgnoreCase))
-                    isFileShow = true;
-                else if (key.Equals("fid", StringComparison.OrdinalIgnoreCase)
-                    && int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var fid)
-                    && fid > 0)
-                    parsedFid = fid;
-            }
-
-            if (isFileShow && parsedFid > 0)
-            {
-                fileId = parsedFid;
-                return true;
-            }
-        }
-
-        return false;
+        if (segments.Length != 2)
+            return null;
+        if (segments[0].Equals("file", StringComparison.OrdinalIgnoreCase))
+            return PositiveInt(segments[1]);
+        var legacy = segments[0].Equals("perl-bin", StringComparison.OrdinalIgnoreCase)
+            && segments[1].Equals("animedb.pl", StringComparison.OrdinalIgnoreCase);
+        return legacy ? FileIdFromLegacyQuery(uri.Query) : null;
     }
+
+    /// <summary>The URI when it is an http(s) address on anidb.net, else null.</summary>
+    private static Uri? AniDbUri(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri))
+            return null;
+        var web = uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            || uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+        var anidb = uri.Host.Equals("anidb.net", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("www.anidb.net", StringComparison.OrdinalIgnoreCase);
+        return web && anidb ? uri : null;
+    }
+
+    /// <summary><c>?show=file&amp;fid=&lt;fid&gt;</c> in any order; the last usable <c>fid</c> counts.</summary>
+    private static int? FileIdFromLegacyQuery(string query)
+    {
+        var showsFile = false;
+        int? fid = null;
+        foreach (var part in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = part.IndexOf('=');
+            if (eq <= 0)
+                continue;
+            var key = part[..eq];
+            var value = part[(eq + 1)..];
+            if (key.Equals("show", StringComparison.OrdinalIgnoreCase) && value.Equals("file", StringComparison.OrdinalIgnoreCase))
+                showsFile = true;
+            else if (key.Equals("fid", StringComparison.OrdinalIgnoreCase) && PositiveInt(value) is { } parsed)
+                fid = parsed;
+        }
+        return showsFile ? fid : null;
+    }
+
+    private static int? PositiveInt(string text) =>
+        int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number > 0 ? number : null;
 
     private static bool HasProviderName(string? providerName, string target)
     {
@@ -168,6 +165,7 @@ public sealed class ShokoSnapshotReader(
         }
         catch (NullReferenceException)
         {
+            // Shoko throws this from Path when the location's managed folder was deleted but its record remains
             return null;
         }
     }
@@ -180,7 +178,4 @@ public sealed class ShokoSnapshotReader(
             return group.ShortName.Trim();
         return string.IsNullOrWhiteSpace(group.Name) ? null : group.Name.Trim();
     }
-
-    private static DateTimeOffset ToOffset(DateTime value) =>
-        new(value.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : value.ToUniversalTime());
 }
