@@ -263,6 +263,39 @@ public sealed class ReportWriterTests : IDisposable
     [InlineData("", "")]
     public void CsvCellValueUndoesTheFormulaGuard(string cell, string value) => Assert.Equal(value, ReportWriter.CsvCellValue(cell));
 
+    [Theory]
+    [InlineData("=x", "'=x")]
+    [InlineData("'=x", "''=x")]
+    [InlineData("''=x", "'''=x")]
+    [InlineData("'-ZR-", "''-ZR-")]
+    [InlineData("'\tx", "''\tx")]
+    [InlineData("plain", "plain")]
+    [InlineData("'quoted", "'quoted")]
+    [InlineData("it's =x", "it's =x")]
+    [InlineData("'", "'")]
+    [InlineData("''", "''")]
+    [InlineData("", "")]
+    public void FormulaGuardRoundTrips(string value, string cell)
+    {
+        Assert.Equal(cell, ReportWriter.CsvSafe(value));
+        Assert.Equal(value, ReportWriter.CsvCellValue(cell));
+    }
+
+    [Fact]
+    public void ReExportingAReportKeepsAValueThatStartsWithAnApostropheAndAFormulaCharacter()
+    {
+        var action = new ReconcileAction(
+            ActionKind.Report, Rule.R4, "'=x", null, null, EquatableArray<int>.Empty, null, "=y", ReleaseGroup: "'-ZR-");
+        var path = _tmp.File("r.csv");
+        ReportWriter.WriteCsv([new(action, Status.Reported, "plain")], path);
+        var stored = File.ReadAllText(path);
+
+        var rows = ReportReader.ParseCsv(stored).Skip(1).Select(cells => new ReportRow(cells)).ToList();
+
+        Assert.Equal(("'=x", "=y", "'-ZR-", "plain"), (rows[0].Value("rating_key"), rows[0].Value("reason"), rows[0].Value("release_group"), rows[0].Value("detail")));
+        Assert.Equal(stored, ReportReader.ToCsv(rows));
+    }
+
     // ---- run meta --------------------------------------------------------------------------------------------
 
     [Fact]

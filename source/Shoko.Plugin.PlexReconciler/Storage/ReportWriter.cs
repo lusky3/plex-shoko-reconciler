@@ -40,7 +40,7 @@ public class ReportWriter
 
     public const int DefaultKeep = 200;
 
-    private static readonly string[] FormulaPrefixes = ["=", "+", "-", "@", "\t", "\r"];
+    private const string FormulaPrefixes = "=+-@\t\r";
 
     internal static bool IsNumericColumn(int index) => NumericColumns.Contains(index);
 
@@ -155,15 +155,23 @@ public class ReportWriter
         ];
     }
 
-    /// <summary>Spreadsheet apps run cells starting with = + - @ (or tab/CR) as formulas: prefix them with '.</summary>
-    public static string CsvSafe(string value) =>
-        FormulaPrefixes.Any(p => value.StartsWith(p, StringComparison.Ordinal)) ? "'" + value : value;
+    /// <summary>
+    /// Spreadsheet apps run cells starting with = + - @ (or tab/CR) as formulas: prefix them with '. A value that
+    /// already starts with ' before such a character gets one more, so <see cref="CsvCellValue"/> can tell a guard
+    /// from an apostrophe that belongs to the value.
+    /// </summary>
+    public static string CsvSafe(string value) => NeedsFormulaGuard(value) ? "'" + value : value;
 
     /// <summary>The original value of a report cell: undoes the ' that <see cref="CsvSafe"/> put in front of formula-like text.</summary>
     public static string CsvCellValue(string cell) =>
-        cell.StartsWith('\'') && FormulaPrefixes.Any(p => cell.AsSpan(1).StartsWith(p, StringComparison.Ordinal))
-            ? cell[1..]
-            : cell;
+        cell.StartsWith('\'') && NeedsFormulaGuard(cell.AsSpan(1)) ? cell[1..] : cell;
+
+    /// <summary>Whether the text, after any leading apostrophes, starts with a formula character.</summary>
+    private static bool NeedsFormulaGuard(ReadOnlySpan<char> value)
+    {
+        var rest = value.TrimStart('\'');
+        return rest.Length > 0 && FormulaPrefixes.Contains(rest[0]);
+    }
 
     // ---- CSV -------------------------------------------------------------------------------------------------
 
