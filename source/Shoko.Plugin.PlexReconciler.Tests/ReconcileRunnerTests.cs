@@ -447,6 +447,32 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Empty(_h.Ledger.R1MarkedKeys());
     }
 
+    [Theory]
+    [InlineData("webhook", "webhook")]
+    [InlineData(" poll ", "poll")]
+    [InlineData("", null)]
+    [InlineData("  ", null)]
+    [InlineData(null, null)]
+    public async Task TheRunMetaSaysWhatStartedTheRun(string? source, string? stored)
+    {
+        _h.NewWatch();
+
+        var result = await _h.Run(apply: false, source: source);
+
+        Assert.Equal(stored, RunnerHarness.Meta(result)?.Source);
+    }
+
+    [Fact]
+    public async Task ARunWithoutASnapshotStillRecordsItsSource()
+    {
+        _h.Shoko.Unavailable = true;
+
+        var result = await _h.Run(source: "shoko_event");
+
+        Assert.Equal(SnapshotState.Unavailable, result.Snapshot);
+        Assert.Equal("shoko_event", RunnerHarness.Meta(result)?.Source);
+    }
+
     [Fact]
     public async Task ConcurrentRunsAreSerialized()
     {

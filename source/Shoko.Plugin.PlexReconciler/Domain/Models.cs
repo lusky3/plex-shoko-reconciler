@@ -236,13 +236,18 @@ public sealed record Outcome(
 /// </summary>
 /// <param name="Mode"><c>apply</c> or <c>plan</c>.</param>
 /// <param name="Snapshot">A <see cref="SnapshotState"/> wire value.</param>
+/// <param name="Source">
+/// What started the run (<c>poll</c>, <c>webhook</c>, <c>trigger</c>, <c>ui</c>, <c>shoko_event</c>, ...), as the
+/// caller named it; null when it did not say, and for runs recorded before the field existed.
+/// </param>
 public sealed record RunMeta(
     string RunId,
     string Mode,
     bool Full,
     string Snapshot,
     EquatableArray<string>? Rules = null,
-    int? FileId = null);
+    int? FileId = null,
+    string? Source = null);
 
 /// <summary>Timestamps as the Python reference implementation writes them (<c>datetime.isoformat()</c> in UTC).</summary>
 public static class IsoTime

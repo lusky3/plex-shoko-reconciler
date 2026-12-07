@@ -332,6 +332,31 @@ public sealed class ReportWriterTests : IDisposable
             File.ReadAllText(_tmp.File("m.json")));
     }
 
+    [Fact]
+    public void RunMetaRoundTripsTheSource()
+    {
+        var meta = new RunMeta("20260101T000000Z-abcdef", "apply", true, "ok", Source: "webhook");
+        ReportWriter.WriteRunMeta(meta, _tmp.File("m.json"));
+
+        Assert.Equal(meta, ReportWriter.LoadRunMeta(_tmp.File("m.json")));
+        Assert.Equal("webhook", ReportWriter.LoadRunMeta(_tmp.File("m.json"))?.Source);
+        Assert.Equal(
+            "{\"file_id\": null, \"full\": true, \"mode\": \"apply\", \"rules\": null, \"run_id\": \"20260101T000000Z-abcdef\", \"snapshot\": \"ok\", \"source\": \"webhook\"}\n",
+            File.ReadAllText(_tmp.File("m.json")));
+    }
+
+    [Theory]
+    [InlineData("{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": \"ok\"}")]
+    [InlineData("{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": \"ok\", \"source\": null}")]
+    [InlineData("{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": \"ok\", \"source\": 5}")]
+    [InlineData("{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": \"ok\", \"source\": [\"poll\"]}")]
+    public void AMetaFileWithoutAUsableSourceIsStillAMetaFile(string data)
+    {
+        File.WriteAllText(_tmp.File("m.json"), data);
+
+        Assert.Equal(new RunMeta("r", "plan", true, "ok"), ReportWriter.LoadRunMeta(_tmp.File("m.json")));
+    }
+
     [Theory]
     [InlineData("[1]")]
     [InlineData("{bad")]

@@ -34,16 +34,19 @@ public sealed class ReconcileRunner(
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    /// <param name="source">What started the run (<c>poll</c>, <c>webhook</c>, ...); kept in the run's meta file.</param>
     public async Task<RunResult> RunAsync(
         bool apply,
         int? limit = null,
         RunScope? scope = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? source = null)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return await RunLockedAsync(apply, limit, scope ?? RunScope.Full, ct).ConfigureAwait(false);
+            var named = string.IsNullOrWhiteSpace(source) ? null : source.Trim();
+            return await RunLockedAsync(apply, limit, scope ?? RunScope.Full, named, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -51,7 +54,7 @@ public sealed class ReconcileRunner(
         }
     }
 
-    private async Task<RunResult> RunLockedAsync(bool apply, int? limit, RunScope scope, CancellationToken ct)
+    private async Task<RunResult> RunLockedAsync(bool apply, int? limit, RunScope scope, string? source, CancellationToken ct)
     {
         var config = settings.Current;
         var runId = NewRunId(time.GetUtcNow());
@@ -63,7 +66,7 @@ public sealed class ReconcileRunner(
         }
         catch (ShokoException ex)
         {
-            return SnapshotUnavailable(runId, apply, scope, ex.Message);
+            return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
         var actions = await PlanAsync(config, snapshot, scope, ct).ConfigureAwait(false);
@@ -71,7 +74,7 @@ public sealed class ReconcileRunner(
             plex, snapshots, watches, ledger, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct);
         var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
         var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
-        var meta = Meta(runId, apply, scope, state);
+        var meta = Meta(runId, apply, scope, state, source);
         try
         {
             await executor.RunAsync(ExecutionOrder(actions, scope), outcomes).ConfigureAwait(false);
@@ -136,12 +139,12 @@ public sealed class ReconcileRunner(
         }
     }
 
-    private RunResult SnapshotUnavailable(string runId, bool apply, RunScope scope, string reason)
+    private RunResult SnapshotUnavailable(RunMeta meta, string reason)
     {
-        var reportPath = reports.Publish(Meta(runId, apply, scope, SnapshotState.Unavailable), []);
-        logger.LogWarning("run {RunId}: MyList snapshot unavailable ({Reason}), no actions planned", runId, reason);
+        var reportPath = reports.Publish(meta, []);
+        logger.LogWarning("run {RunId}: MyList snapshot unavailable ({Reason}), no actions planned", meta.RunId, reason);
         return new RunResult(
-            runId,
+            meta.RunId,
             new Dictionary<string, int> { [Reasons.SnapshotUnavailable] = 1 },
             reportPath,
             SnapshotState.Unavailable,
@@ -181,13 +184,14 @@ public sealed class ReconcileRunner(
     private static string NewRunId(DateTimeOffset now) =>
         $"{now.UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture)}-{Guid.NewGuid().ToString("N")[..6]}";
 
-    private static RunMeta Meta(string runId, bool apply, RunScope scope, SnapshotState state) => new(
+    private static RunMeta Meta(string runId, bool apply, RunScope scope, SnapshotState state, string? source) => new(
         runId,
         apply ? "apply" : "plan",
         scope.RatingKeys is null,
         state.Value(),
         scope.Rules is { Count: > 0 } rules ? (EquatableArray<string>?)new EquatableArray<string>(rules.Select(r => r.Value()).Order(StringComparer.Ordinal)) : null,
-        scope.FileId);
+        scope.FileId,
+        source);
 
     /// <summary>
     /// Decides each executable action's status in order, writing (apply) under the cap. Applied and failed writes are

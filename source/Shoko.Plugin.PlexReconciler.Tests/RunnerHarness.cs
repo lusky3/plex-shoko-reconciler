@@ -229,8 +229,12 @@ internal sealed class RunnerHarness : IDisposable
         AddPlay(key, play);
     }
 
-    public Task<RunResult> Run(bool apply = true, int? limit = null, RunScope? scope = null, CancellationToken? ct = null) =>
-        Runner.RunAsync(apply, limit, scope, ct ?? TestContext.Current.CancellationToken);
+    public Task<RunResult> Run(
+        bool apply = true, int? limit = null, RunScope? scope = null, CancellationToken? ct = null, string? source = null) =>
+        Runner.RunAsync(apply, limit, scope, ct ?? TestContext.Current.CancellationToken, source);
+
+    /// <summary>The meta file published next to a run's CSV.</summary>
+    public static RunMeta? Meta(RunResult result) => ReportWriter.LoadRunMeta(Path.ChangeExtension(result.ReportPath, ".json"));
 
     public static List<Dictionary<string, string>> Rows(RunResult result) => Csv.Read(result.ReportPath);
 
