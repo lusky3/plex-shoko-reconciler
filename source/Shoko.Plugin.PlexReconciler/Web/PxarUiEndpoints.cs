@@ -148,7 +148,7 @@ public static class PxarUiEndpoints
             PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),
             PlexUrl = config.PlexUrl ?? "",
             PlexLibraries = config.PlexSections ?? [],
-            WebhookTokenSet = !string.IsNullOrEmpty(config.WebhookToken),
+            WebhookTokenSet = TokenGuard.IsSet(config.WebhookToken),
             PathMapEntries = config.PathMap?.Count ?? 0,
             ShokoUserId = config.ShokoUserId,
             BaseUrl = request.Scheme + "://" + request.Host.Value,
@@ -161,6 +161,7 @@ public static class PxarUiEndpoints
             ConfiguredPollMinutes = Math.Clamp(config.PollMinutes, 0, PlexReconcilerConfig.MaxPollMinutes),
             EffectivePollMinutes = s.EffectivePollMinutes,
             Last = last,
+            LastError = s.LastError,
             // A problem read from the run history has no error text to explain.
             Problem = last.FromHistory ? RunProblem.None : RunProblem.From(s.LastStatus, s.LastError, s.LastPlexFailure),
             MissingSettings = ReconcileWorker.MissingSettings(config),

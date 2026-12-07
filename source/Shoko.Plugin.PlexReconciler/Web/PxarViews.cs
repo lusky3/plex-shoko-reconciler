@@ -122,6 +122,9 @@ public sealed record StatusView
     /// <summary>What a run cannot start without, right now (names from <see cref="ReconcileWorker.MissingSettings"/>).</summary>
     public required IReadOnlyList<string> MissingSettings { get; init; }
 
+    /// <summary>The worker's own text for why its last attempt did not end well; untrusted, shown encoded.</summary>
+    public string? LastError { get; init; }
+
     public bool Busy => RunStartedAt is not null || QueuedRequests > 0;
 }
 

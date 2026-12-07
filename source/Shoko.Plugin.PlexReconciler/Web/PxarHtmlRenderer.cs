@@ -298,23 +298,40 @@ public static class PxarHtmlRenderer
         sb.Append("<h2>AniDB MyList</h2>").Append(MyList(v));
 
         sb.Append("<h2>Runs</h2>");
+        if (!v.LoopRunning)
+            sb.Append(WorkerStopped(v));
         if (v.Problem.Kind != ProblemKind.None && !v.Problem.IsPlex && v.Problem.Kind != ProblemKind.SnapshotUnavailable)
             sb.Append(Problem(v));
         sb.Append(KeyValues(
             ("Now", Now(v)),
             ("Waiting", Plural(v.QueuedRequests, "request", "requests")),
-            ("Background loop", v.LoopRunning ? "running" : "stopped"),
+            ("Background loop", v.LoopRunning ? "running" : Span("bad", "stopped")),
             ("Poll interval", PollInterval(v)),
             ("Next automatic apply run", NextPoll(v)),
             ("Last run", LastRunTime(v.Last)),
             ("Last result", LastResult(v.Last.Status)),
             ("Last run counts", LastCounts(v.Last))));
-        sb.Append(v.Busy
-            ? $"<p class=\"note\">A run is active or waiting. This page reloads every {RefreshSeconds.ToString(CultureInfo.InvariantCulture)} seconds; the run controls return when the queue is empty.</p>"
-            : Actions(PostButton("/pxar/run?apply=false", "Dry run (changes nothing)"), Link("/pxar/run/apply", "Apply changes...")));
+        // Without the loop nothing drains the queue: a reload would never show a change, and a new request would only wait.
+        if (v.LoopRunning)
+        {
+            sb.Append(v.Busy
+                ? $"<p class=\"note\">A run is active or waiting. This page reloads every {RefreshSeconds.ToString(CultureInfo.InvariantCulture)} seconds; the run controls return when the queue is empty.</p>"
+                : Actions(PostButton("/pxar/run?apply=false", "Dry run (changes nothing)"), Link("/pxar/run/apply", "Apply changes...")));
+        }
 
         sb.Append($"<footer><p class=\"note\">PXAR in these addresses is the short name of {ProductName}.</p></footer>");
-        return Layout("Status", sb.ToString(), NavPage.Status, isSectionPage: true, refresh: v.Busy);
+        return Layout("Status", sb.ToString(), NavPage.Status, isSectionPage: true, refresh: v.Busy && v.LoopRunning);
+    }
+
+    private static string WorkerStopped(StatusView v)
+    {
+        var waiting = v.QueuedRequests > 0
+            ? $" {Plural(v.QueuedRequests, "request is", "requests are")} waiting."
+            : "";
+        var why = string.IsNullOrEmpty(v.LastError) ? "" : $"<br>Last error: {E(v.LastError)}";
+        return "<div class=\"problem\">"
+            + E($"The background worker is not running, so runs do not start.{waiting} Restart Shoko to start it again.")
+            + why + "</div>";
     }
 
     private static Markup PlexAccount(StatusView v)

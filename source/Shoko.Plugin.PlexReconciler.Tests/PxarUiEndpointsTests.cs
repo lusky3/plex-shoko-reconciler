@@ -76,6 +76,8 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _config.PlexUrl = "http://plex:32400";
         var settings = new FakeSettings(_config);
         _worker = new ReconcileWorker(_h.Runner, settings, NullLogger<ReconcileWorker>.Instance);
+        // The worker is never started here; the pages are shown as they look while its loop runs.
+        _worker.Update(s => s with { LoopRunning = true });
         _reports = new ReportWriter(_tmp.File("reports"));
         _ledger = new LedgerStore(_tmp.File("ledger.sqlite"));
 
@@ -992,6 +994,44 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task AStoppedWorkerWithWaitingRequestsSaysSoAndDoesNotReload()
+    {
+        await Post("/pxar/run?apply=false");
+        _worker.Update(s => s with { LoopRunning = false, LastStatus = "error:InvalidOperationException", LastError = Script });
+
+        var page = await Get("/pxar");
+
+        Assert.DoesNotContain("http-equiv", page);
+        Assert.DoesNotContain("This page reloads", page);
+        Assert.Contains("The background worker is not running, so runs do not start. 1 request is waiting. Restart Shoko to start it again.", page);
+        Assert.Contains("Last error: " + WebUtility.HtmlEncode(Script), page);
+        Assert.DoesNotContain(Script, page);
+        Assert.DoesNotContain("action=\"/pxar/run", page);
+        Assert.Contains("<th scope=\"row\">Background loop</th><td><span class=\"bad\">stopped</span></td>", page);
+    }
+
+    [Fact]
+    public async Task AStoppedIdleWorkerSaysSoWithoutALastError()
+    {
+        _worker.Update(s => s with { LoopRunning = false });
+
+        var page = await Get("/pxar");
+
+        Assert.Contains("The background worker is not running, so runs do not start. Restart Shoko to start it again.", page);
+        Assert.DoesNotContain("Last error:", page);
+        Assert.DoesNotContain("http-equiv", page);
+        Assert.DoesNotContain("action=\"/pxar/run", page);
+    }
+
+    [Fact]
+    public async Task ARunningWorkerShowsNoStoppedWarning()
+    {
+        var page = await Get("/pxar");
+        Assert.DoesNotContain("The background worker is not running", page);
+        Assert.Contains("<th scope=\"row\">Background loop</th><td>running</td>", page);
+    }
+
+    [Fact]
     public async Task AWaitingRequestAlsoRefreshesAndHidesTheRunControls()
     {
         await Post("/pxar/run?apply=false");
@@ -1211,6 +1251,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("<td>1 entry</td>", unset);
         Assert.Contains("<th scope=\"row\">Shoko user</th><td>the first admin user</td>", unset);
         Assert.Contains("not set: the Plex webhook is disabled", unset);
+
+        _config.WebhookToken = " \t";
+        Assert.Contains("not set: the Plex webhook is disabled", await Get("/pxar"));
     }
 
     // ---- Plex link flow --------------------------------------------------------------------------------------
