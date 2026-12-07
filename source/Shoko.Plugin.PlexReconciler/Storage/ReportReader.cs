@@ -79,17 +79,17 @@ public sealed partial class ReportReader(ReportWriter writer, ILogger<ReportRead
 
     public static bool IsValidRunId(string? runId) => runId is not null && RunIdPattern().IsMatch(runId);
 
-    private string CsvPath(string runId) => Path.Combine(writer.Directory, runId + ".csv");
+    private string CsvPath(string runId) => Path.Combine(writer.ReportsDirectory, runId + ".csv");
 
     /// <summary>Runs that have a meta file and a published CSV, newest first.</summary>
     public IReadOnlyList<RunSummary> Runs()
     {
-        if (!Directory.Exists(writer.Directory))
+        if (!Directory.Exists(writer.ReportsDirectory))
             return [];
         string[] ids;
         try
         {
-            ids = ListMetaFiles(writer.Directory)
+            ids = ListMetaFiles(writer.ReportsDirectory)
                 .Select(p => Path.GetFileNameWithoutExtension(p))
                 .Where(IsValidRunId)
                 .OrderDescending(StringComparer.Ordinal)
@@ -249,17 +249,10 @@ public sealed partial class ReportReader(ReportWriter writer, ILogger<ReportRead
     public static string ToCsv(IEnumerable<ReportRow> rows)
     {
         var sb = new StringBuilder();
-        AppendLine(sb, ReportWriter.Columns);
+        ReportWriter.AppendCsvRow(sb, ReportWriter.Columns);
         foreach (var row in rows)
-            AppendLine(sb, ReportWriter.Columns.Select((_, i) =>
-                ReportWriter.IsNumericColumn(i) ? row.Value(i) : ReportWriter.CsvSafe(row.Value(i))));
+            ReportWriter.AppendGuardedCsvRow(sb, ReportWriter.Columns.Select((_, column) => row.Value(column)));
         return sb.ToString();
-    }
-
-    private static void AppendLine(StringBuilder sb, IEnumerable<string> cells)
-    {
-        sb.AppendJoin(',', cells.Select(ReportWriter.CsvField));
-        sb.Append("\r\n");
     }
 
     /// <summary>Reported-item counts of the latest full run against the previous one (reasons that dropped to 0 stay).</summary>

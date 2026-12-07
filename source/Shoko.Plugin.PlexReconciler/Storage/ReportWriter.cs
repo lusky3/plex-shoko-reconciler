@@ -42,10 +42,11 @@ public class ReportWriter
 
     private const string FormulaPrefixes = "=+-@\t\r";
 
-    internal static bool IsNumericColumn(int index) => NumericColumns.Contains(index);
+    /// <summary>Columns that hold integers: numbers, never formulas, so the formula guard skips them.</summary>
+    private static readonly string[] IntegerColumns = ["file_id", "fid", "aid"];
 
-    /// <summary>Integer columns (file_id, fid, aid): numbers, never formulas, so the formula guard skips them.</summary>
-    private static readonly HashSet<int> NumericColumns = [4, 5, 10];
+    private static readonly HashSet<int> IntegerColumnIndexes =
+        Columns.Index().Where(c => IntegerColumns.Contains(c.Item)).Select(c => c.Index).ToHashSet();
 
     private const string HtmlStyle =
         "body{font-family:system-ui,sans-serif;margin:1rem;color:#1a1a1a;background:#fff}"
@@ -61,12 +62,13 @@ public class ReportWriter
 
     public ReportWriter(string directory, int keep = DefaultKeep, ILogger<ReportWriter>? logger = null)
     {
-        Directory = directory;
+        ReportsDirectory = directory;
         Keep = keep;
         _logger = logger ?? (ILogger)NullLogger.Instance;
     }
 
-    public string Directory { get; }
+    /// <summary>The directory that holds every run's CSV, meta and HTML file.</summary>
+    public string ReportsDirectory { get; }
 
     /// <summary>How many runs of each report format <see cref="Prune"/> keeps.</summary>
     public int Keep { get; }
@@ -85,7 +87,7 @@ public class ReportWriter
     public string Publish(RunMeta meta, IReadOnlyList<Outcome> outcomes, FileStateLookup? fileState = null)
     {
         fileState ??= NoFileState;
-        var reportPath = Path.Combine(Directory, meta.RunId + ".csv");
+        var reportPath = Path.Combine(ReportsDirectory, meta.RunId + ".csv");
         var partial = reportPath + PartialSuffix;
         try
         {
@@ -179,11 +181,18 @@ public class ReportWriter
     internal static string CsvField(string value) =>
         value.IndexOfAny([',', '"', '\r', '\n']) >= 0 ? "\"" + value.Replace("\"", "\"\"") + "\"" : value;
 
-    private static void AppendCsvRow(StringBuilder sb, IEnumerable<string> cells)
+    internal static void AppendCsvRow(StringBuilder sb, IEnumerable<string> cells)
     {
         sb.AppendJoin(',', cells.Select(CsvField));
         sb.Append("\r\n");
     }
+
+    /// <summary>
+    /// Appends one data row: <paramref name="values"/> are the original values in <see cref="Columns"/> order, and
+    /// every column but the integer ones gets the formula guard.
+    /// </summary>
+    internal static void AppendGuardedCsvRow(StringBuilder sb, IEnumerable<string> values) =>
+        AppendCsvRow(sb, values.Select((value, column) => IntegerColumnIndexes.Contains(column) ? value : CsvSafe(value)));
 
     public static void WriteCsv(IReadOnlyList<Outcome> outcomes, string path, FileStateLookup? fileState = null)
     {
@@ -191,7 +200,7 @@ public class ReportWriter
         var sb = new StringBuilder();
         AppendCsvRow(sb, Columns);
         foreach (var outcome in outcomes)
-            AppendCsvRow(sb, ReportRow(outcome, fileState).Select((v, i) => NumericColumns.Contains(i) ? v : CsvSafe(v)));
+            AppendGuardedCsvRow(sb, ReportRow(outcome, fileState));
         CreateParent(path);
         File.WriteAllText(path, sb.ToString(), Utf8);
     }
@@ -328,9 +337,9 @@ public class ReportWriter
         List<string> reports;
         try
         {
-            if (!System.IO.Directory.Exists(Directory))
+            if (!Directory.Exists(ReportsDirectory))
                 return;
-            reports = System.IO.Directory.EnumerateFiles(Directory)
+            reports = Directory.EnumerateFiles(ReportsDirectory)
                 .Where(p => Path.GetFileName(p) is var name && !name.StartsWith('.') && name.EndsWith(suffix, StringComparison.Ordinal))
                 .Order(StringComparer.Ordinal)
                 .ToList();
@@ -357,6 +366,6 @@ public class ReportWriter
     {
         var parent = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(parent))
-            System.IO.Directory.CreateDirectory(parent);
+            Directory.CreateDirectory(parent);
     }
 }

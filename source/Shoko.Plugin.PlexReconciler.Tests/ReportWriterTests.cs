@@ -5,69 +5,14 @@ using Shoko.Plugin.PlexReconciler.Storage;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
 
-/// <summary>Reads a CSV report back the way Python's <c>csv.DictReader</c> does (RFC 4180 quoting).</summary>
+/// <summary>Reads a CSV report back the way Python's <c>csv.DictReader</c> does: one dictionary per row, keyed by the header.</summary>
 internal static class Csv
 {
     public static List<Dictionary<string, string>> Read(string path)
     {
-        var records = Parse(File.ReadAllText(path));
+        var records = ReportReader.ParseCsv(File.ReadAllText(path));
         var header = records[0];
         return records.Skip(1).Select(r => header.Zip(r).ToDictionary(p => p.First, p => p.Second)).ToList();
-    }
-
-    private static List<List<string>> Parse(string text)
-    {
-        var records = new List<List<string>>();
-        var record = new List<string>();
-        var field = new System.Text.StringBuilder();
-        var quoted = false;
-        for (var i = 0; i < text.Length; i++)
-        {
-            var c = text[i];
-            if (quoted)
-            {
-                if (c == '"' && i + 1 < text.Length && text[i + 1] == '"')
-                {
-                    field.Append('"');
-                    i++;
-                }
-                else if (c == '"')
-                {
-                    quoted = false;
-                }
-                else
-                {
-                    field.Append(c);
-                }
-            }
-            else if (c == '"')
-            {
-                quoted = true;
-            }
-            else if (c == ',')
-            {
-                record.Add(field.ToString());
-                field.Clear();
-            }
-            else if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
-            {
-                record.Add(field.ToString());
-                field.Clear();
-                records.Add(record);
-                record = [];
-                i++;
-            }
-            else
-            {
-                field.Append(c);
-            }
-        }
-        if (field.Length > 0 || record.Count > 0)
-        {
-            record.Add(field.ToString());
-            records.Add(record);
-        }
-        return records;
     }
 }
 
@@ -252,6 +197,19 @@ public sealed class ReportWriterTests : IDisposable
         Assert.EndsWith(
             "R2b,set_file_watched,applied,\"rk, \"\"quoted\"\"\",3,33,52;53,2026-01-01T00:00:00+00:00,rewatch_new_release,,700,G,HDD,2025-05-01T21:00:00.123456+00:00\r\n",
             text);
+    }
+
+    [Fact]
+    public void IntegerColumnsAreNotGuardedSoANegativeIdStaysANumber()
+    {
+        var action = new ReconcileAction(
+            ActionKind.SetFileWatched, Rule.R2, "-rk", -3, -33, new[] { 52 }, null, "-reason", AnimeId: -700, ReleaseGroup: "-G");
+        var path = _tmp.File("r.csv");
+        ReportWriter.WriteCsv([new(action, Status.Failed, "-detail")], path);
+        var row = Csv.Read(path).Single();
+        Assert.Equal(("-3", "-33", "-700"), (row["file_id"], row["fid"], row["aid"]));
+        Assert.Equal(("'-rk", "'-reason", "'-detail", "'-G"), (row["rating_key"], row["reason"], row["detail"], row["release_group"]));
+        Assert.Equal(File.ReadAllText(path), ReportReader.ToCsv([new ReportRow(ReportReader.ParseCsv(File.ReadAllText(path))[1])]));
     }
 
     [Theory]
