@@ -260,23 +260,23 @@ public static class ReconcilePlanner
         var ratingKey = item.RatingKey;
         var found = item.Paths.Select(matcher.Lookup).ToList();
         if (found.Any(m => m is NoMatch))
-            return Reports(Report(Rule.R4, "no_shoko_match", ratingKey));
+            return Reports(Report(Rule.R4, Reasons.NoShokoMatch, ratingKey));
         if (found.Any(m => m is Ambiguous))
-            return Reports(Report(Rule.R4, "ambiguous_path", ratingKey));
+            return Reports(Report(Rule.R4, Reasons.AmbiguousPath, ratingKey));
         var matches = found.OfType<Match>().ToList();
         var fallback = matches.Where(m => m.Path is null).Select(m => m.File).DistinctBy(f => f.VideoId).ToList();
         if (fallback.Count > 0)
         {
             // parent-dir + filename only: may be another show's same-named episode, so never act on it
-            return Reports(fallback.Select(f => Report(Rule.R4, "fallback_match", ratingKey, f)).ToArray());
+            return Reports(fallback.Select(f => Report(Rule.R4, Reasons.FallbackMatch, ratingKey, f)).ToArray());
         }
         var files = matches.Select(m => m.File).ToList();
         if (files.Count == 0 || files.Any(f => f.AniDBFileId is null))
-            return Reports(Report(Rule.R4, "unrecognised", ratingKey));
+            return Reports(Report(Rule.R4, Reasons.Unrecognised, ratingKey));
         if (files.Any(f => f.ManualLink))
-            return Reports(Report(Rule.R4, "manual_link", ratingKey));
+            return Reports(Report(Rule.R4, Reasons.ManualLink, ratingKey));
         if (files.Any(f => f.EpisodeIds.Count == 0))
-            return Reports(Report(Rule.R4, "no_episodes", ratingKey));
+            return Reports(Report(Rule.R4, Reasons.NoEpisodes, ratingKey));
         return new Resolution(matches, []);
     }
 
@@ -297,12 +297,12 @@ public static class ReconcilePlanner
                 Fid: null,
                 eids,
                 When: null,
-                "anidb_episode_watched",
+                Reasons.AniDbEpisodeWatched,
                 PlexViewCount: 0); // R1 is only planned for unwatched Plex items
             return [mark];
         }
         if (eids.Any(watched.Contains))
-            return [Report(Rule.R4, "partial_episode", ratingKey)];
+            return [Report(Rule.R4, Reasons.PartialEpisode, ratingKey)];
         return [];
     }
 
@@ -320,24 +320,24 @@ public static class ReconcilePlanner
             // Without a history row the only date is Plex lastViewedAt, and for an item the reconciler marked
             // played itself (R1) that is the reconciler's own scrobble time, not a real watch of this file: never
             // send it to AniDB.
-            return Report(Rule.R4, "plex_marked_by_reconciler", ratingKey, file);
+            return Report(Rule.R4, Reasons.PlexMarkedByReconciler, ratingKey, file);
         }
         else
         {
             if (item.LastViewedAt is not { } lastViewed)
-                return Report(Rule.R4, "no_date", ratingKey, file);
+                return Report(Rule.R4, Reasons.NoDate, ratingKey, file);
             when = lastViewed;
             // lastViewedAt has no file identity and may be a scrobble (this tool's R1 from a lost ledger, or a
             // manual mark) from before Shoko knew this file: only a date on or after the file's import can be its
             // watch.
             if (file.CreatedAt is not { } created)
-                return Report(Rule.R4, "unknown_file_age", ratingKey, file, when);
+                return Report(Rule.R4, Reasons.UnknownFileAge, ratingKey, file, when);
             if (when < created)
-                return Report(Rule.R4, "predates_file", ratingKey, file, when);
+                return Report(Rule.R4, Reasons.PredatesFile, ratingKey, file, when);
         }
         if (!ctx.SnapshotFresh)
-            return Report(Rule.R4, "stale_snapshot", ratingKey, file, when);
-        return Set(Rule.R2, "new_watch", ratingKey, file, when, path, item.ViewCount);
+            return Report(Rule.R4, Reasons.StaleSnapshot, ratingKey, file, when);
+        return Set(Rule.R2, Reasons.NewWatch, ratingKey, file, when, path, item.ViewCount);
     }
 
     private static ReconcileAction PlanR2b(
@@ -345,24 +345,24 @@ public static class ReconcilePlanner
     {
         var ratingKey = item.RatingKey;
         if (file.CreatedAt is not { } created)
-            return Report(Rule.R2b, "unknown_file_age", ratingKey, file);
+            return Report(Rule.R2b, Reasons.UnknownFileAge, ratingKey, file);
         if (ctx.R2bPolicy != R2bPolicy.Record)
-            return Report(Rule.R2b, "ignore_policy", ratingKey, file);
+            return Report(Rule.R2b, Reasons.IgnorePolicy, ratingKey, file);
         var cutoff = ctx.WatchStateWithPlanned.MaxWatch(file.EpisodeIds);
         var plays = playsAll.Where(t => cutoff is not null && t > cutoff && t > created).ToList();
         if (plays.Count == 0)
-            return Report(Rule.R2b, "no_playback", ratingKey, file);
+            return Report(Rule.R2b, Reasons.NoPlayback, ratingKey, file);
         var first = plays.Min();
         if (!ctx.SnapshotFresh)
-            return Report(Rule.R2b, "stale_snapshot", ratingKey, file, first);
+            return Report(Rule.R2b, Reasons.StaleSnapshot, ratingKey, file, first);
         var prereqs = ctx.WatchStateWithPlanned.PlannedPrerequisites(file.EpisodeIds);
         if (prereqs.Count > 1)
         {
             // would need several R2s of this run to land first: decide next run, once they are written
-            return Report(Rule.R2b, "multiple_prerequisites", ratingKey, file, first);
+            return Report(Rule.R2b, Reasons.MultiplePrerequisites, ratingKey, file, first);
         }
         int? prerequisite = prereqs.Count == 1 ? prereqs.Single() : null;
-        return Set(Rule.R2b, "rewatch_new_release", ratingKey, file, first, path, item.ViewCount, prerequisite);
+        return Set(Rule.R2b, Reasons.RewatchNewRelease, ratingKey, file, first, path, item.ViewCount, prerequisite);
     }
 
     private static ReconcileAction? PlanFile(PlexItem item, ShokoVideoEntry file, string? path, PlanContext ctx)
@@ -372,14 +372,14 @@ public static class ReconcilePlanner
         if (state.FidWatched(file.AniDBFileId))
             return null;
         if (!ctx.Snapshot.HasFid(file.AniDBFileId))
-            return Report(Rule.R4, "not_in_snapshot", ratingKey, file);
+            return Report(Rule.R4, Reasons.NotInSnapshot, ratingKey, file);
         var watched = state.WatchedEids();
         var watchedOfFile = file.EpisodeIds.Count(watched.Contains);
         var playsAll = ctx.History.GetValueOrDefault(ratingKey) ?? [];
         if (watchedOfFile == 0)
             return PlanR2(item, file, path, playsAll, ctx);
         if (watchedOfFile < file.EpisodeIds.Count)
-            return Report(Rule.R4, "partial_episode", ratingKey, file);
+            return Report(Rule.R4, Reasons.PartialEpisode, ratingKey, file);
         return PlanR2b(item, file, path, playsAll, ctx);
     }
 
@@ -398,7 +398,7 @@ public static class ReconcilePlanner
         // for this item, not even the Plex-only R1
         var mismatched = files.Where(f => EidMismatch(f, ctx.Snapshot)).DistinctBy(f => f.VideoId).ToList();
         if (mismatched.Count > 0)
-            return mismatched.Select(f => Report(Rule.R4, "eid_mismatch", ratingKey, f)).ToList();
+            return mismatched.Select(f => Report(Rule.R4, Reasons.EidMismatch, ratingKey, f)).ToList();
         // Unwatched means never played: viewCount 0 with a history play is an item the user un-marked, which R1 must
         // not mark again and whose play still counts for R2/R2b.
         var neverPlayed = item.ViewCount == 0 && ctx.History.GetValueOrDefault(ratingKey) is not { Count: > 0 };
@@ -406,7 +406,7 @@ public static class ReconcilePlanner
             return PlanR1(ratingKey, files.SelectMany(f => f.EpisodeIds).Distinct().Order().ToArray(), ctx.WatchState);
         var distinct = files.DistinctBy(f => f.VideoId).ToList();
         if (distinct.Count > 1)
-            return distinct.Select(f => Report(Rule.R4, "multi_version", ratingKey, f)).ToList();
+            return distinct.Select(f => Report(Rule.R4, Reasons.MultiVersion, ratingKey, f)).ToList();
         return files
             .Select(f => PlanFile(item, f, matched[f.VideoId], ctx))
             .OfType<ReconcileAction>()

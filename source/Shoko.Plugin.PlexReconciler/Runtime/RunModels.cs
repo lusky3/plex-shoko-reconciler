@@ -36,7 +36,14 @@ public sealed record RunResult(
     IReadOnlyDictionary<string, int> Counts,
     string ReportPath,
     SnapshotState Snapshot,
-    string Detail = "");
+    string Detail = "")
+{
+    /// <summary>How many outcomes of the run have this status.</summary>
+    public int Count(Status status) => Counts.GetValueOrDefault(status.Value());
+
+    /// <summary>How many of the failed outcomes failed the pre-write re-check.</summary>
+    public int ShokoChanged => Counts.GetValueOrDefault(Reasons.ShokoChanged);
+}
 
 /// <summary>A request to run, from the poll timer, a Shoko event, a Plex webhook, Tautulli or the web UI.</summary>
 /// <param name="RatingKeys"><c>null</c> or empty: a full run; otherwise scoped to these Plex items.</param>

@@ -110,7 +110,7 @@ public sealed class ReconcileRunner(
     {
         var counts = outcomes.GroupBy(o => o.Status.Value()).ToDictionary(g => g.Key, g => g.Count());
         if (shokoChanged > 0)
-            counts["shoko_changed"] = shokoChanged;
+            counts[Reasons.ShokoChanged] = shokoChanged;
         return counts;
     }
 
@@ -142,7 +142,7 @@ public sealed class ReconcileRunner(
         logger.LogWarning("run {RunId}: MyList snapshot unavailable ({Reason}), no actions planned", runId, reason);
         return new RunResult(
             runId,
-            new Dictionary<string, int> { ["snapshot_unavailable"] = 1 },
+            new Dictionary<string, int> { [Reasons.SnapshotUnavailable] = 1 },
             reportPath,
             SnapshotState.Unavailable,
             reason);
@@ -239,11 +239,11 @@ public sealed class ReconcileRunner(
             if (ledger.SeenSuccess(action.Kind, key))
                 return new Outcome(action, Status.SkippedLedger);
             if (!PrerequisiteMet(action))
-                return new Outcome(action, Status.Skipped, "prerequisite_not_applied");
+                return new Outcome(action, Status.Skipped, Reasons.PrerequisiteNotApplied);
             if (!apply)
                 return new Outcome(action, Status.DryRun);
             if (stop.IsCancellationRequested)
-                return new Outcome(action, Status.Skipped, "shutdown");
+                return new Outcome(action, Status.Skipped, Reasons.Shutdown);
             return budget <= 0 ? new Outcome(action, Status.Capped) : null;
         }
 
@@ -263,7 +263,7 @@ public sealed class ReconcileRunner(
             if (outcome.Status == Status.Skipped)
                 return outcome; // nothing was written: no cap use, no ledger row
             budget--;
-            if (outcome.Detail == "shoko_changed")
+            if (outcome.Detail == Reasons.ShokoChanged)
                 ShokoChanged++;
             outcome = outcome with { Before = AuditBefore(outcome) };
             if (pending is { } row)
@@ -303,14 +303,14 @@ public sealed class ReconcileRunner(
             try
             {
                 if (snapshots.GetVideo(fileId) is not { } current || ShokoChangedSince(action, current))
-                    return new Outcome(action, Status.Failed, "shoko_changed", ShokoAudit(null));
+                    return new Outcome(action, Status.Failed, Reasons.ShokoChanged, ShokoAudit(null));
                 if (stop.IsCancellationRequested)
-                    return new Outcome(action, Status.Skipped, "shutdown");
+                    return new Outcome(action, Status.Skipped, Reasons.Shutdown);
                 stats = watches.ReadStats(fileId);
                 if (stats.Watched)
-                    return new Outcome(action, Status.Skipped, "shoko_already_watched"); // never overwrite
+                    return new Outcome(action, Status.Skipped, Reasons.ShokoAlreadyWatched); // never overwrite
                 if (stop.IsCancellationRequested)
-                    return new Outcome(action, Status.Skipped, "shutdown");
+                    return new Outcome(action, Status.Skipped, Reasons.Shutdown);
                 await watches.WriteWatchedAsync(fileId, when, CancellationToken.None).ConfigureAwait(false);
             }
             catch (ShokoException ex)
