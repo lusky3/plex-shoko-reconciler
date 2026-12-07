@@ -163,7 +163,7 @@ public static class PxarUiEndpoints
             EffectivePollMinutes = s.EffectivePollMinutes,
             Last = last,
             // A problem read from the run history has no error text to explain.
-            Problem = last.FromHistory ? RunProblem.None : RunProblem.From(s.LastStatus, s.LastError),
+            Problem = last.FromHistory ? RunProblem.None : RunProblem.From(s.LastStatus, s.LastError, s.LastPlexFailure),
             MissingSettings = ReconcileWorker.MissingSettings(config),
         }));
     }
@@ -302,14 +302,16 @@ public static class PxarUiEndpoints
     }
 
     private static IResult PlexTvFailure(PlexException ex) => BadGateway(
-        PlexFailures.TokenRejected(ex.Message)
+        ex.Kind == PlexFailureKind.TokenRejected
             ? PxarHtmlRenderer.PlexTokenRejected()
             : PxarHtmlRenderer.PlexTvUnavailable(RetryLink("/pxar/link/servers", "Try again")));
 
-    private static IResult PlexServerFailure(PlexException ex, string plexUrl) => BadGateway(
-        PlexFailures.TokenRejected(ex.Message)
-            ? PxarHtmlRenderer.PlexTokenRejected()
-            : PxarHtmlRenderer.PlexServerUnreachable(plexUrl));
+    private static IResult PlexServerFailure(PlexException ex, string plexUrl) => BadGateway(ex.Kind switch
+    {
+        PlexFailureKind.TokenRejected => PxarHtmlRenderer.PlexTokenRejected(),
+        PlexFailureKind.Redirect => PxarHtmlRenderer.PlexServerRedirects(plexUrl),
+        _ => PxarHtmlRenderer.PlexServerUnreachable(plexUrl),
+    });
 
     private static async Task<IResult> LinkServersAsync(
         [FromServices] IReconcileSettings settings, [FromServices] IPlexOAuthClient oauth, CancellationToken ct)
@@ -372,9 +374,12 @@ public static class PxarUiEndpoints
         }
         catch (PlexException ex)
         {
-            return BadGateway(PlexFailures.TokenRejected(ex.Message)
-                ? PxarHtmlRenderer.PlexTokenRejected()
-                : PxarHtmlRenderer.AddressNotReachable(uri));
+            return BadGateway(ex.Kind switch
+            {
+                PlexFailureKind.TokenRejected => PxarHtmlRenderer.PlexTokenRejected(),
+                PlexFailureKind.Redirect => PxarHtmlRenderer.AddressRedirects(uri),
+                _ => PxarHtmlRenderer.AddressNotReachable(uri),
+            });
         }
         settings.Update(c => c.PlexUrl = uri);
         return SeeOther("/pxar/link/sections");

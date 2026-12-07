@@ -51,7 +51,8 @@ public static class PlexServiceCollectionExtensions
 
     /// <summary>
     /// Redirects are not followed: a redirect would carry the <c>X-Plex-Token</c> header to whatever host the
-    /// response names. A 3xx answer surfaces as a <see cref="PlexException"/> instead.
+    /// response names. A 3xx answer surfaces as a <see cref="PlexException"/> of kind
+    /// <see cref="PlexFailureKind.Redirect"/> instead.
     /// </summary>
     private static SocketsHttpHandler CreatePrimaryHandler() => new() { AllowAutoRedirect = false };
 }

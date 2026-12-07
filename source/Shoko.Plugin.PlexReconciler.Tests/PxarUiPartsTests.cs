@@ -87,16 +87,25 @@ public sealed class PxarUiPartsTests
     [InlineData("snapshot_unavailable", "MyList unavailable", ProblemKind.SnapshotUnavailable)]
     [InlineData("failed", "1 write(s) failed", ProblemKind.FailedWrites)]
     [InlineData("ledger_unreadable", "Ledger row 1 cannot be read", ProblemKind.LedgerUnreadable)]
-    [InlineData("error:PlexException", "Plex GET /x returned HTTP 401", ProblemKind.PlexTokenRejected)]
-    [InlineData("error:PlexException", "Plex GET /x timed out", ProblemKind.PlexUnreachable)]
-    [InlineData("error:PlexException", "Plex GET /x failed: SocketException", ProblemKind.PlexUnreachable)]
-    [InlineData("error:PlexException", "plex.tv GET api/v2/resources failed (HttpRequestException)", ProblemKind.PlexUnreachable)]
-    [InlineData("error:PlexException", "Plex GET /x failed: missing Plex URL", ProblemKind.PlexError)]
-    [InlineData("error:PlexException", "Plex GET /x returned HTTP 503", ProblemKind.PlexError)]
+    [InlineData("error:PlexException", "any text", ProblemKind.PlexError)]
     [InlineData("error:LedgerUnavailableException", "the ledger is unavailable: locked (SQLite error 5)", ProblemKind.LedgerUnavailable)]
     [InlineData("error:InvalidOperationException", "InvalidOperationException", ProblemKind.Unexpected)]
     public void TheLastStatusIsSortedIntoAProblemThePageCanExplain(string? status, string? error, ProblemKind expected) =>
         Assert.Equal(expected, RunProblem.From(status, error).Kind);
+
+    // The kind comes from the exception, never from its text: the text below would read as a timeout.
+    [Theory]
+    [InlineData(PlexFailureKind.TokenRejected, ProblemKind.PlexTokenRejected)]
+    [InlineData(PlexFailureKind.NoAnswer, ProblemKind.PlexUnreachable)]
+    [InlineData(PlexFailureKind.Redirect, ProblemKind.PlexRedirect)]
+    [InlineData(PlexFailureKind.Other, ProblemKind.PlexError)]
+    [InlineData(null, ProblemKind.PlexError)]
+    public void APlexFailureIsSortedByItsKindNotItsText(PlexFailureKind? kind, ProblemKind expected)
+    {
+        var problem = RunProblem.From("error:PlexException", "Plex GET /x returned HTTP 401 timed out", kind);
+        Assert.Equal(expected, problem.Kind);
+        Assert.True(problem.IsPlex);
+    }
 
     [Fact]
     public void AnUnexpectedFailureWithoutTextShowsItsStatus() =>
@@ -214,7 +223,7 @@ public sealed class PxarUiPartsTests
     {
         var handler = new StubHandler(_ => throw new HttpRequestException("connection refused"));
         var ex = await Assert.ThrowsAsync<PlexException>(() => Probe(handler, out _).ProbeAsync("http://candidate:32400", Ct));
-        Assert.Equal(ProblemKind.PlexUnreachable, PlexFailures.Classify(ex.Message));
+        Assert.Equal(PlexFailureKind.NoAnswer, ex.Kind);
     }
 
     [Fact]

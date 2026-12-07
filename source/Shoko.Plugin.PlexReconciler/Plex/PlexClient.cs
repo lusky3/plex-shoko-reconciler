@@ -261,7 +261,7 @@ public sealed class PlexClient : IPlexClient
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
-            throw new PlexException($"Plex GET {path} timed out", ex);
+            throw new PlexException($"Plex GET {path} timed out", ex, PlexFailureKind.NoAnswer);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
@@ -303,7 +303,7 @@ public sealed class PlexClient : IPlexClient
         }
         catch (OperationCanceledException ex) when (!callerToken.IsCancellationRequested)
         {
-            throw new PlexException($"Plex GET {path} timed out", ex);
+            throw new PlexException($"Plex GET {path} timed out", ex, PlexFailureKind.NoAnswer);
         }
         catch (HttpRequestException ex)
         {
@@ -314,7 +314,13 @@ public sealed class PlexClient : IPlexClient
         {
             var statusCode = (int)response.StatusCode;
             response.Dispose();
-            throw new PlexException($"Plex GET {path} returned HTTP {statusCode.ToString(CultureInfo.InvariantCulture)}");
+            var kind = PlexException.KindOf(statusCode);
+            var message = $"Plex GET {path} returned HTTP {statusCode.ToString(CultureInfo.InvariantCulture)}";
+            // The Location value is left out: it is another host's address and may carry a query.
+            if (kind == PlexFailureKind.Redirect)
+                message += ": the Plex URL redirects to another address, and the Plex token is not sent along a redirect. "
+                    + "Set the Plex URL to the server's final address.";
+            throw new PlexException(message, kind: kind, statusCode: statusCode);
         }
 
         return response;
@@ -551,5 +557,5 @@ public sealed class PlexClient : IPlexClient
     // The transport exception is not attached: its message is written by the HTTP stack and may quote request
     // details, and PlexException.ToString() must stay free of them.
     private static PlexException TransportFailure(string path, Exception ex) =>
-        new($"Plex GET {path} failed: {ex.GetType().Name}");
+        new($"Plex GET {path} failed: {ex.GetType().Name}", kind: PlexFailureKind.NoAnswer);
 }

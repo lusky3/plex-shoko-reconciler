@@ -11,7 +11,8 @@ public sealed record PlexPin(long PinId, string Code, string AuthUrl)
 }
 
 /// <summary>plex.tv no longer knows the PIN: it expired or was never approved in time. A new PIN is needed.</summary>
-public sealed class PlexPinExpiredException(string message, Exception? inner = null) : PlexException(message, inner);
+public sealed class PlexPinExpiredException(string message, Exception? inner = null)
+    : PlexException(message, inner, statusCode: 404);
 
 /// <summary>One address a Plex server answers on.</summary>
 public sealed record PlexServerConnection(string Uri, bool Local);

@@ -228,6 +228,21 @@ public static class PxarHtmlRenderer
         NavPage.Status,
         Link("/pxar/link/servers", "Pick a different address"), BackToStatus);
 
+    /// <summary>Why a redirect is a dead end, in the words every page about it uses.</summary>
+    private const string RedirectNotFollowed = "The Plex token is not sent along a redirect.";
+
+    public static string PlexServerRedirects(string plexUrl) => Message(
+        "Plex URL redirects",
+        $"The Plex URL {plexUrl} redirects to another address. {RedirectNotFollowed} Choose the address the server answers on itself.",
+        NavPage.Status,
+        Link("/pxar/link/servers", "Choose a server"), BackToStatus);
+
+    public static string AddressRedirects(string uri) => Message(
+        "Plex URL redirects",
+        $"{uri} redirects to another address. {RedirectNotFollowed} The address was not saved.",
+        NavPage.Status,
+        Link("/pxar/link/servers", "Pick a different address"), BackToStatus);
+
     public static string LedgerUnavailable(string cause) => Message(
         "Ledger unavailable",
         $"The ledger file could not be opened ({cause}). No run will write until it can. Shoko's log has the details.",
@@ -382,6 +397,9 @@ public static class PxarHtmlRenderer
                 Markup.Text("Plex rejected the stored token. Unlink and link with Plex again. ") + Link("/pxar/link/unlink", "Unlink Plex..."),
             ProblemKind.PlexUnreachable =>
                 Markup.Text($"Plex did not answer at {v.PlexUrl}. ") + Link("/pxar/link/servers", "Choose a server"),
+            ProblemKind.PlexRedirect =>
+                Markup.Text($"The Plex URL {v.PlexUrl} redirects to another address. {RedirectNotFollowed} Choose the address the server answers on itself. ")
+                + Link("/pxar/link/servers", "Choose a server"),
             ProblemKind.PlexError => Markup.Text("Plex answered with an error: " + p.Detail),
             ProblemKind.LedgerUnavailable =>
                 Markup.Text($"The ledger file could not be opened ({p.Detail}). No run will write until it can. Shoko's log has the details."),

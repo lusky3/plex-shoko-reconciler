@@ -612,6 +612,7 @@ public sealed class PlexClientTests
             MakeClient(handler).GetSectionsAsync(TestContext.Current.CancellationToken));
 
         Assert.Equal("Plex GET /library/sections returned HTTP 403", ex.Message);
+        Assert.Equal((PlexFailureKind.Other, 403), (ex.Kind, ex.StatusCode));
         Assert.DoesNotContain(Token, ex.Message);
     }
 
@@ -687,6 +688,7 @@ public sealed class PlexClientTests
             MakeClient(handler).MarkPlayedAsync("1", TestContext.Current.CancellationToken));
 
         Assert.Equal("Plex GET /:/scrobble returned HTTP 401", ex.Message);
+        Assert.Equal((PlexFailureKind.TokenRejected, 401), (ex.Kind, ex.StatusCode));
         Assert.DoesNotContain(Token, ex.Message);
         Assert.DoesNotContain(Token, ex.ToString());
     }
@@ -724,6 +726,7 @@ public sealed class PlexClientTests
             MakeClient(handler).MarkPlayedAsync("1", TestContext.Current.CancellationToken));
 
         Assert.Equal("Plex GET /:/scrobble failed: HttpRequestException", ex.Message);
+        Assert.Equal((PlexFailureKind.NoAnswer, (int?)null), (ex.Kind, ex.StatusCode));
         Assert.DoesNotContain(Token, ex.Message);
         Assert.DoesNotContain(Token, ex.ToString());
     }
@@ -826,6 +829,7 @@ public sealed class PlexClientTests
         var ex = await Assert.ThrowsAsync<PlexException>(() =>
             client.MarkPlayedAsync("100", TestContext.Current.CancellationToken));
         Assert.Equal("Plex GET /:/scrobble timed out", ex.Message);
+        Assert.Equal(PlexFailureKind.NoAnswer, ex.Kind);
         Assert.IsAssignableFrom<OperationCanceledException>(ex.InnerException);
     }
 
@@ -913,7 +917,12 @@ public sealed class PlexClientTests
         var ex = await Assert.ThrowsAsync<PlexException>(() =>
             MakeClient(handler).GetSectionsAsync(TestContext.Current.CancellationToken));
 
-        Assert.Equal($"Plex GET /library/sections returned HTTP {code}", ex.Message);
+        Assert.Equal(
+            $"Plex GET /library/sections returned HTTP {code}: the Plex URL redirects to another address, and the Plex token is "
+            + "not sent along a redirect. Set the Plex URL to the server's final address.",
+            ex.Message);
+        Assert.DoesNotContain("elsewhere.example", ex.ToString());
+        Assert.Equal((PlexFailureKind.Redirect, code), (ex.Kind, ex.StatusCode));
         Assert.Single(handler.Requests);
     }
 
@@ -929,7 +938,8 @@ public sealed class PlexClientTests
         var ex = await Assert.ThrowsAsync<PlexException>(() =>
             plex.GetSectionsAsync(TestContext.Current.CancellationToken));
 
-        Assert.Equal("Plex GET /library/sections returned HTTP 302", ex.Message);
+        Assert.StartsWith("Plex GET /library/sections returned HTTP 302: the Plex URL redirects", ex.Message);
+        Assert.Equal(PlexFailureKind.Redirect, ex.Kind);
         var head = Assert.Single(server.RequestHeads);
         Assert.StartsWith("GET /library/sections ", head);
     }

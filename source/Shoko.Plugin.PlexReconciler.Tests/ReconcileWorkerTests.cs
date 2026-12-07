@@ -488,7 +488,7 @@ public sealed class ReconcileWorkerTests : IDisposable
     [Fact]
     public async Task APlexFailureIsCountedLoggedWithTheExceptionAndKeepsItsMessage()
     {
-        var failure = new PlexException("Plex answered 503 for /library/sections/4/all");
+        var failure = new PlexException("Plex answered 503 for /library/sections/4/all", kind: PlexFailureKind.NoAnswer);
         _plex.Throw = failure;
         var worker = Worker();
 
@@ -498,6 +498,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Equal(1, status.ConsecutiveFailures);
         Assert.Equal("error:PlexException", status.LastStatus);
         Assert.Equal("Plex answered 503 for /library/sections/4/all", status.LastError);
+        Assert.Equal(PlexFailureKind.NoAnswer, status.LastPlexFailure);
         Assert.Null(status.RunStartedAt);
         var entry = Assert.Single(_log.Entries, e => e.Level == LogLevel.Error);
         Assert.Same(failure, entry.Exception);
@@ -514,6 +515,7 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         Assert.Equal("error:InvalidOperationException", worker.Status.LastStatus);
         Assert.Equal("InvalidOperationException", worker.Status.LastError);
+        Assert.Null(worker.Status.LastPlexFailure);
     }
 
     [Fact]

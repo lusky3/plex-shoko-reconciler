@@ -239,7 +239,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     public async Task LinkErrorPagesEscapeTheServerAddress()
     {
         _config.PlexUrl = "http://plex:32400/\"<b>";
-        _plex.Throw = new PlexException("Plex GET /library/sections timed out");
+        _plex.Throw = new PlexException("Plex GET /library/sections timed out", kind: PlexFailureKind.NoAnswer);
         var unreachable = await Body(await Send(HttpMethod.Get, "/pxar/link/sections"));
         Assert.DoesNotContain("<b>", unreachable);
         Assert.Contains("http://plex:32400/&quot;&lt;b&gt;", unreachable);
@@ -1010,15 +1010,16 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Theory]
-    [InlineData("error:PlexException", "Plex GET /library/sections/4/all returned HTTP 401", "Plex rejected the stored token. Unlink and link with Plex again.")]
-    [InlineData("error:PlexException", "Plex GET /library/sections/4/all timed out", "Plex did not answer at http://plex:32400.")]
-    [InlineData("error:PlexException", "Plex GET /library/sections/4/all failed: HttpRequestException", "Plex did not answer at http://plex:32400.")]
-    [InlineData("error:PlexException", "Plex GET /library/sections/4/all returned HTTP 500", "Plex answered with an error: Plex GET /library/sections/4/all returned HTTP 500")]
-    [InlineData("error:LedgerUnavailableException", "the ledger is unavailable: corrupt (SQLite error 26)", "The ledger file could not be opened (the ledger is unavailable: corrupt (SQLite error 26)). No run will write until it can.")]
-    [InlineData("error:InvalidOperationException", "InvalidOperationException", "The run stopped on an unexpected error (InvalidOperationException). Shoko's log has the details.")]
-    public async Task AFailedRunIsExplainedAndShowsNoStaleCounts(string status, string error, string expected)
+    [InlineData("error:PlexException", "Plex GET /library/sections/4/all returned HTTP 401", PlexFailureKind.TokenRejected, "Plex rejected the stored token. Unlink and link with Plex again.")]
+    [InlineData("error:PlexException", "Plex GET /library/sections/4/all timed out", PlexFailureKind.NoAnswer, "Plex did not answer at http://plex:32400.")]
+    [InlineData("error:PlexException", "Plex GET /library/sections/4/all returned HTTP 301", PlexFailureKind.Redirect, "The Plex URL http://plex:32400 redirects to another address.")]
+    [InlineData("error:PlexException", "Plex GET /library/sections/4/all returned HTTP 500", PlexFailureKind.Other, "Plex answered with an error: Plex GET /library/sections/4/all returned HTTP 500")]
+    [InlineData("error:PlexException", "Plex GET /library/sections/4/all returned HTTP 401", null, "Plex answered with an error: Plex GET /library/sections/4/all returned HTTP 401")]
+    [InlineData("error:LedgerUnavailableException", "the ledger is unavailable: corrupt (SQLite error 26)", null, "The ledger file could not be opened (the ledger is unavailable: corrupt (SQLite error 26)). No run will write until it can.")]
+    [InlineData("error:InvalidOperationException", "InvalidOperationException", null, "The run stopped on an unexpected error (InvalidOperationException). Shoko's log has the details.")]
+    public async Task AFailedRunIsExplainedAndShowsNoStaleCounts(string status, string error, PlexFailureKind? kind, string expected)
     {
-        _worker.Update(s => s with { LastRunAt = Start, LastStatus = status, LastError = error, LastRun = null, ConsecutiveFailures = 1 });
+        _worker.Update(s => s with { LastRunAt = Start, LastStatus = status, LastError = error, LastPlexFailure = kind, LastRun = null, ConsecutiveFailures = 1 });
         var page = await Get("/pxar");
         Assert.Contains(WebUtility.HtmlEncode(expected), page);
         Assert.Contains("<th scope=\"row\">Last run counts</th><td>none (run failed)</td>", page);
@@ -1028,17 +1029,23 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task APlexFailureIsShownInThePlexSectionWithItsNextStep()
     {
-        _worker.Update(s => s with { LastRunAt = Start, LastStatus = "error:PlexException", LastError = "Plex GET /x returned HTTP 401" });
+        _worker.Update(s => s with { LastRunAt = Start, LastStatus = "error:PlexException", LastError = "Plex GET /x returned HTTP 401", LastPlexFailure = PlexFailureKind.TokenRejected });
         var page = await Get("/pxar");
         var plex = page[page.IndexOf("<h2>Plex</h2>", StringComparison.Ordinal)..page.IndexOf("<h2>AniDB MyList</h2>", StringComparison.Ordinal)];
         Assert.Contains("Plex rejected the stored token.", plex);
         Assert.Contains("href=\"/pxar/link/unlink\"", plex);
 
-        _worker.Update(s => s with { LastError = "Plex GET /x timed out" });
+        _worker.Update(s => s with { LastError = "Plex GET /x timed out", LastPlexFailure = PlexFailureKind.NoAnswer });
         page = await Get("/pxar");
         plex = page[page.IndexOf("<h2>Plex</h2>", StringComparison.Ordinal)..page.IndexOf("<h2>AniDB MyList</h2>", StringComparison.Ordinal)];
         Assert.Contains("Plex did not answer at http://plex:32400.", plex);
         Assert.Contains("href=\"/pxar/link/servers\"", plex);
+
+        _worker.Update(s => s with { LastError = "Plex GET /x returned HTTP 301: redirects", LastPlexFailure = PlexFailureKind.Redirect });
+        page = await Get("/pxar");
+        plex = page[page.IndexOf("<h2>Plex</h2>", StringComparison.Ordinal)..page.IndexOf("<h2>AniDB MyList</h2>", StringComparison.Ordinal)];
+        Assert.Contains("The Plex URL http://plex:32400 redirects to another address.", plex);
+        Assert.Contains("<a href=\"/pxar/link/servers\">Choose a server</a>", plex);
     }
 
     [Fact]
@@ -1351,8 +1358,24 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
             Assert.DoesNotContain("plex.tv did not respond", page);
         }
 
-        _plex.Throw = new PlexException("Plex GET /library/sections returned HTTP 401");
+        _plex.Throw = new PlexException("Plex GET /library/sections returned HTTP 401", kind: PlexFailureKind.TokenRejected);
         Assert.Contains("Plex rejected the stored token.", await Body(await Send(HttpMethod.Get, "/pxar/link/sections")));
+    }
+
+    [Fact]
+    public async Task ARedirectingPlexUrlSaysSoAndPointsAtTheServerPicker()
+    {
+        _plex.Throw = new PlexException("Plex GET /library/sections returned HTTP 301", kind: PlexFailureKind.Redirect, statusCode: 301);
+        var r = await Send(HttpMethod.Get, "/pxar/link/sections");
+        Assert.Equal(HttpStatusCode.BadGateway, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("The Plex URL http://plex:32400 redirects to another address.", page);
+        Assert.Contains("<a href=\"/pxar/link/servers\">Choose a server</a>", page);
+
+        _probe.Throw = _plex.Throw;
+        var refused = await Body(await Post("/pxar/link/server", ("uri", "http://plex:32400")));
+        Assert.Contains("http://plex:32400 redirects to another address.", refused);
+        Assert.Contains("The address was not saved.", refused);
     }
 
     [Fact]

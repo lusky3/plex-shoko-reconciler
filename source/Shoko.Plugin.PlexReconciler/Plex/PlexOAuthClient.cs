@@ -135,17 +135,18 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
             using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var message = $"{label} failed with HTTP {((int)response.StatusCode).ToString(CultureInfo.InvariantCulture)}";
+                var status = (int)response.StatusCode;
+                var message = $"{label} failed with HTTP {status.ToString(CultureInfo.InvariantCulture)}";
                 throw response.StatusCode == HttpStatusCode.NotFound && notFound is not null
                     ? notFound(message)
-                    : new PlexException(message);
+                    : new PlexException(message, kind: PlexException.KindOf(status), statusCode: status);
             }
             await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             return await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
-            throw new PlexException($"{label} failed ({ex.GetType().Name})", ex);
+            throw new PlexException($"{label} failed ({ex.GetType().Name})", ex, PlexFailureKind.NoAnswer);
         }
         catch (JsonException ex)
         {
@@ -153,7 +154,7 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
-            throw new PlexException($"{label} timed out", ex);
+            throw new PlexException($"{label} timed out", ex, PlexFailureKind.NoAnswer);
         }
     }
 }

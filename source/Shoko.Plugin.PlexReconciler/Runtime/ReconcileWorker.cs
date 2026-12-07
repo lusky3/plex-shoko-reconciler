@@ -344,7 +344,7 @@ public sealed class ReconcileWorker(
             var type = ex.GetType().Name;
             // Only these exception types promise a message without secrets or paths.
             var safe = ex is PlexException or ShokoException or LedgerUnavailableException;
-            Finish(null, WorkerStatus.ErrorPrefix + type, safe ? ex.Message : type, failed: true);
+            Finish(null, WorkerStatus.ErrorPrefix + type, safe ? ex.Message : type, failed: true, (ex as PlexException)?.Kind);
             logger.LogError(ex, "run from {Source} failed", request.Source);
         }
     }
@@ -357,7 +357,7 @@ public sealed class ReconcileWorker(
     }
 
     /// <summary>Records the end of one attempt as a whole, so the time, result and status always describe the same run.</summary>
-    private void Finish(RunResult? result, string status, string? error, bool failed)
+    private void Finish(RunResult? result, string status, string? error, bool failed, PlexFailureKind? plexFailure = null)
     {
         var now = _clock.GetUtcNow();
         Update(s => s with
@@ -367,6 +367,7 @@ public sealed class ReconcileWorker(
             ConsecutiveFailures = failed ? s.ConsecutiveFailures + 1 : 0,
             LastStatus = status,
             LastError = error,
+            LastPlexFailure = plexFailure,
             Heartbeat = now,
             RunStartedAt = null,
             ActiveApply = null,
@@ -393,6 +394,7 @@ public sealed class ReconcileWorker(
 /// The poll interval the loop started with (0: polling off); <c>null</c> before the loop starts. A later change to
 /// <c>PollMinutes</c> only applies after a restart.
 /// </param>
+/// <param name="LastPlexFailure">The kind of Plex failure that ended the last attempt; <c>null</c> when it ended any other way.</param>
 public sealed record WorkerStatus(
     RunResult? LastRun,
     DateTimeOffset? LastRunAt,
@@ -406,7 +408,8 @@ public sealed record WorkerStatus(
     bool? ActiveApply = null,
     string? ActiveSource = null,
     int QueuedRequests = 0,
-    int? EffectivePollMinutes = null)
+    int? EffectivePollMinutes = null,
+    PlexFailureKind? LastPlexFailure = null)
 {
     /// <summary>The <see cref="LastStatus"/> of an attempt skipped because Plex is not set up yet.</summary>
     public const string NotConfigured = "not_configured";

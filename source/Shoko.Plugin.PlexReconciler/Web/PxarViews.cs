@@ -19,6 +19,7 @@ public enum ProblemKind
     None,
     PlexTokenRejected,
     PlexUnreachable,
+    PlexRedirect,
     PlexError,
     NotConfigured,
     LedgerUnavailable,
@@ -33,10 +34,12 @@ public sealed record RunProblem(ProblemKind Kind, string Detail)
 {
     public static readonly RunProblem None = new(ProblemKind.None, "");
 
-    public bool IsPlex => Kind is ProblemKind.PlexTokenRejected or ProblemKind.PlexUnreachable or ProblemKind.PlexError;
+    public bool IsPlex =>
+        Kind is ProblemKind.PlexTokenRejected or ProblemKind.PlexUnreachable or ProblemKind.PlexRedirect or ProblemKind.PlexError;
 
     /// <summary>Sorts the worker's last status and error into the cases the page has words for.</summary>
-    public static RunProblem From(string? lastStatus, string? lastError)
+    /// <param name="plexFailure">The kind the worker recorded for a Plex failure.</param>
+    public static RunProblem From(string? lastStatus, string? lastError, PlexFailureKind? plexFailure = null)
     {
         var detail = lastError ?? "";
         return lastStatus switch
@@ -46,30 +49,23 @@ public sealed record RunProblem(ProblemKind Kind, string Detail)
             WorkerStatus.SnapshotUnavailable => new(ProblemKind.SnapshotUnavailable, detail),
             WorkerStatus.Failed => new(ProblemKind.FailedWrites, detail),
             WorkerStatus.LedgerUnreadable => new(ProblemKind.LedgerUnreadable, detail),
-            WorkerStatus.ErrorPrefix + nameof(PlexException) => new(PlexFailures.Classify(detail), detail),
+            WorkerStatus.ErrorPrefix + nameof(PlexException) => new(PlexFailures.Classify(plexFailure), detail),
             WorkerStatus.ErrorPrefix + nameof(LedgerUnavailableException) => new(ProblemKind.LedgerUnavailable, detail),
             _ => new(ProblemKind.Unexpected, detail.Length > 0 ? detail : lastStatus),
         };
     }
 }
 
-/// <summary>
-/// Reads the kind of a Plex failure from its message. <see cref="PlexException"/> carries no status code, and its
-/// messages have a fixed form (<c>... returned HTTP 401</c>, <c>... timed out</c>, <c>... failed: SomeException</c>).
-/// </summary>
+/// <summary>The page's case for each kind of Plex failure.</summary>
 public static class PlexFailures
 {
-    public static bool TokenRejected(string message) => message.Contains("HTTP 401", StringComparison.Ordinal);
-
-    public static bool NoAnswer(string message) =>
-        message.EndsWith(" timed out", StringComparison.Ordinal)
-        || (message.EndsWith("Exception", StringComparison.Ordinal) && message.Contains(" failed: ", StringComparison.Ordinal))
-        || (message.EndsWith("Exception)", StringComparison.Ordinal) && message.Contains(" failed (", StringComparison.Ordinal));
-
-    public static ProblemKind Classify(string message) =>
-        TokenRejected(message) ? ProblemKind.PlexTokenRejected
-        : NoAnswer(message) ? ProblemKind.PlexUnreachable
-        : ProblemKind.PlexError;
+    public static ProblemKind Classify(PlexFailureKind? kind) => kind switch
+    {
+        PlexFailureKind.TokenRejected => ProblemKind.PlexTokenRejected,
+        PlexFailureKind.NoAnswer => ProblemKind.PlexUnreachable,
+        PlexFailureKind.Redirect => ProblemKind.PlexRedirect,
+        _ => ProblemKind.PlexError,
+    };
 }
 
 /// <summary>The last attempt as the status page shows it: from the worker, or from the newest report after a restart.</summary>

@@ -202,6 +202,7 @@ public sealed class PlexOAuthClientTests
             () => client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken));
         Assert.DoesNotContain("secret-token", ex.Message);
         Assert.Contains("401", ex.Message);
+        Assert.Equal((PlexFailureKind.TokenRejected, 401), (ex.Kind, ex.StatusCode));
     }
 
     [Fact]
@@ -223,6 +224,7 @@ public sealed class PlexOAuthClientTests
         var ex = await Assert.ThrowsAsync<PlexException>(
             () => client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken));
         Assert.Equal("plex.tv GET api/v2/resources failed with HTTP 302", ex.Message);
+        Assert.Equal((PlexFailureKind.Redirect, 302), (ex.Kind, ex.StatusCode));
         Assert.Single(handler.Requests);
     }
 
