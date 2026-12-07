@@ -6,8 +6,11 @@ namespace Shoko.Plugin.PlexReconciler.Shoko;
 public sealed class ShokoException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>Everything one run reads from Shoko: its files and the AniDB MyList index.</summary>
-/// <param name="FetchedAt">When the MyList was obtained; <c>null</c> when it never was (empty or unknown).</param>
-/// <param name="Fresh">Whether the MyList is recent enough for R2/R2b writes.</param>
+/// <param name="FetchedAt">
+/// When this run read a non-empty MyList from Shoko; <c>null</c> for an empty one. Not the time Shoko fetched it from
+/// AniDB, which Shoko does not expose.
+/// </param>
+/// <param name="Fresh">Whether the MyList may drive R2/R2b writes.</param>
 public sealed record ShokoSnapshot(
     IReadOnlyList<ShokoVideoEntry> Files,
     MyListIndex Index,

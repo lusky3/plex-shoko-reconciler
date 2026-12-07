@@ -13,11 +13,10 @@ namespace Shoko.Plugin.PlexReconciler.Shoko;
 /// <see cref="IVideoService"/> + <see cref="IMylistService"/> adapter (SPEC 5.1): Shoko's files as
 /// <see cref="ShokoVideoEntry"/>s and its AniDB MyList as a <see cref="MyListIndex"/>.
 /// <para>
-/// <c>IMylistService</c> exposes no "last fetched" time. <c>GetEntriesAsync(Auto)</c> serves Shoko's cache while Shoko
-/// considers it fresh and refetches from AniDB otherwise, so the time of a successful, non-empty read is the freshness
-/// reference; an empty MyList counts as never fetched (stale). The age is still checked against
-/// <c>SnapshotMaxAgeHours</c> through <see cref="SnapshotFreshness"/>, so a source that reports an older time gates
-/// R2/R2b without further changes here.
+/// Freshness is coarser than SPEC 5.1 asks for: a non-empty MyList counts as fresh and an empty one as stale.
+/// <c>IMylistService</c> exposes no "last fetched" time, so the age of Shoko's cache is unknown and is taken as zero
+/// (<c>GetEntriesAsync(Auto)</c> refetches from AniDB when Shoko itself considers its cache old). Until Shoko exposes
+/// a fetch time, no valid <c>SnapshotMaxAgeHours</c> (1 or more) changes the outcome.
 /// </para>
 /// </summary>
 public sealed class ShokoSnapshotReader(
@@ -40,11 +39,15 @@ public sealed class ShokoSnapshotReader(
 
         var now = time.GetUtcNow();
         DateTimeOffset? fetchedAt = entries.Count == 0 ? null : now;
-        var maxAge = TimeSpan.FromHours(settings.Current.SnapshotMaxAgeHours);
-        var fresh = fetchedAt is { } at && SnapshotFreshness.IsFresh(now - at, maxAge);
+        var fresh = fetchedAt is { } at && SnapshotFreshness.IsFresh(now - at, MaxAge(settings.Current.SnapshotMaxAgeHours));
         var files = videos.GetAllVideos().Select(ToEntry).ToList();
         return new ShokoSnapshot(files, new MyListIndex(entries.Select(ToSnapshotEntry)), fetchedAt, fresh);
     }
+
+    /// <summary>Capped at a century: <see cref="TimeSpan.FromHours(double)"/> overflows on a very large setting.</summary>
+    internal static TimeSpan MaxAge(int hours) => TimeSpan.FromHours(Math.Min(hours, MaxAgeCapHours));
+
+    private const int MaxAgeCapHours = 24 * 365 * 100;
 
     public ShokoVideoEntry? GetVideo(int videoId) => videos.GetVideoByID(videoId) is { } video ? ToEntry(video) : null;
 
