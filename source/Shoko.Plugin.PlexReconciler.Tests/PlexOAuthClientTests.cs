@@ -141,6 +141,18 @@ public sealed class PlexOAuthClientTests
     }
 
     [Fact]
+    public async Task AHandBuiltHttpClientIsLeftUnchangedAndStillReachesPlexTv()
+    {
+        var handler = new StubHandler(_ => (HttpStatusCode.OK, """{"id":1,"code":"C"}"""));
+        using var http = new HttpClient(handler);
+
+        await new PlexOAuthClient(http).StartPinAsync("cid", TestContext.Current.CancellationToken);
+
+        Assert.Null(http.BaseAddress);
+        Assert.Equal("plex.tv", Assert.Single(handler.Requests).RequestUri!.Host);
+    }
+
+    [Fact]
     public async Task RedirectResponsesThrowWithTheStatus()
     {
         var (client, handler) = Make("", HttpStatusCode.Found);

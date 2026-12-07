@@ -764,27 +764,47 @@ public sealed class PlexClientTests
     [Fact]
     public async Task WriteTimeoutIsEnforcedSeparatelyFromReadTimeout()
     {
+        var writeTimeout = TimeSpan.FromMilliseconds(50);
         var handler = new FakeHttpMessageHandler(async (req, ct) =>
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(150), ct);
-            return req.RequestUri!.AbsolutePath == "/library/sections"
-                ? JsonResponse("""{"MediaContainer": {"Directory": []}}""")
-                : new HttpResponseMessage(HttpStatusCode.OK);
+            if (req.RequestUri!.AbsolutePath == "/library/sections")
+            {
+                // Longer than the write timeout: the read below only succeeds if that timeout is not applied to it.
+                await Task.Delay(writeTimeout * 4, ct);
+                return JsonResponse("""{"MediaContainer": {"Directory": []}}""");
+            }
+
+            // The write never answers, so only its timeout can end it.
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
         });
 
-        var client = MakeClient(
-            handler,
-            readTimeout: TimeSpan.FromSeconds(2),
-            writeTimeout: TimeSpan.FromMilliseconds(50));
+        var client = MakeClient(handler, readTimeout: TimeSpan.FromMinutes(5), writeTimeout: writeTimeout);
 
-        // Read succeeds under the 2s read timeout even though delay exceeds the 50ms write timeout.
         var sections = await client.GetSectionsAsync(TestContext.Current.CancellationToken);
         Assert.Empty(sections);
 
-        // Write times out under the 50ms write timeout and surfaces as PlexException.
         var ex = await Assert.ThrowsAsync<PlexException>(() =>
             client.MarkPlayedAsync("100", TestContext.Current.CancellationToken));
-        Assert.Contains("timed out", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Plex GET /:/scrobble timed out", ex.Message);
+        Assert.IsAssignableFrom<OperationCanceledException>(ex.InnerException);
+    }
+
+    [Fact]
+    public async Task MalformedBodyKeepsTheParserExceptionAsInner()
+    {
+        var handler = new FakeHttpMessageHandler(
+            JsonResponse("""{"MediaContainer": {"Metadata": [{"ratingKey": "1", "viewCount": "two"}]}}"""),
+            JsonResponse("{invalid json"));
+        var client = MakeClient(handler);
+
+        var shape = await Assert.ThrowsAsync<PlexException>(() =>
+            client.ListEpisodesAsync(4, TestContext.Current.CancellationToken));
+        var syntax = await Assert.ThrowsAsync<PlexException>(() =>
+            client.ListEpisodesAsync(4, TestContext.Current.CancellationToken));
+
+        Assert.IsType<FormatException>(shape.InnerException);
+        Assert.IsAssignableFrom<JsonException>(syntax.InnerException);
     }
 
     [Fact]

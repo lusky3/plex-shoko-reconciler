@@ -19,7 +19,6 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
     {
         ArgumentNullException.ThrowIfNull(http);
         _http = http;
-        _http.BaseAddress ??= BaseAddress;
     }
 
     /// <summary>The page the user opens to approve a PIN.</summary>
@@ -97,15 +96,14 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
     private static bool IsOwned(JsonElement resource) =>
         resource.TryGetProperty("owned", out var owned) && owned.ValueKind == JsonValueKind.True;
 
-    private static bool HasNewline(string value) => value.Contains('\r') || value.Contains('\n');
-
     private async Task<JsonDocument> SendAsync(
         HttpMethod method, string path, string clientId, string? token, CancellationToken ct)
     {
         var label = $"plex.tv {method.Method} {path.Split('?')[0]}";
-        if (HasNewline(clientId) || (token is not null && HasNewline(token)))
+        if (PlexHeaders.HasNewline(clientId) || (token is not null && PlexHeaders.HasNewline(token)))
             throw new PlexException($"{label} failed: invalid client identifier or token");
-        using var request = new HttpRequestMessage(method, path);
+        // The registered client already points at plex.tv; one built by hand may have no base address.
+        using var request = new HttpRequestMessage(method, new Uri(_http.BaseAddress ?? BaseAddress, path));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.TryAddWithoutValidation("X-Plex-Product", Product);
         request.Headers.TryAddWithoutValidation("X-Plex-Client-Identifier", clientId);

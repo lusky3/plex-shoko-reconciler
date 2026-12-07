@@ -7,8 +7,9 @@ public static class PlexServiceCollectionExtensions
 {
     /// <summary>
     /// Registers the named <see cref="HttpClient"/> (<see cref="PlexClient.HttpClientName"/>) with an infinite client
-    /// timeout so <see cref="PlexClient"/> enforces separate per-request read (60s) and write (25s) timeouts, and
-    /// registers <see cref="IPlexClient"/> backed by <see cref="IHttpClientFactory"/>.
+    /// timeout so <see cref="PlexClient"/> enforces its own per-request timeouts
+    /// (<see cref="PlexClient.DefaultReadTimeout"/> and <see cref="PlexClient.DefaultWriteTimeout"/>), and registers
+    /// <see cref="IPlexClient"/> backed by <see cref="IHttpClientFactory"/>.
     /// </summary>
     public static IHttpClientBuilder AddPlexClient(this IServiceCollection services)
     {
