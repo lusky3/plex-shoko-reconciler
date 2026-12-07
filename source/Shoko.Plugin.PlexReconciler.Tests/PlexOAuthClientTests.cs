@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using Microsoft.Extensions.DependencyInjection;
 using Shoko.Plugin.PlexReconciler.Plex;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
@@ -137,6 +138,33 @@ public sealed class PlexOAuthClientTests
             () => client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken));
         Assert.DoesNotContain("secret-token", ex.Message);
         Assert.Contains("401", ex.Message);
+    }
+
+    [Fact]
+    public async Task RedirectResponsesThrowWithTheStatus()
+    {
+        var (client, handler) = Make("", HttpStatusCode.Found);
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken));
+        Assert.Equal("plex.tv GET api/v2/resources failed with HTTP 302", ex.Message);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task RegisteredClientDoesNotFollowRedirectsSoTheTokenStaysWithPlexTv()
+    {
+        await using var server = new RedirectingServer();
+        var services = new ServiceCollection();
+        services.AddPlexOAuthClient().ConfigureHttpClient(http => http.BaseAddress = new Uri(server.BaseUrl + "/"));
+        await using var provider = services.BuildServiceProvider();
+        var client = provider.GetRequiredService<IPlexOAuthClient>();
+
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken));
+
+        Assert.Equal("plex.tv GET api/v2/resources failed with HTTP 302", ex.Message);
+        var head = Assert.Single(server.RequestHeads);
+        Assert.StartsWith("GET /api/v2/resources?", head);
     }
 
     private sealed class ThrowingHandler(Exception error) : HttpMessageHandler

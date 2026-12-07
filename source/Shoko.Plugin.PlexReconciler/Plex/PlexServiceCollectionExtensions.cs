@@ -16,7 +16,7 @@ public static class PlexServiceCollectionExtensions
         var builder = services.AddHttpClient(PlexClient.HttpClientName, client =>
         {
             client.Timeout = Timeout.InfiniteTimeSpan;
-        });
+        }).ConfigurePrimaryHttpMessageHandler(CreatePrimaryHandler);
         services.TryAddSingleton<IPlexClient>(sp => new PlexClient(
             sp.GetRequiredService<IHttpClientFactory>(),
             sp.GetRequiredService<Func<PlexConnection>>()));
@@ -45,6 +45,12 @@ public static class PlexServiceCollectionExtensions
         {
             client.BaseAddress = PlexOAuthClient.BaseAddress;
             client.Timeout = PlexOAuthClient.DefaultTimeout;
-        });
+        }).ConfigurePrimaryHttpMessageHandler(CreatePrimaryHandler);
     }
+
+    /// <summary>
+    /// Redirects are not followed: a redirect would carry the <c>X-Plex-Token</c> header to whatever host the
+    /// response names. A 3xx answer surfaces as a <see cref="PlexException"/> instead.
+    /// </summary>
+    private static SocketsHttpHandler CreatePrimaryHandler() => new() { AllowAutoRedirect = false };
 }

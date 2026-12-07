@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Web;
@@ -7,6 +9,76 @@ using Moq;
 using Shoko.Plugin.PlexReconciler.Plex;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
+
+/// <summary>
+/// A loopback HTTP server that answers every request with a 302 to its own <see cref="TargetPath"/>, and that path
+/// with an empty 200. <see cref="RequestHeads"/> shows whether a client followed the redirect and which headers it
+/// sent along.
+/// </summary>
+internal sealed class RedirectingServer : IAsyncDisposable
+{
+    public const string TargetPath = "/redirect-target";
+
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    private readonly CancellationTokenSource _stop = new();
+    private readonly Task _loop;
+
+    public RedirectingServer()
+    {
+        _listener.Start();
+        BaseUrl = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+        _loop = ServeAsync();
+    }
+
+    public string BaseUrl { get; }
+
+    /// <summary>Request line and headers of every request received, in order.</summary>
+    public ConcurrentQueue<string> RequestHeads { get; } = new();
+
+    private async Task ServeAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                using var connection = await _listener.AcceptTcpClientAsync(_stop.Token);
+                await using var stream = connection.GetStream();
+                var head = await ReadHeadAsync(stream, _stop.Token);
+                RequestHeads.Enqueue(head);
+                var response = head.Contains($" {TargetPath} ", StringComparison.Ordinal)
+                    ? "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                    : $"HTTP/1.1 302 Found\r\nLocation: {BaseUrl}{TargetPath}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(response), _stop.Token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // stopped by DisposeAsync
+        }
+    }
+
+    private static async Task<string> ReadHeadAsync(NetworkStream stream, CancellationToken ct)
+    {
+        var head = new StringBuilder();
+        var buffer = new byte[1024];
+        while (!head.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+        {
+            var read = await stream.ReadAsync(buffer, ct);
+            if (read == 0)
+                break;
+            head.Append(Encoding.ASCII.GetString(buffer, 0, read));
+        }
+        return head.ToString();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _stop.CancelAsync();
+        await _loop;
+        _listener.Stop();
+        _stop.Dispose();
+    }
+}
 
 public sealed class PlexClientTests
 {
@@ -711,6 +783,40 @@ public sealed class PlexClientTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             MakeClient(handler).MarkPlayedAsync("100", cts.Token));
         Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.MovedPermanently, 301)]
+    [InlineData(HttpStatusCode.Found, 302)]
+    [InlineData(HttpStatusCode.TemporaryRedirect, 307)]
+    public async Task RedirectResponsesRaisePlexExceptionWithTheStatus(HttpStatusCode status, int code)
+    {
+        var redirect = new HttpResponseMessage(status);
+        redirect.Headers.Location = new Uri("http://elsewhere.example/library/sections");
+        var handler = new FakeHttpMessageHandler(redirect);
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal($"Plex GET /library/sections returned HTTP {code}", ex.Message);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task RegisteredClientDoesNotFollowRedirectsSoTheTokenStaysWithTheConfiguredServer()
+    {
+        await using var server = new RedirectingServer();
+        var services = new ServiceCollection();
+        services.AddPlexClient(_ => new PlexConnection(server.BaseUrl, Token, ClientId));
+        await using var provider = services.BuildServiceProvider();
+        var plex = provider.GetRequiredService<IPlexClient>();
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            plex.GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /library/sections returned HTTP 302", ex.Message);
+        var head = Assert.Single(server.RequestHeads);
+        Assert.StartsWith("GET /library/sections ", head);
     }
 
     [Fact]
