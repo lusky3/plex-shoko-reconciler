@@ -36,7 +36,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         new PluginPage
         {
             Name = "Plex AniDB Reconciler",
-            Url = "/pxar",
+            Url = PxarSessionEndpoints.PagePath,
             CanEmbed = true,
             Visibility = PluginPageVisibility.Admin,
         },
@@ -48,6 +48,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         Directory.CreateDirectory(dataDirectory);
 
         services.TryAddSingleton(TimeProvider.System);
+        services.AddPxarAdminSessions();
         services.AddSingleton<ConfigurationProvider<PlexReconcilerConfig>>(
             sp => sp.GetRequiredService<IConfigurationService>().CreateProvider<PlexReconcilerConfig>());
         services.AddSingleton<IReconcileSettings, ProviderReconcileSettings>();

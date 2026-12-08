@@ -217,7 +217,7 @@ public sealed class PlexReconcilerConfigTests
         var page = Assert.Single(new Plugin().GetPages());
         Assert.Equal(new Plugin().Name, page.Name);
         Assert.Equal("Plex AniDB Reconciler", page.Name);
-        Assert.Equal("/pxar", page.Url);
+        Assert.Equal("/pxar/session", page.Url);
         Assert.True(page.CanEmbed);
         Assert.Equal(PluginPageVisibility.Admin, page.Visibility);
     }

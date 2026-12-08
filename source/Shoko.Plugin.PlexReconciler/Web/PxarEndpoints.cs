@@ -44,7 +44,7 @@ public static class PxarEndpoints
         // The admin's browser session authorizes these, so another site must not be able to drive them. The GETs
         // only read, and are covered as well so another site cannot probe them.
         var auth = routes.MapGroup("/pxar/auth/plex")
-            .RequireAuthorization(AdminPolicy)
+            .RequireAuthorization(PxarAdminSession.PolicyName)
             .AddEndpointFilter(NoStoreAsync)
             .RequireSameOrigin(CrossOrigin);
         auth.MapPost("/start", StartAsync);
@@ -53,7 +53,7 @@ public static class PxarEndpoints
         auth.MapGet("/resources", ResourcesAsync);
         auth.MapPost("/unlink", Unlink);
 
-        var api = routes.MapGroup("/pxar/api").RequireAuthorization(AdminPolicy).AddEndpointFilter(NoStoreAsync);
+        var api = routes.MapGroup("/pxar/api").RequireAuthorization(PxarAdminSession.PolicyName).AddEndpointFilter(NoStoreAsync);
         api.MapGet("/runs", ApiRuns);
         api.MapGet("/runs/{runId}", ApiRun);
 
@@ -334,7 +334,7 @@ public static class PxarEndpoints
             statusCode: StatusCodes.Status202Accepted);
     }
 
-    private enum ApiKeyCaller
+    internal enum ApiKeyCaller
     {
         Anonymous,
         NotAdmin,
@@ -346,7 +346,7 @@ public static class PxarEndpoints
     /// apply runs, so it asks for the same <see cref="AdminPolicy"/> as the admin pages. No default scheme, or no such
     /// policy, means nobody qualifies.
     /// </summary>
-    private static async Task<ApiKeyCaller> AdminApiKeyAsync(HttpContext ctx, IAuthorizationService? authorization)
+    internal static async Task<ApiKeyCaller> AdminApiKeyAsync(HttpContext ctx, IAuthorizationService? authorization)
     {
         ClaimsPrincipal? user = ctx.User;
         try

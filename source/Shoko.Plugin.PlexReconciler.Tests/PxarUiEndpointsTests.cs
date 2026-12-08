@@ -473,8 +473,8 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
     // ---- authorization and headers ---------------------------------------------------------------------------
 
-    /// <summary>The three routes callers without a Shoko login reach; everything else needs the Admin policy.</summary>
-    private static readonly string[] AnonymousRoutes = ["/pxar/healthz", "/pxar/trigger", "/pxar/webhook/plex"];
+    /// <summary>The routes callers without a Shoko login reach (the sign-in among them); everything else needs the admin policy.</summary>
+    private static readonly string[] AnonymousRoutes = ["/pxar/healthz", "/pxar/session", "/pxar/session.js", "/pxar/trigger", "/pxar/webhook/plex"];
 
     /// <summary>Every route the plugin maps, read from the running app so a new route cannot be left out of these tests.</summary>
     private List<(string Method, string Pattern, Microsoft.AspNetCore.Routing.RouteEndpoint Endpoint)> MappedRoutes()
@@ -516,6 +516,8 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 "GET /pxar/runs",
                 "GET /pxar/runs/{runId}",
                 "GET /pxar/runs/{runId}/csv",
+                "GET /pxar/session",
+                "GET /pxar/session.js",
                 "POST /pxar/auth/plex/poll",
                 "POST /pxar/auth/plex/start",
                 "POST /pxar/auth/plex/unlink",
@@ -525,6 +527,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 "POST /pxar/link/start",
                 "POST /pxar/link/unlink",
                 "POST /pxar/run",
+                "POST /pxar/session",
                 "POST /pxar/trigger",
                 "POST /pxar/webhook/plex",
             },
@@ -532,7 +535,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
-    public void EveryRouteButTheThreeAnonymousOnesCarriesTheAdminPolicy()
+    public void EveryRouteButTheAnonymousOnesCarriesTheAdminPolicy()
     {
         var routes = MappedRoutes();
         foreach (var (method, pattern, endpoint) in routes)
@@ -545,9 +548,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 continue;
             }
             Assert.False(anonymous, $"{method} {pattern} must not be anonymous");
-            Assert.True(policies.Contains(PxarEndpoints.AdminPolicy), $"{method} {pattern} must require the Admin policy");
+            Assert.True(policies.Contains(PxarAdminSession.PolicyName), $"{method} {pattern} must require the Admin policy");
         }
-        Assert.Equal(AnonymousRoutes, routes.Where(r => AnonymousRoutes.Contains(r.Pattern)).Select(r => r.Pattern).Order(StringComparer.Ordinal));
+        Assert.Equal(AnonymousRoutes, routes.Where(r => AnonymousRoutes.Contains(r.Pattern)).Select(r => r.Pattern).Distinct().Order(StringComparer.Ordinal));
     }
 
     [Fact]
