@@ -105,6 +105,8 @@ public static partial class PxarStyle
         button.danger:hover{background:var(--bad-hover);color:var(--on-accent)}
 
         form{display:inline-block;margin:.25rem 0}
+        .panel form{display:block}
+        td>input{width:100%;box-sizing:border-box}
         form[method=get]{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.75rem 1rem;margin:.9rem 0}
         label{display:inline-flex;flex-direction:column;gap:.25rem;font-size:.8rem;color:var(--muted)}
         label:has(>input[type=checkbox]){flex-direction:row;align-items:center;gap:.6rem;font-size:.95rem;color:var(--text);padding:.35rem 0;min-height:2.25rem}

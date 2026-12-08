@@ -97,6 +97,9 @@ public sealed record StatusView
     public required bool WebhookTokenSet { get; init; }
     public required int PathMapEntries { get; init; }
 
+    /// <summary>What the Rules panel's form shows: the stored rules, or the refused submission.</summary>
+    public required RulesView Rules { get; init; }
+
     /// <summary><c>null</c>: the first admin user.</summary>
     public required int? ShokoUserId { get; init; }
 
@@ -127,6 +130,14 @@ public sealed record StatusView
 
     public bool Busy => RunStartedAt is not null || QueuedRequests > 0;
 }
+
+/// <summary>One row of the path map form, exactly as typed or stored.</summary>
+public sealed record PathMapRow(string Plex, string Shoko);
+
+/// <summary>The Rules panel: the re-watch rule and the path map rows, with what to say when a save was refused.</summary>
+/// <param name="R2b">The wire name of the selected re-watch rule (<c>Record</c> or <c>Ignore</c>); anything else selects none.</param>
+/// <param name="Error">A fixed sentence about why the submitted form was refused; <c>null</c> when there is none.</param>
+public sealed record RulesView(string R2b, IReadOnlyList<PathMapRow> Rows, string? Error = null);
 
 /// <summary>What the apply confirmation page shows.</summary>
 public sealed record ApplyConfirmView

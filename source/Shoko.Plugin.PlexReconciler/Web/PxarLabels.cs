@@ -40,11 +40,11 @@ public static class PxarLabels
     private static readonly Dictionary<string, Label> ReasonLabels = new(StringComparer.Ordinal)
     {
         [Reasons.NoShokoMatch] = new("No Shoko file at this path",
-            "Shoko has no file at the path Plex reports. If Plex and Shoko see the files under different folders, set the Path map setting."),
+            "Shoko has no file at the path Plex reports. If Plex and Shoko see the files under different folders, add a Path map entry in the Rules panel on the Status page."),
         [Reasons.AmbiguousPath] = new("Path matches several Shoko files",
-            "The Plex path matches more than one Shoko file, so none was chosen. A more specific Path map entry can settle it."),
+            "The Plex path matches more than one Shoko file, so none was chosen. A more specific Path map entry in the Rules panel on the Status page can settle it."),
         [Reasons.FallbackMatch] = new("Matched by folder and file name only",
-            "Only the folder and file name match a Shoko file. That can be another show's episode of the same name, so nothing is written. Check the Path map setting."),
+            "Only the folder and file name match a Shoko file. That can be another show's episode of the same name, so nothing is written. Check the Path map in the Rules panel on the Status page."),
         [Reasons.Unrecognised] = new("Not recognised by AniDB", "Shoko has the file but AniDB has not identified it."),
         [Reasons.ManualLink] = new("Linked by hand", "The file was linked to its episode by hand in Shoko, so AniDB has no file to mark."),
         [Reasons.NoEpisodes] = new("No episode linked", "Shoko has no episode for this file."),
@@ -58,7 +58,7 @@ public static class PxarLabels
         [Reasons.UnknownFileAge] = new("File import date unknown", "Shoko does not know when it imported the file, so a Plex date cannot be tied to it."),
         [Reasons.PredatesFile] = new("Watched before the file existed", "The Plex watch date is older than the file in Shoko, so it was a watch of another file."),
         [Reasons.StaleSnapshot] = new("MyList stale or empty", "The watch date is held back until the MyList is available. Run 'Sync MyList' in Shoko."),
-        [Reasons.IgnorePolicy] = new("Re-watch ignored by setting", "The 'Re-watch of a newer release' setting is Ignore."),
+        [Reasons.IgnorePolicy] = new("Re-watch ignored by setting", "The Re-watch rule in the Rules panel on the Status page is Ignore."),
         [Reasons.NoPlayback] = new("No play in Plex history", "Plex history has no play of this release."),
         [Reasons.MultiplePrerequisites] = new("Waiting for earlier writes", "Several other writes have to be made first. A later run decides."),
         [Reasons.AniDbEpisodeWatched] = new("Episode watched on AniDB", "AniDB has the episode as watched and Plex does not."),

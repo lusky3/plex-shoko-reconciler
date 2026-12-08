@@ -528,6 +528,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 "POST /pxar/link/server",
                 "POST /pxar/link/start",
                 "POST /pxar/link/unlink",
+                "POST /pxar/rules",
                 "POST /pxar/run",
                 "POST /pxar/session",
                 "POST /pxar/trigger",
@@ -574,7 +575,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var reports = Directory.Exists(_tmp.File("reports")) ? Directory.GetFiles(_tmp.File("reports")).Length : 0;
         return string.Join(
             '|',
-            _config.PlexToken, _config.PlexUrl, string.Join(',', _rules.PlexSections), _config.PlexClientIdentifier,
+            _config.PlexToken, _config.PlexUrl, string.Join(',', _rules.PlexSections), _rules.R2bPolicy, string.Join(',', _rules.PathMap), _config.PlexClientIdentifier,
             _config.WebhookToken, _config.PollMinutes, _config.MaxWrites,
             _worker.Status.QueuedRequests, _worker.Status.LastStatus, _worker.Status.RunStartedAt,
             _oauth.StartedWith.Count, _oauth.Polled.Count, link.Pending?.PinId, link.IsLinked,
@@ -1679,6 +1680,134 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var r = await Post("/pxar/link/sections", ("section", "4"), ("section", id));
         Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
         Assert.Equal([4], _rules.PlexSections);
+    }
+
+    // ---- rules: path map and re-watch rule -------------------------------------------------------------------
+
+    [Fact]
+    public async Task Rules_ShowsCurrentPathMapAndPolicy()
+    {
+        _rules.PathMap = [new PathMapEntry("/plex/a", "/shoko/a"), new PathMapEntry("/plex/<b>", "/shoko/b")];
+        _rules.R2bPolicy = R2bPolicy.Ignore;
+        var page = await Get("/pxar");
+
+        Assert.Contains("<h2 id=\"panel-rules\">Rules</h2>", page);
+        Assert.Contains("<form method=\"post\" action=\"/pxar/rules\">", page);
+        Assert.Contains("name=\"plex_prefix[0]\" value=\"/plex/a\"", page);
+        Assert.Contains("name=\"shoko_prefix[0]\" value=\"/shoko/a\"", page);
+        Assert.Contains("name=\"plex_prefix[1]\" value=\"/plex/&lt;b&gt;\"", page);
+        // one empty row to add another entry
+        Assert.Contains("name=\"plex_prefix[2]\" value=\"\"", page);
+        Assert.Contains("name=\"shoko_prefix[2]\" value=\"\"", page);
+        Assert.DoesNotContain("plex_prefix[3]", page);
+        Assert.Contains("<option value=\"Ignore\" selected>", page);
+        Assert.DoesNotContain("<option value=\"Record\" selected>", page);
+        Assert.DoesNotContain("<script", page, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Rules_SavesRowsAndPolicy()
+    {
+        var r = await Post(
+            "/pxar/rules",
+            ("r2b", "Ignore"),
+            ("plex_prefix[0]", "  /plex/a "), ("shoko_prefix[0]", " /shoko/a  "),
+            ("plex_prefix[1]", "/plex/b"), ("shoko_prefix[1]", ""),
+            ("plex_prefix[2]", ""), ("shoko_prefix[2]", "/shoko/only"));
+
+        Assert.Equal(HttpStatusCode.SeeOther, r.StatusCode);
+        Assert.Equal("/pxar?saved=rules", r.Headers.Location!.OriginalString);
+        Assert.Equal(R2bPolicy.Ignore, _rules.R2bPolicy);
+        Assert.Equal(
+            [new PathMapEntry("/plex/a", "/shoko/a"), new PathMapEntry("/plex/b", ""), new PathMapEntry("", "/shoko/only")],
+            _rules.PathMap);
+        Assert.Contains("Rules saved.", await Get("/pxar?saved=rules"));
+    }
+
+    [Fact]
+    public async Task Rules_DropsRowsWithBothPrefixesEmpty()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var r = await Post(
+            "/pxar/rules",
+            ("r2b", "Record"),
+            ("plex_prefix[0]", ""), ("shoko_prefix[0]", ""),
+            ("plex_prefix[1]", "  "), ("shoko_prefix[1]", " "),
+            ("plex_prefix[2]", "/p"), ("shoko_prefix[2]", "/s"));
+
+        Assert.Equal(HttpStatusCode.SeeOther, r.StatusCode);
+        Assert.Equal([new PathMapEntry("/p", "/s")], _rules.PathMap);
+
+        var cleared = await Post("/pxar/rules", ("r2b", "Record"), ("plex_prefix[0]", ""), ("shoko_prefix[0]", ""));
+        Assert.Equal(HttpStatusCode.SeeOther, cleared.StatusCode);
+        Assert.Empty(_rules.PathMap);
+    }
+
+    [Fact]
+    public async Task Rules_RejectsUnknownPolicy()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        _rules.R2bPolicy = R2bPolicy.Record;
+        foreach (var bad in new[] { "Maybe", "1", "record", "" })
+        {
+            var r = await Post("/pxar/rules", ("r2b", bad), ("plex_prefix[0]", "/<typed>"), ("shoko_prefix[0]", "/there"));
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            var page = await Body(r);
+            Assert.Contains("Re-watch rule must be Record or Ignore.", page);
+            Assert.Contains("name=\"plex_prefix[0]\" value=\"/&lt;typed&gt;\"", page);
+            Assert.Contains("name=\"shoko_prefix[0]\" value=\"/there\"", page);
+            Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+            Assert.Equal(R2bPolicy.Record, _rules.R2bPolicy);
+        }
+    }
+
+    [Fact]
+    public async Task Rules_RejectsTwoRowsWithTheSamePlexPrefix()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var r = await Post(
+            "/pxar/rules",
+            ("r2b", "Record"),
+            ("plex_prefix[0]", "/same"), ("shoko_prefix[0]", "/a"),
+            ("plex_prefix[1]", " /same "), ("shoko_prefix[1]", "/b"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        Assert.Contains("Each Plex prefix may appear only once.", await Body(r));
+        Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+    }
+
+    [Fact]
+    public async Task Rules_RefusesCrossOriginPost()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var r = await Send(
+            HttpMethod.Post, "/pxar/rules", origin: "http://evil.example",
+            content: Form(("r2b", "Ignore"), ("plex_prefix[0]", "/x"), ("shoko_prefix[0]", "/y")));
+
+        Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
+        Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+        Assert.Equal(R2bPolicy.Record, _rules.R2bPolicy);
+    }
+
+    [Fact]
+    public async Task Rules_RequiresAdmin()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var form = () => Form(("r2b", "Ignore"), ("plex_prefix[0]", "/x"), ("shoko_prefix[0]", "/y"));
+        var anonymous = await Send(HttpMethod.Post, "/pxar/rules", auth: null, origin: "http://localhost", content: form());
+        var user = await Send(HttpMethod.Post, "/pxar/rules", auth: "apikey", origin: "http://localhost", content: form());
+
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, user.StatusCode);
+        Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+        Assert.Equal(R2bPolicy.Record, _rules.R2bPolicy);
+    }
+
+    [Fact]
+    public async Task Rules_NeedsAFormBody()
+    {
+        var r = await Post("/pxar/rules");
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
     }
 
     [Fact]

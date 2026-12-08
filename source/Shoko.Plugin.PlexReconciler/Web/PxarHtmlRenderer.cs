@@ -306,6 +306,7 @@ public static class PxarHtmlRenderer
             plex.Append("<p class=\"warn\">The webhook token is empty: the Plex webhook is disabled and the trigger accepts only a Shoko admin API key.</p>");
 
         sb.Append(Panel("Plex", plex.ToString()));
+        sb.Append(Panel("Rules", RulesForm(v.Rules)));
         sb.Append(Panel("AniDB MyList", MyList(v)));
 
         var runs = new StringBuilder();
@@ -334,6 +335,45 @@ public static class PxarHtmlRenderer
 
         sb.Append($"<footer><p class=\"note\">PXAR in these addresses is the short name of {ProductName}.</p></footer>");
         return Layout("Status", sb.ToString(), NavPage.Status, isSectionPage: true, refresh: v.Busy && v.LoopRunning);
+    }
+
+    /// <summary>
+    /// The only editor of the path map and the re-watch rule, which Shoko's settings form cannot draw. Plain form
+    /// fields, no script: <c>plex_prefix[i]</c> and <c>shoko_prefix[i]</c> per row, plus one empty row to add an entry.
+    /// </summary>
+    private static string RulesForm(RulesView rules)
+    {
+        var sb = new StringBuilder();
+        if (!string.IsNullOrEmpty(rules.Error))
+            sb.Append($"<p class=\"problem\" role=\"alert\">{E(rules.Error)}</p>");
+        sb.Append("<form method=\"post\" action=\"/pxar/rules\">");
+        sb.Append("<p><label>Re-watch of a newer release<select name=\"r2b\">");
+        foreach (var (value, text) in new[]
+        {
+            ("Record", "Record: mark the newer file watched on AniDB with its own watch date"),
+            ("Ignore", "Ignore: change nothing and only list it in the report"),
+        })
+            sb.Append($"<option value=\"{E(value)}\"{(value == rules.R2b ? " selected" : "")}>{E(text)}</option>");
+        sb.Append("</select></label></p>");
+
+        sb.Append("<h3>Path map</h3>");
+        sb.Append("<p class=\"note\">Only needed when Plex and Shoko see the same files under different folders. "
+            + "The longest matching prefix wins. A row with only one prefix is kept but has no effect. "
+            + "Clear both prefixes of a row to remove it.</p>");
+        sb.Append("<table><thead><tr><th scope=\"col\">Plex prefix</th><th scope=\"col\">Shoko prefix</th></tr></thead><tbody>");
+        var rows = rules.Rows.Append(new PathMapRow("", "")).ToList();
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var n = i.ToString(CultureInfo.InvariantCulture);
+            sb.Append("<tr>"
+                + $"<td><input type=\"text\" name=\"plex_prefix[{n}]\" value=\"{E(rows[i].Plex)}\" aria-label=\"Plex prefix, row {E(i + 1)}\"></td>"
+                + $"<td><input type=\"text\" name=\"shoko_prefix[{n}]\" value=\"{E(rows[i].Shoko)}\" aria-label=\"Shoko prefix, row {E(i + 1)}\"></td>"
+                + "</tr>");
+        }
+
+        sb.Append("</tbody></table>");
+        sb.Append("<div class=\"actions\"><button type=\"submit\" class=\"primary\">Save rules</button></div></form>");
+        return sb.ToString();
     }
 
     /// <summary>The four things an admin wants first, as tiles above the sections.</summary>

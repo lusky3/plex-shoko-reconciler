@@ -65,6 +65,8 @@ public static class PxarUiEndpoints
         ui.MapGet("/reported", Reported);
         ui.MapGet("/ledger", Ledger);
 
+        post.MapPost("/rules", SaveRulesAsync);
+
         post.MapPost("/link/start", LinkStartAsync);
         ui.MapGet("/link/pending", LinkPending);
         post.MapPost("/link/check", LinkCheckAsync);
@@ -123,6 +125,7 @@ public static class PxarUiEndpoints
             "full" => "The queue is full. Try again shortly.",
             _ => query["unlinked"] == "1" ? "The Plex token was removed. The server and library choices are kept for linking again."
                 : query["saved"] == "libraries" ? "Libraries saved."
+                : query["saved"] == "rules" ? "Rules saved."
                 : null,
         };
 
@@ -140,15 +143,25 @@ public static class PxarUiEndpoints
     }
 
     private static IResult Status(
-        HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] ReconcileWorker worker, [FromServices] ReportReader reports)
+        HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] ReconcileWorker worker, [FromServices] ReportReader reports) =>
+        Page(StatusPage(request, settings, worker, reports, rulesForm: null));
+
+    /// <summary>
+    /// The Status page. <paramref name="rulesForm"/> is the Rules panel to show instead of the stored rules, for the
+    /// answer to a refused save: it keeps what the admin typed.
+    /// </summary>
+    private static string StatusPage(
+        HttpRequest request, IReconcileSettings settings, ReconcileWorker worker, ReportReader reports, RulesView? rulesForm)
     {
         var config = settings.Current;
         var rules = settings.Rules;
         var s = worker.Status;
         var last = LastRun(s, reports);
-        return Page(PxarHtmlRenderer.Status(new StatusView
+        return PxarHtmlRenderer.Status(new StatusView
         {
             Notice = Notice(request.Query),
+            Rules = rulesForm ?? new RulesView(
+                rules.R2bPolicy.ToString(), [.. (rules.PathMap ?? []).Select(e => new PathMapRow(e.PlexPrefix ?? "", e.ShokoPrefix ?? ""))]),
             PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),
             PlexUrl = config.PlexUrl ?? "",
             PlexLibraries = rules.PlexSections ?? [],
@@ -169,7 +182,72 @@ public static class PxarUiEndpoints
             // A problem read from the run history has no error text to explain.
             Problem = last.FromHistory ? RunProblem.None : RunProblem.From(s.LastStatus, s.LastError, s.LastPlexFailure),
             MissingSettings = ReconcileWorker.MissingSettings(config, rules),
-        }));
+        });
+    }
+
+    private const string RulesSaved = "saved=rules";
+    private const string PlexPrefixField = "plex_prefix";
+    private const string ShokoPrefixField = "shoko_prefix";
+
+    /// <summary>
+    /// The form of the Rules panel as the rules it stands for, or why it cannot be saved. Rows are paired by the index
+    /// in their field names (<c>plex_prefix[3]</c>, <c>shoko_prefix[3]</c>) and kept in that order; prefixes are
+    /// trimmed. A row with both prefixes empty is dropped, a row with one is kept (a run ignores it). Rows with
+    /// the same Plex prefix are refused: the prefix is the row's key and a second row would never apply.
+    /// </summary>
+    internal static (R2bPolicy? Policy, List<PathMapRow> Rows, string? Error) ParseRules(IFormCollection form)
+    {
+        var plexByRow = new SortedDictionary<int, string>();
+        var shokoByRow = new Dictionary<int, string>();
+        foreach (var key in form.Keys)
+        {
+            var value = form[key].ToString().Trim();
+            if (IndexOf(key, PlexPrefixField) is { } plexRow)
+                plexByRow[plexRow] = value;
+            else if (IndexOf(key, ShokoPrefixField) is { } shokoRow)
+                shokoByRow[shokoRow] = value;
+        }
+
+        var rows = plexByRow.Keys.Union(shokoByRow.Keys).Order()
+            .Select(i => new PathMapRow(plexByRow.GetValueOrDefault(i, ""), shokoByRow.GetValueOrDefault(i, "")))
+            .Where(r => r.Plex.Length > 0 || r.Shoko.Length > 0)
+            .ToList();
+        var raw = form["r2b"].ToString();
+        R2bPolicy? policy = Enum.GetNames<R2bPolicy>().Contains(raw, StringComparer.Ordinal) ? Enum.Parse<R2bPolicy>(raw) : null;
+        var error = policy is null ? "Re-watch rule must be Record or Ignore."
+            : rows.Where(r => r.Plex.Length > 0).GroupBy(r => r.Plex, StringComparer.Ordinal).Any(g => g.Count() > 1)
+                ? "Each Plex prefix may appear only once."
+            : null;
+        return (policy, rows, error);
+    }
+
+    /// <summary>The row number in <c>name[3]</c>; <c>null</c> when the key is another field or has no valid number.</summary>
+    private static int? IndexOf(string key, string name) =>
+        key.Length > name.Length + 2 && key.StartsWith(name + "[", StringComparison.Ordinal) && key[^1] == ']'
+        && int.TryParse(key.AsSpan(name.Length + 1, key.Length - name.Length - 2), NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+            ? index
+            : null;
+
+    private static async Task<IResult> SaveRulesAsync(
+        HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] ReconcileWorker worker,
+        [FromServices] ReportReader reports, CancellationToken ct)
+    {
+        if (await TryReadFormAsync(request, ct) is not { } form)
+            return BadRequest("Form body required.");
+        var (policy, rows, error) = ParseRules(form);
+        if (policy is not { } chosen || error is not null)
+        {
+            // Show the form again as it was sent, with the reason; an unknown rule selects neither option.
+            var shown = new RulesView(form["r2b"].ToString(), rows, error);
+            return Html(StatusCodes.Status400BadRequest, StatusPage(request, settings, worker, reports, shown));
+        }
+
+        settings.UpdateRules(r =>
+        {
+            r.R2bPolicy = chosen;
+            r.PathMap = [.. rows.Select(x => new PathMapEntry(x.Plex, x.Shoko))];
+        });
+        return SeeOther("/pxar?" + RulesSaved);
     }
 
     private static IResult ApplyConfirm([FromServices] IReconcileSettings settings, [FromServices] ReportReader reports)
