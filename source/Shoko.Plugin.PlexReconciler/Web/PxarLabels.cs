@@ -18,7 +18,7 @@ public static class PxarLabels
     [
         ("R1", "Watched on AniDB. Will be marked played in Plex."),
         ("R2", "Watched in Plex. Will be recorded on the Shoko file."),
-        ("R2b", "A re-watch of a different release."),
+        ("R3", "A re-watch of a different release."),
         ("R4", "Could not be decided. Reported only."),
     ];
 

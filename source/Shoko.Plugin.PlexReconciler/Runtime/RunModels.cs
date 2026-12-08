@@ -40,7 +40,7 @@ public sealed record RunResult(
 {
     /// <summary>
     /// Ids of applied ledger rows the run could not read. When there are any, the run wrote no watch date: its R2 and
-    /// R2b actions are listed as skipped with <see cref="Reasons.LedgerRowUnreadable"/>.
+    /// R3 actions are listed as skipped with <see cref="Reasons.LedgerRowUnreadable"/>.
     /// </summary>
     public IReadOnlyList<long> UnreadableLedgerRows { get; init; } = [];
 

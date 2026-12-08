@@ -182,13 +182,13 @@ public class ReconcilePlannerTests
 
     private static Scenario SManualMark() => Simple(items: [Item("a", "/p/x.mkv", last: T3)]);
 
-    private static Scenario SR2bAfter() => Simple(entries: [Entry(999, 50, T1)], history: History(("a", [T3, T2])));
+    private static Scenario SR3After() => Simple(entries: [Entry(999, 50, T1)], history: History(("a", [T3, T2])));
 
-    private static Scenario SR2bBefore() => Simple(entries: [Entry(999, 50, T2)], history: History(("a", [T1])));
+    private static Scenario SR3Before() => Simple(entries: [Entry(999, 50, T2)], history: History(("a", [T1])));
 
-    private static Scenario SR2bManual() => Simple(entries: [Entry(999, 50, T1)]);
+    private static Scenario SR3Manual() => Simple(entries: [Entry(999, 50, T1)]);
 
-    private static Scenario SR2bIgnore() =>
+    private static Scenario SR3Ignore() =>
         Simple(entries: [Entry(999, 50, T1)], history: History(("a", [T3])), policy: R2bPolicy.Ignore);
 
     private static Scenario SStale() => Simple(
@@ -198,7 +198,7 @@ public class ReconcilePlannerTests
         history: History(("a", [T2])),
         fresh: false);
 
-    private static Scenario SStaleR2b() => Simple(entries: [Entry(999, 50, T1)], history: History(("a", [T3])), fresh: false);
+    private static Scenario SStaleR3() => Simple(entries: [Entry(999, 50, T1)], history: History(("a", [T3])), fresh: false);
 
     private static Scenario SNoDate() => Simple(items: [Item("a", "/p/x.mkv", last: null)]);
 
@@ -256,10 +256,10 @@ public class ReconcilePlannerTests
     private static Scenario SUnknownFileAge() => Simple(
         files: [Shoko(1, 12345, [50], "/p/x.mkv", noCreated: true)], entries: [Entry(999, 50, T1)], history: History(("a", [T3])));
 
-    private static Scenario SR2bPlayBeforeCreated() => Simple(
+    private static Scenario SR3PlayBeforeCreated() => Simple(
         files: [Shoko(1, 12345, [50], "/p/x.mkv", created: T3)], entries: [Entry(999, 50, T1)], history: History(("a", [T2])));
 
-    private static Scenario SR2bPlayEqualsCutoff() => Simple(entries: [Entry(999, 50, T2)], history: History(("a", [T2])));
+    private static Scenario SR3PlayEqualsCutoff() => Simple(entries: [Entry(999, 50, T2)], history: History(("a", [T2])));
 
     private static readonly Dictionary<string, Func<Scenario>> AllScenarios = new()
     {
@@ -267,12 +267,12 @@ public class ReconcilePlannerTests
         [nameof(SReupload)] = SReupload,
         [nameof(SNewWatch)] = SNewWatch,
         [nameof(SManualMark)] = SManualMark,
-        [nameof(SR2bAfter)] = SR2bAfter,
-        [nameof(SR2bBefore)] = SR2bBefore,
-        [nameof(SR2bManual)] = SR2bManual,
-        [nameof(SR2bIgnore)] = SR2bIgnore,
+        [nameof(SR3After)] = SR3After,
+        [nameof(SR3Before)] = SR3Before,
+        [nameof(SR3Manual)] = SR3Manual,
+        [nameof(SR3Ignore)] = SR3Ignore,
         [nameof(SStale)] = SStale,
-        [nameof(SStaleR2b)] = SStaleR2b,
+        [nameof(SStaleR3)] = SStaleR3,
         [nameof(SNoDate)] = SNoDate,
         [nameof(SManualLink)] = SManualLink,
         [nameof(SUnrecognised)] = SUnrecognised,
@@ -288,8 +288,8 @@ public class ReconcilePlannerTests
         [nameof(SMultiVersionUnwatched)] = SMultiVersionUnwatched,
         [nameof(SNotInSnapshot)] = SNotInSnapshot,
         [nameof(SUnknownFileAge)] = SUnknownFileAge,
-        [nameof(SR2bPlayBeforeCreated)] = SR2bPlayBeforeCreated,
-        [nameof(SR2bPlayEqualsCutoff)] = SR2bPlayEqualsCutoff,
+        [nameof(SR3PlayBeforeCreated)] = SR3PlayBeforeCreated,
+        [nameof(SR3PlayEqualsCutoff)] = SR3PlayEqualsCutoff,
     };
 
     public static TheoryData<string> ScenarioNames() => new(AllScenarios.Keys);
@@ -325,29 +325,29 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
-    public void R2bRecordRequiresPlaybackAfterAnidbWatch()
+    public void R3RecordRequiresPlaybackAfterAnidbWatch()
     {
-        var a = Assert.Single(SR2bAfter().Run());
-        Assert.Equal((ActionKind.SetFileWatched, Rule.R2b, (DateTimeOffset?)T2, (int?)12345, "rewatch_new_release"), (a.Kind, a.Rule, a.When, a.Fid, a.Reason));
-        var acts = SR2bBefore().Run();
+        var a = Assert.Single(SR3After().Run());
+        Assert.Equal((ActionKind.SetFileWatched, Rule.R3, (DateTimeOffset?)T2, (int?)12345, "rewatch_new_release"), (a.Kind, a.Rule, a.When, a.Fid, a.Reason));
+        var acts = SR3Before().Run();
         Assert.Empty(Sets(acts));
-        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+        Assert.Equal([(Rule.R3, "no_playback")], Reports(acts));
     }
 
     [Fact]
-    public void R2bManualMarkNeverRecords()
+    public void R3ManualMarkNeverRecords()
     {
-        var acts = SR2bManual().Run();
+        var acts = SR3Manual().Run();
         Assert.Empty(Sets(acts));
-        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+        Assert.Equal([(Rule.R3, "no_playback")], Reports(acts));
     }
 
     [Fact]
-    public void R2bIgnorePolicy()
+    public void R3IgnorePolicy()
     {
-        var acts = SR2bIgnore().Run();
+        var acts = SR3Ignore().Run();
         Assert.Empty(Sets(acts));
-        Assert.Equal([(Rule.R2b, "ignore_policy")], Reports(acts));
+        Assert.Equal([(Rule.R3, "ignore_policy")], Reports(acts));
     }
 
     [Fact]
@@ -361,11 +361,11 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
-    public void StaleSnapshotDefersR2b()
+    public void StaleSnapshotDefersR3()
     {
-        var acts = SStaleR2b().Run();
+        var acts = SStaleR3().Run();
         Assert.Empty(Sets(acts));
-        Assert.Equal([(Rule.R2b, "stale_snapshot")], Reports(acts));
+        Assert.Equal([(Rule.R3, "stale_snapshot")], Reports(acts));
     }
 
     [Fact]
@@ -440,7 +440,7 @@ public class ReconcilePlannerTests
         var acts = sc.Run();
         Assert.DoesNotContain(acts, a => a.Kind == ActionKind.MarkPlexPlayed);
         var set = Assert.Single(Sets(acts));
-        Assert.Equal((Rule.R2b, (DateTimeOffset?)T2, (int?)0), (set.Rule, set.When, set.PlexViewCount));
+        Assert.Equal((Rule.R3, (DateTimeOffset?)T2, (int?)0), (set.Rule, set.When, set.PlexViewCount));
     }
 
     [Fact]
@@ -512,27 +512,27 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
-    public void UnknownFileAgeBlocksR2b()
+    public void UnknownFileAgeBlocksR3()
     {
         var acts = SUnknownFileAge().Run();
         Assert.Empty(Sets(acts));
-        Assert.Equal([(Rule.R2b, "unknown_file_age")], Reports(acts));
+        Assert.Equal([(Rule.R3, "unknown_file_age")], Reports(acts));
     }
 
     [Fact]
-    public void R2bPlayBeforeFileCreatedExcluded()
+    public void R3PlayBeforeFileCreatedExcluded()
     {
-        var acts = SR2bPlayBeforeCreated().Run();
+        var acts = SR3PlayBeforeCreated().Run();
         Assert.Empty(Sets(acts));
-        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+        Assert.Equal([(Rule.R3, "no_playback")], Reports(acts));
     }
 
     [Fact]
-    public void R2bPlayEqualToCutoffExcluded()
+    public void R3PlayEqualToCutoffExcluded()
     {
-        var acts = SR2bPlayEqualsCutoff().Run();
+        var acts = SR3PlayEqualsCutoff().Run();
         Assert.Empty(Sets(acts));
-        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+        Assert.Equal([(Rule.R3, "no_playback")], Reports(acts));
     }
 
     [Fact]
@@ -571,7 +571,7 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
-    public void PendingEidGatesNewFileThroughR2b()
+    public void PendingEidGatesNewFileThroughR3()
     {
         // file 2 (fid 777) replaced file 1 for the same episode; file 1's SET (T1) is applied but not in the snapshot yet
         var sc = Simple(
@@ -582,11 +582,11 @@ public class ReconcilePlannerTests
         var pending = new[] { new PendingWatch(1, 12345, new[] { 50 }, T1) };
         var acts = sc.Run(pending: pending);
         Assert.Empty(Sets(acts));
-        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
-        // a real play after the pending date is a legitimate R2b
+        Assert.Equal([(Rule.R3, "no_playback")], Reports(acts));
+        // a real play after the pending date is a legitimate R3
         sc.History = History(("a", [T1, T3]));
         var a = Assert.Single(Sets(sc.Run(pending: pending)));
-        Assert.Equal((Rule.R2b, (int?)2, (DateTimeOffset?)T3), (a.Rule, a.FileId, a.When));
+        Assert.Equal((Rule.R3, (int?)2, (DateTimeOffset?)T3), (a.Rule, a.FileId, a.When));
     }
 
     [Fact]
@@ -599,12 +599,12 @@ public class ReconcilePlannerTests
             Entries = [Entry(11, 50, null), Entry(22, 50, null)],
             History = History(("a", [T2]), ("b", [T1])),
         };
-        Assert.Equal([(Rule.R2b, (int?)1, (DateTimeOffset?)T2), (Rule.R2, (int?)2, (DateTimeOffset?)T1)], Sets(sc.Run()).Select(a => (a.Rule, a.FileId, a.When)));
+        Assert.Equal([(Rule.R3, (int?)1, (DateTimeOffset?)T2), (Rule.R2, (int?)2, (DateTimeOffset?)T1)], Sets(sc.Run()).Select(a => (a.Rule, a.FileId, a.When)));
         // without a real play after the first file's date, the second file is not written
         sc.History = History(("b", [T1]));
         var acts = sc.Run();
         Assert.Equal([(Rule.R2, (int?)2)], Sets(acts).Select(a => (a.Rule, a.FileId)));
-        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+        Assert.Equal([(Rule.R3, "no_playback")], Reports(acts));
     }
 
     // --- R4 eid_mismatch: AniDB (snapshot) and Shoko disagree about a file's episodes ---
@@ -619,7 +619,7 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
-    public void EidMismatchBlocksR2b()
+    public void EidMismatchBlocksR3()
     {
         var acts = Simple(noSnapshotRow: true, entries: [Entry(12345, 51, null), Entry(999, 50, T1)], history: History(("a", [T3]))).Run();
         Assert.Empty(Sets(acts));
@@ -697,16 +697,16 @@ public class ReconcilePlannerTests
         var acts = ReconcilePlanner.Plan(
             sc.Items, sc.History, new PathMatcher(sc.Files, []), sc.MyList(), sc.Policy, sc.Fresh, null, null, out var passes);
         Assert.Equal(2, passes); // one pass that finds all 1500 conflicts, one that finds none left
-        // per episode: the earlier file gets R2, the later one an R2b gated on the earlier date
-        var expected = Enumerable.Range(0, n).SelectMany(_ => new[] { (Rule.R2, (DateTimeOffset?)T1), (Rule.R2b, (DateTimeOffset?)T2) });
+        // per episode: the earlier file gets R2, the later one an R3 gated on the earlier date
+        var expected = Enumerable.Range(0, n).SelectMany(_ => new[] { (Rule.R2, (DateTimeOffset?)T1), (Rule.R3, (DateTimeOffset?)T2) });
         Assert.Equal(expected, Sets(acts).Select(a => (a.Rule, a.When)));
         Assert.Empty(Reports(acts));
     }
 
-    // --- R2b that relies on an R2 planned in the same run carries that dependency ---
+    // --- R3 that relies on an R2 planned in the same run carries that dependency ---
 
     [Fact]
-    public void R2bDependsOnR2PlannedInSameRun()
+    public void R3DependsOnR2PlannedInSameRun()
     {
         var sc = new Scenario
         {
@@ -716,25 +716,25 @@ public class ReconcilePlannerTests
             History = History(("a", [T2]), ("b", [T1])),
         };
         var deps = Sets(sc.Run()).ToDictionary(a => (a.Rule, a.FileId), a => a.DependsOnFileId);
-        Assert.Equal(new Dictionary<(Rule, int?), int?> { [(Rule.R2b, 1)] = 2, [(Rule.R2, 2)] = null }, deps);
+        Assert.Equal(new Dictionary<(Rule, int?), int?> { [(Rule.R3, 1)] = 2, [(Rule.R2, 2)] = null }, deps);
     }
 
     [Fact]
-    public void R2bWithSnapshotOrLedgerCutoffHasNoDependency()
+    public void R3WithSnapshotOrLedgerCutoffHasNoDependency()
     {
-        var a = Assert.Single(SR2bAfter().Run());
-        Assert.Equal((Rule.R2b, (int?)null), (a.Rule, a.DependsOnFileId));
+        var a = Assert.Single(SR3After().Run());
+        Assert.Equal((Rule.R3, (int?)null), (a.Rule, a.DependsOnFileId));
         var sc = Simple(
             items: [Item("a", "/p/x2.mkv", last: T2)],
             files: [Shoko(2, 777, [50], "/p/x2.mkv")],
             entries: [Entry(777, 50, null)],
             history: History(("a", [T3])));
         var b = Assert.Single(sc.Run(pending: [new PendingWatch(1, 12345, new[] { 50 }, T1)]));
-        Assert.Equal((Rule.R2b, (int?)null), (b.Rule, b.DependsOnFileId));
+        Assert.Equal((Rule.R3, (int?)null), (b.Rule, b.DependsOnFileId));
     }
 
     [Fact]
-    public void R2bNeedingTwoPlannedR2sIsReported()
+    public void R3NeedingTwoPlannedR2sIsReported()
     {
         // A{50} and C{60} both get R2 this run; X{50,60} would need both to land first
         var sc = new Scenario
@@ -758,10 +758,10 @@ public class ReconcilePlannerTests
         };
         var acts = sc.Run();
         Assert.Equal(
-            [(Rule.R2, (int?)1, (int?)null), (Rule.R2, (int?)3, (int?)null), (Rule.R2b, (int?)4, (int?)3)],
+            [(Rule.R2, (int?)1, (int?)null), (Rule.R2, (int?)3, (int?)null), (Rule.R3, (int?)4, (int?)3)],
             Sets(acts).Select(a => (a.Rule, a.FileId, a.DependsOnFileId)));
         Assert.Equal(
-            [(Rule.R2b, "multiple_prerequisites", (int?)9)],
+            [(Rule.R3, "multiple_prerequisites", (int?)9)],
             acts.Where(a => a.Kind == ActionKind.Report).Select(a => (a.Rule, a.Reason, a.FileId)));
     }
 
@@ -806,8 +806,8 @@ public class ReconcilePlannerTests
     {
         var a = Assert.Single(SNewWatch().Run());
         Assert.Equal((ActionKind.SetFileWatched, "/p/x.mkv"), (a.Kind, a.MatchedPath));
-        var b = Assert.Single(Sets(SR2bAfter().Run()));
-        Assert.Equal((Rule.R2b, "/p/x.mkv"), (b.Rule, b.MatchedPath));
+        var b = Assert.Single(Sets(SR3After().Run()));
+        Assert.Equal((Rule.R3, "/p/x.mkv"), (b.Rule, b.MatchedPath));
     }
 
     [Fact]
@@ -872,7 +872,7 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
-    public void R2bBlockedWhenAnyWatchedEpisodeLacksViewDate()
+    public void R3BlockedWhenAnyWatchedEpisodeLacksViewDate()
     {
         var acts = Simple(
             entries:
@@ -884,18 +884,18 @@ public class ReconcilePlannerTests
             files: [Shoko(1, 12345, [50, 51], "/p/x.mkv", created: T1)],
             history: History(("a", [T2]))).Run();
         Assert.Empty(Sets(acts));
-        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+        Assert.Equal([(Rule.R3, "no_playback")], Reports(acts));
     }
 
     [Fact]
-    public void R2bBlockedWhenOneEpisodeHasBothADatedAndAnUndatedWatch()
+    public void R3BlockedWhenOneEpisodeHasBothADatedAndAnUndatedWatch()
     {
         // the undated watch of episode 50 could be later than the dated one, so T1 is no safe cutoff
         var acts = Simple(
             entries: [Entry(999, 50, T1), new MyListSnapshotEntry(998, 50, 1, null, "HDD", IsViewed: true)],
             history: History(("a", [T2]))).Run();
         Assert.Empty(Sets(acts));
-        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+        Assert.Equal([(Rule.R3, "no_playback")], Reports(acts));
     }
 
     [Fact]

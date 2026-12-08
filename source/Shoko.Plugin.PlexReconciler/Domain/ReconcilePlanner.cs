@@ -5,7 +5,7 @@ namespace Shoko.Plugin.PlexReconciler.Domain;
 /// <summary>
 /// The MyList snapshot plus watches the reconciler has written (ledger) or is about to write (this plan) that the
 /// snapshot cannot show yet. Pending fids count as watched; pending eids count as watched on their pending dates, so
-/// later files of those episodes go through the gated R2b path. Questions only the snapshot can answer (is a fid in
+/// later files of those episodes go through the gated R3 path. Questions only the snapshot can answer (is a fid in
 /// MyList, which eids AniDB links it to) go to the <see cref="MyListIndex"/> directly.
 /// </summary>
 public sealed class WatchState
@@ -121,7 +121,7 @@ public static class ReconcilePlanner
     /// <summary>
     /// Per-pass inputs of <see cref="PlanItem"/>. <see cref="WatchState"/>: snapshot + writes already applied
     /// (ledger); drives R1, which must only follow watches that really exist. <see cref="WatchStateWithPlanned"/>:
-    /// additionally counts the SETs planned earlier in this same Plan() call; drives R2/R2b, so a second file of an
+    /// additionally counts the SETs planned earlier in this same Plan() call; drives R2/R3, so a second file of an
     /// episode is gated as a re-watch instead of getting its own R2.
     /// </summary>
     private sealed record PlanContext(
@@ -182,7 +182,7 @@ public static class ReconcilePlanner
     /// <summary>
     /// Two different files of one episode must not both get R2 in one run: Plex history cannot tell which file was
     /// played, so both would claim the same first-watch date. Each pass keeps the earliest of every such conflict as
-    /// R2, treats it as written and plans again, so the others go through the gated R2b path (only plays after that
+    /// R2, treats it as written and plans again, so the others go through the gated R3 path (only plays after that
     /// date and after the file's import count).
     /// </summary>
     private static List<ReconcileAction> PlanSettlingR2Conflicts(
@@ -341,29 +341,29 @@ public static class ReconcilePlanner
         return Set(Rule.R2, Reasons.NewWatch, ratingKey, file, when, path, item.ViewCount);
     }
 
-    private static ReconcileAction PlanR2b(
+    private static ReconcileAction PlanR3(
         PlexItem item, ShokoVideoEntry file, string? path, IReadOnlyList<DateTimeOffset> playsAll, PlanContext ctx)
     {
         var ratingKey = item.RatingKey;
         if (file.CreatedAt is not { } created)
-            return Report(Rule.R2b, Reasons.UnknownFileAge, ratingKey, file);
+            return Report(Rule.R3, Reasons.UnknownFileAge, ratingKey, file);
         if (ctx.R2bPolicy != R2bPolicy.Record)
-            return Report(Rule.R2b, Reasons.IgnorePolicy, ratingKey, file);
+            return Report(Rule.R3, Reasons.IgnorePolicy, ratingKey, file);
         var cutoff = ctx.WatchStateWithPlanned.MaxWatch(file.EpisodeIds);
         var plays = playsAll.Where(t => cutoff is not null && t > cutoff && t > created).ToList();
         if (plays.Count == 0)
-            return Report(Rule.R2b, Reasons.NoPlayback, ratingKey, file);
+            return Report(Rule.R3, Reasons.NoPlayback, ratingKey, file);
         var first = plays.Min();
         if (!ctx.SnapshotFresh)
-            return Report(Rule.R2b, Reasons.StaleSnapshot, ratingKey, file, first);
+            return Report(Rule.R3, Reasons.StaleSnapshot, ratingKey, file, first);
         var prereqs = ctx.WatchStateWithPlanned.PlannedPrerequisites(file.EpisodeIds);
         if (prereqs.Count > 1)
         {
             // would need several R2s of this run to land first: decide next run, once they are written
-            return Report(Rule.R2b, Reasons.MultiplePrerequisites, ratingKey, file, first);
+            return Report(Rule.R3, Reasons.MultiplePrerequisites, ratingKey, file, first);
         }
         int? prerequisite = prereqs.Count == 1 ? prereqs.Single() : null;
-        return Set(Rule.R2b, Reasons.RewatchNewRelease, ratingKey, file, first, path, item.ViewCount, prerequisite);
+        return Set(Rule.R3, Reasons.RewatchNewRelease, ratingKey, file, first, path, item.ViewCount, prerequisite);
     }
 
     private static ReconcileAction? PlanFile(PlexItem item, ShokoVideoEntry file, string? path, PlanContext ctx)
@@ -381,7 +381,7 @@ public static class ReconcilePlanner
             return PlanR2(item, file, path, playsAll, ctx);
         if (watchedOfFile < file.EpisodeIds.Count)
             return Report(Rule.R4, Reasons.PartialEpisode, ratingKey, file);
-        return PlanR2b(item, file, path, playsAll, ctx);
+        return PlanR3(item, file, path, playsAll, ctx);
     }
 
     private static List<ReconcileAction> PlanItem(PlexItem item, Resolution resolution, PlanContext ctx) =>
@@ -417,7 +417,7 @@ public static class ReconcilePlanner
         if (mismatched.Count > 0)
             return mismatched.Select(f => Report(Rule.R4, Reasons.EidMismatch, ratingKey, f)).ToList();
         // Unwatched means never played: viewCount 0 with a history play is an item the user un-marked, which R1 must
-        // not mark again and whose play still counts for R2/R2b.
+        // not mark again and whose play still counts for R2/R3.
         var neverPlayed = item.ViewCount == 0 && ctx.History.GetValueOrDefault(ratingKey) is not { Count: > 0 };
         if (neverPlayed)
             return PlanR1(ratingKey, files.SelectMany(f => f.EpisodeIds).Distinct().Order().ToArray(), ctx.WatchState);

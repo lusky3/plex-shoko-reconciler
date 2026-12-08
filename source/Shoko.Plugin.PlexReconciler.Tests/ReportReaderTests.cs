@@ -81,6 +81,38 @@ public sealed class ReportReaderTests : IDisposable
         Assert.Equal(["title", "path"], exported[0][^2..]);
     }
 
+    private const string OldR2bCsv =
+        "rule,kind,status,rating_key,file_id,fid,eids,when,reason,detail,aid,release_group,anidb_state,anidb_viewdate,title,path\r\n"
+        + "R2b,set_file_watched,reported,rk,3,33,52,2026-01-01T00:00:00+00:00,no_playback,,700,G,HDD,,,\r\n"
+        + "R3,set_file_watched,reported,rk2,4,34,53,2026-01-01T00:00:00+00:00,no_playback,,700,G,HDD,,,\r\n";
+
+    [Fact]
+    public void AReportedR2bRowFromAnOldCsvCountsLikeR3()
+    {
+        Publish(RunA);
+        File.WriteAllText(_tmp.File(RunA + ".csv"), OldR2bCsv);
+
+        var summary = new ReportReader(_writer, _log).Summary(RunA);
+
+        Assert.NotNull(summary);
+        Assert.Equal(2, summary.Reasons[("R3", "no_playback")]);
+        Assert.DoesNotContain(summary.Reasons.Keys, k => k.Item1 == "R2b");
+    }
+
+    [Theory]
+    [InlineData("R3")]
+    [InlineData("R2b")]
+    public void TheRuleFilterMatchesBothNamesOfTheRewatchRule(string filter)
+    {
+        Publish(RunA);
+        File.WriteAllText(_tmp.File(RunA + ".csv"), OldR2bCsv);
+        var rows = new ReportReader(_writer, _log).Rows(RunA)!.ToList();
+        var matches = new Web.RunFilters(filter, "", "", "");
+
+        Assert.Equal(2, rows.Count(matches.Matches));
+        Assert.False(new Web.RunFilters("R4", "", "", "").Matches(rows[0]));
+    }
+
     [Fact]
     public void AReadSummaryIsServedFromTheCacheWhileTheCsvIsUnchanged()
     {

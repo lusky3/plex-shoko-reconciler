@@ -10,7 +10,7 @@ public sealed class ShokoException(string message, Exception? inner = null) : Ex
 /// When this run read a non-empty MyList from Shoko; <c>null</c> for an empty one. Not the time Shoko fetched it from
 /// AniDB, which Shoko does not expose.
 /// </param>
-/// <param name="Fresh">Whether the MyList may drive R2/R2b writes.</param>
+/// <param name="Fresh">Whether the MyList may drive R2/R3 writes.</param>
 public sealed record ShokoSnapshot(
     IReadOnlyList<ShokoVideoEntry> Files,
     MyListIndex Index,

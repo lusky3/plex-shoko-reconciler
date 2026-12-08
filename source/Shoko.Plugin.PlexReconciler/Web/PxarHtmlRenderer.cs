@@ -348,7 +348,7 @@ public static class PxarHtmlRenderer
             ("Record", "Record: mark the newer file watched on AniDB with its own watch date"),
             ("Ignore", "Ignore: change nothing and only list it in the report"),
         })
-            sb.Append($"<option value=\"{E(value)}\"{(value == rules.R2b ? " selected" : "")}>{E(text)}</option>");
+            sb.Append($"<option value=\"{E(value)}\"{(value == rules.Rewatch ? " selected" : "")}>{E(text)}</option>");
         sb.Append("</select></label></p>");
 
         sb.Append("<h3>Path map</h3>");
@@ -729,7 +729,7 @@ public static class PxarHtmlRenderer
         var trigger = run.Meta.Source is { } source ? $"Trigger: {E(PxarLabels.ForSource(source))}. " : "";
         var facts = $"<p class=\"note\">{started}{trigger}Scope: {E(ScopeLabel(run))}. MyList: {E(run.Meta.Snapshot)}.</p>";
         var form = $"<form method=\"get\" action=\"{E(path)}\">"
-            + Select("rule", "Rule", PxarLabels.Rules.Select(r => (r.Rule, r.Rule)), f.Rule)
+            + Select("rule", "Rule", PxarLabels.Rules.Select(r => (r.Rule, r.Rule)), Wire.CurrentRuleName(f.Rule))
             + Select("status", "Result", PxarLabels.Statuses.Select(s => (s.Wire, $"{s.Label.Name} ({s.Wire})")), f.Status)
             + Select("reason", "Reason", reasons.Select(r => (r, PxarLabels.ForReason(r) is { } label ? $"{label.Name} ({r})" : r)), f.Reason)
             + $"<label>Search <input type=\"search\" name=\"q\" value=\"{E(f.Search)}\" placeholder=\"Title or path…\" autocomplete=\"off\" spellcheck=\"false\"></label>"

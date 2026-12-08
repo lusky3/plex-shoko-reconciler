@@ -72,7 +72,7 @@ public sealed class PythonJsonTests
     [Fact]
     public void StringLists()
     {
-        Assert.Equal("{\"k\": [\"R1\", \"R2b\", \"\\u00e9\"]}", One(new List<string> { "R1", "R2b", "\u00e9" }));
+        Assert.Equal("{\"k\": [\"R1\", \"R3\", \"\\u00e9\"]}", One(new List<string> { "R1", "R3", "\u00e9" }));
         Assert.Equal("{\"k\": [\"one\"]}", One(new[] { "one" }));
         Assert.Equal("{\"k\": []}", One(Array.Empty<string>()));
     }

@@ -570,7 +570,7 @@ public class LedgerStore : IDisposable
     /// <summary>
     /// Copies the writes recorded in a PXAR container's <c>ledger.sqlite</c> into this ledger, so the planner treats
     /// them as its own: Plex items PXAR marked played (R1, applied, pending or failed, since such a scrobble may still have
-    /// landed) and file watches it applied (R2 and R2b). Everything else is left out and counted as skipped:
+    /// landed) and file watches it applied (R2 and R3). Everything else is left out and counted as skipped:
     /// failed, planned or unknown rows, and rows the planner could not read, because an unreadable applied watch
     /// holds back every Shoko write. Imported rows keep PXAR's columns and get <see cref="PxarRunIdPrefix"/> in
     /// front of their run id; a row imported before is not added again. The source file is opened read-only.
@@ -684,7 +684,7 @@ public class LedgerStore : IDisposable
         }
         if (row.Kind == ActionKind.SetFileWatched.Value())
         {
-            return (row.Rule == Rule.R2.Value() || row.Rule == Rule.R2b.Value())
+            return (row.Rule == Rule.R2.Value() || Wire.CurrentRuleName(row.Rule ?? "") == Rule.R3.Value())
                 && row.Status == Status.Applied.Value()
                 && ParseWatch(row.FileId, row.Fid, row.Eids, row.When) is not null;
         }
@@ -728,7 +728,7 @@ public class LedgerStore : IDisposable
 
 /// <summary>What <see cref="LedgerStore.ImportPxar"/> did with the rows of a PXAR ledger.</summary>
 /// <param name="Marks">Plex items PXAR marked played (R1) that were added.</param>
-/// <param name="Watches">File watches PXAR applied (R2, R2b) that were added.</param>
+/// <param name="Watches">File watches PXAR applied (R2, R3) that were added.</param>
 /// <param name="Skipped">Rows left out: failed or unfinished writes, unknown kinds and rows that cannot be read.</param>
 /// <param name="AlreadyImported">Rows an earlier import already added.</param>
 public sealed record PxarImportResult(int Marks, int Watches, int Skipped, int AlreadyImported);

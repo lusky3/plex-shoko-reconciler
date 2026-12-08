@@ -1,3 +1,4 @@
+using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
 using Shoko.Plugin.PlexReconciler.Storage;
@@ -135,9 +136,9 @@ public sealed record StatusView
 public sealed record PathMapRow(string Plex, string Shoko);
 
 /// <summary>The Rules panel: the re-watch rule and the path map rows, with what to say when a save was refused.</summary>
-/// <param name="R2b">The wire name of the selected re-watch rule (<c>Record</c> or <c>Ignore</c>); anything else selects none.</param>
+/// <param name="Rewatch">The wire name of the selected re-watch rule (<c>Record</c> or <c>Ignore</c>); anything else selects none.</param>
 /// <param name="Error">A fixed sentence about why the submitted form was refused; <c>null</c> when there is none.</param>
-public sealed record RulesView(string R2b, IReadOnlyList<PathMapRow> Rows, string? Error = null);
+public sealed record RulesView(string Rewatch, IReadOnlyList<PathMapRow> Rows, string? Error = null);
 
 /// <summary>What the apply confirmation page shows.</summary>
 public sealed record ApplyConfirmView
@@ -158,7 +159,7 @@ public sealed record RunFilters(string Rule, string Status, string Reason, strin
     public bool Any => Rule.Length > 0 || Status.Length > 0 || Reason.Length > 0 || Search.Length > 0;
 
     public bool Matches(ReportRow row) =>
-        (Rule.Length == 0 || row.Value("rule") == Rule)
+        (Rule.Length == 0 || Wire.CurrentRuleName(row.Value("rule")) == Wire.CurrentRuleName(Rule))
         && (Status.Length == 0 || row.Value("status") == Status)
         && (Reason.Length == 0 || row.Value("reason") == Reason)
         && (Search.Length == 0 || Enumerable.Range(0, ReportWriter.Columns.Count)

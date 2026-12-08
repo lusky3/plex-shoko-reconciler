@@ -166,19 +166,19 @@ public sealed class ReconcileRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task MaxWritesCapsAMixedR1R2AndR2bRunInExecutionOrder()
+    public async Task MaxWritesCapsAMixedR1R2AndR3RunInExecutionOrder()
     {
-        TwoFilesOneEpisode(); // R2 for file 1, R2b for file 2
+        TwoFilesOneEpisode(); // R2 for file 1, R3 for file 2
         _h.Shoko.MyList.Add(Ml(12345, 60, "2026-02-01T10:00:00+00:00"));
         _h.AddFile(3, 12345, 60, "/shoko/a/e3.mkv");
         _h.AddItem("rk3", "/plex/a/e3.mkv"); // R1
         _h.Config.MaxWrites = 2;
         var result = await _h.Run();
         Assert.Equal(["rk3"], _h.Plex.Scrobbles); // R1 first
-        Assert.Equal([1], _h.Shoko.Writes.Select(w => w.FileId)); // then R2; R2b is over the cap
+        Assert.Equal([1], _h.Shoko.Writes.Select(w => w.FileId)); // then R2; R3 is over the cap
         Assert.Equal(2, result.Counts["applied"]);
         Assert.Equal(1, result.Counts["capped"]);
-        Assert.Contains(("R2b", "capped"), Rows(result).Select(r => (r["rule"], r["status"])));
+        Assert.Contains(("R3", "capped"), Rows(result).Select(r => (r["rule"], r["status"])));
     }
 
     [Fact]
@@ -251,7 +251,7 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Equal("plan", Storage.ReportWriter.LoadRunMeta(Path.ChangeExtension(result.ReportPath, ".json"))!.Mode);
     }
 
-    // R2b ordering ----------------------------------------------------------------------------------------------
+    // R3 ordering ----------------------------------------------------------------------------------------------
     private void TwoFilesOneEpisode()
     {
         _h.Shoko.MyList.AddRange([Ml(11, 50), Ml(12, 50)]);
@@ -264,35 +264,35 @@ public sealed class ReconcileRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task R2bRunsAfterItsR2Prerequisite()
+    public async Task R3RunsAfterItsR2Prerequisite()
     {
         TwoFilesOneEpisode();
         var result = await _h.Run();
         Assert.Equal([1, 2], _h.Shoko.Writes.Select(w => w.FileId));
-        Assert.Contains(("R2b", "applied", "rewatch_new_release", ""), Reasons(result));
+        Assert.Contains(("R3", "applied", "rewatch_new_release", ""), Reasons(result));
     }
 
     [Fact]
-    public async Task R2bIsSkippedWhenItsPrerequisiteDidNotApply()
+    public async Task R3IsSkippedWhenItsPrerequisiteDidNotApply()
     {
         TwoFilesOneEpisode();
         _h.Shoko.Live[1] = _h.Shoko.Files[1] with { ManualLink = true };
         var result = await _h.Run();
         Assert.Empty(_h.Shoko.Writes);
-        Assert.Contains(("R2b", "skipped", "rewatch_new_release", "prerequisite_not_applied"), Reasons(result));
+        Assert.Contains(("R3", "skipped", "rewatch_new_release", "prerequisite_not_applied"), Reasons(result));
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task R2bIsSkippedWhenTheScopeLeavesItsPrerequisiteOut(bool apply)
+    public async Task R3IsSkippedWhenTheScopeLeavesItsPrerequisiteOut(bool apply)
     {
         // a trigger for rk2 alone: the R2 of file 1 (rk1) is not part of this run, so the re-watch date of file 2
         // must not be written ahead of the first-watch date
         TwoFilesOneEpisode();
         var result = await _h.Run(apply, scope: new RunScope(RatingKeys: new HashSet<string> { "rk2" }));
         Assert.Empty(_h.Shoko.Writes);
-        Assert.Equal([("R2b", "skipped", "rewatch_new_release", "prerequisite_not_applied")], Reasons(result));
+        Assert.Equal([("R3", "skipped", "rewatch_new_release", "prerequisite_not_applied")], Reasons(result));
         Assert.False(_h.Ledger.SeenSuccess(ActionKind.SetFileWatched, 2));
     }
 
@@ -302,14 +302,14 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.False(Enum.IsDefined(default(Status)));
 
     [Fact]
-    public void ExecutionOrderPutsR1ThenR2ThenR2b()
+    public void ExecutionOrderPutsR1ThenR2ThenR3()
     {
         ReconcileAction Act(ActionKind kind, Rule rule) =>
             new(kind, rule, "rk", 1, 1, EquatableArray<int>.Empty, Ts("2026-01-01T00:00:00+00:00"), "x");
         var ordered = ReconcileRunner.ExecutionOrder(
-            [Act(ActionKind.SetFileWatched, Rule.R2b), Act(ActionKind.Report, Rule.R4), Act(ActionKind.SetFileWatched, Rule.R2), Act(ActionKind.MarkPlexPlayed, Rule.R1)],
+            [Act(ActionKind.SetFileWatched, Rule.R3), Act(ActionKind.Report, Rule.R4), Act(ActionKind.SetFileWatched, Rule.R2), Act(ActionKind.MarkPlexPlayed, Rule.R1)],
             RunScope.Full);
-        Assert.Equal([Rule.R1, Rule.R2, Rule.R2b], ordered.Select(a => a.Rule));
+        Assert.Equal([Rule.R1, Rule.R2, Rule.R3], ordered.Select(a => a.Rule));
     }
 
     // snapshot --------------------------------------------------------------------------------------------------
@@ -657,7 +657,7 @@ public sealed class ReconcileRunnerTests : IDisposable
 
         Assert.Empty(result.UnreadableLedgerRows);
         // With the row readable the second file is a re-watch of a newer release, not a first watch.
-        Assert.Contains(("R2b", "applied", "rewatch_new_release", ""), Reasons(result));
+        Assert.Contains(("R3", "applied", "rewatch_new_release", ""), Reasons(result));
     }
 
     [Fact]

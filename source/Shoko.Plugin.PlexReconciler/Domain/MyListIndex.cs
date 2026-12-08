@@ -93,7 +93,7 @@ public sealed class MyListIndex
 
 }
 
-/// <summary>Whether the MyList snapshot is recent enough to drive R2/R2b writes.</summary>
+/// <summary>Whether the MyList snapshot is recent enough to drive R2/R3 writes.</summary>
 public static class SnapshotFreshness
 {
     /// <summary>Tolerated clock skew between the Shoko host and the reconciler's clock.</summary>

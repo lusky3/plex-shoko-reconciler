@@ -25,7 +25,7 @@ public class ReconcileRules : IPluginConfiguration, IConfigurationWithNewFactory
     [Display(Name = "Path map", Description = "Only needed when Plex and Shoko see the same files under different folders. The longest matching prefix wins. A row with an empty prefix is ignored.")]
     public List<PathMapEntry> PathMap { get; set; } = [];
 
-    /// <summary>Whether a re-watch of a newer release records its own AniDB watch date (rule R2b).</summary>
+    /// <summary>Whether a re-watch of a newer release records its own AniDB watch date (rule R3).</summary>
     [Display(Name = "Re-watch of a newer release", Description = "Record: mark the newer file watched on AniDB with its own watch date. Ignore: change nothing and only list it in the report.")]
     public R2bPolicy R2bPolicy { get; set; } = R2bPolicy.Record;
 

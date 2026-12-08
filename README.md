@@ -3,7 +3,7 @@
 A Shoko Server 6 plugin that keeps Plex and AniDB watch state in step, in both directions:
 
 - When AniDB has every episode of a file as watched and the Plex item has never been played, the plugin marks the Plex item played (rule R1).
-- When Plex shows a play and AniDB has the episode unwatched, the plugin saves the watch date on the exact Shoko file that Plex played (rule R2). A play of a different release of an episode that is already watched gets its own date (rule R2b).
+- When Plex shows a play and AniDB has the episode unwatched, the plugin saves the watch date on the exact Shoko file that Plex played (rule R2). A play of a different release of an episode that is already watched gets its own date (rule R3).
 - Anything it can't decide safely is listed in the run report and not written (rule R4).
 
 It never marks anything unwatched on Plex, Shoko or AniDB, and it never overwrites a watch date Shoko already has.
@@ -61,8 +61,8 @@ Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI
 | Plex client identifier | `PlexClientIdentifier` | a new GUID | Sent to plex.tv and the Plex server as `X-Plex-Client-Identifier`. No need to change it. |
 | Plex libraries | `PlexSections` | none | Ids of the Plex libraries to scan, each at least 1. Not in Shoko's settings form: set by "Choose libraries" on the Status page. Nothing runs while it is empty. |
 | Path map | `PathMap` | none | Not in Shoko's settings form: edited in the Rules panel on the Status page. Pairs of a Plex path prefix and the Shoko prefix it stands for. The longest matching Plex prefix wins, and only on a folder boundary. An entry with an empty prefix on either side is ignored. |
-| Re-watch of a newer release | `R2bPolicy` | `Record` | Not in Shoko's settings form: set in the Rules panel on the Status page. `Record`: a re-watch of a different release gets its own watch date (R2b). `Ignore`: such re-watches are only listed in the report. |
-| Snapshot max age (hours) | `SnapshotMaxAgeHours` | 26 | Currently has no effect. Shoko doesn't expose when it fetched the MyList, so the plugin can't measure its age. What holds back R2 and R2b writes is an empty MyList. Accepts 1 or more. |
+| Re-watch of a newer release | `R2bPolicy` | `Record` | Not in Shoko's settings form: set in the Rules panel on the Status page. `Record`: a re-watch of a different release gets its own watch date (R3). `Ignore`: such re-watches are only listed in the report. |
+| Snapshot max age (hours) | `SnapshotMaxAgeHours` | 26 | Currently has no effect. Shoko doesn't expose when it fetched the MyList, so the plugin can't measure its age. What holds back R2 and R3 writes is an empty MyList. Accepts 1 or more. |
 | Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko together. The rest are reported as `capped` and wait for the next run. 0 allows none. |
 | Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs. 0 turns polling off. Values above 10080 (7 days) are treated as 7 days. When on, a run also starts when Shoko starts. A change needs a Shoko restart. |
 | Run when Shoko marks a file watched | `EnableR1EventTrigger` | off | Queues a full apply run whenever a file is saved as watched in Shoko. The plugin's own writes don't trigger it. |
@@ -71,16 +71,16 @@ Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI
 
 ## Rules
 
-There is no R3; the numbering comes from PXAR.
+R3 was called R2b before 0.1.0-rc.6, in PXAR and in older ledgers and reports. Those still read correctly.
 
 | Rule | When | What happens |
 | --- | --- | --- |
 | R1 | The Plex item has never been played (view count 0 and no play in Plex's history) and AniDB has every episode of its file as watched. | The Plex item is marked played. |
 | R2 | The Plex item has been played and AniDB has none of the file's episodes as watched. | The watch date is saved on that Shoko file. The date is the earliest play in Plex's history, or Plex's "last viewed" date when there is no history. |
-| R2b | The Plex item has been played, AniDB already has the episodes as watched, but not this file. | If the policy is `Record` and Plex has a play later than the latest known watch and later than the file's import, that play's date is saved on the file. Otherwise the item is reported. |
+| R3 | The Plex item has been played, AniDB already has the episodes as watched, but not this file. | If the policy is `Record` and Plex has a play later than the latest known watch and later than the file's import, that play's date is saved on the file. Otherwise the item is reported. |
 | R4 | The plugin can't tell which file or which date is right. | Reported only. Nothing is written. |
 
-A Plex item that was played and then marked unwatched (view count 0, but with history) is not treated as unplayed: R1 won't mark it again, and its plays still count for R2 and R2b.
+A Plex item that was played and then marked unwatched (view count 0, but with history) is not treated as unplayed: R1 won't mark it again, and its plays still count for R2 and R3.
 
 ### Reasons you are likely to see
 
@@ -210,7 +210,7 @@ Bring PXAR's ledger across before the first Apply. Otherwise every Plex item PXA
 3. Restart Shoko. While the plugin starts, it imports the file and renames it to `pxar-ledger.sqlite.imported`. The Shoko log says how many marks and watches it took over. If the import fails, the log says why and the file stays where it is for the next start. While it waits there, runs write no watch date to Shoko (those rows say "Held back: PXAR ledger not imported"); marking Plex items played goes on. Fix the file and restart Shoko, or remove the file to give up the import.
 4. Run a dry run. The items PXAR marked played now report `plex_marked_by_reconciler` instead of an R2.
 
-The import takes the Plex items PXAR marked played (R1, including scrobbles that failed or never finished, since Plex may have applied them) and the watches it applied (R2 and R2b). Failed watches and rows that can't be read are left out. Imported rows show on the Ledger page with run ids starting with `pxar:`, and importing the same file again adds nothing. The Shoko file ids in PXAR's watches are only right when Shoko kept its database across the move, as an in-place upgrade from Shoko 5 to 6 does. If Shoko was set up afresh, remove them before the first Apply with `DELETE FROM actions WHERE run_id LIKE 'pxar:%' AND kind = 'set_file_watched'` on `ledger.sqlite`; the log repeats this whenever watches are imported. If you copied PXAR's file in as the plugin's own `ledger.sqlite` instead, PXAR's rows kept their run ids; they are the watch rows with no attempt count, so remove them with `DELETE FROM actions WHERE kind = 'set_file_watched' AND attempts IS NULL`, which leaves the plugin's own writes alone.
+The import takes the Plex items PXAR marked played (R1, including scrobbles that failed or never finished, since Plex may have applied them) and the watches it applied (R2 and R3, which PXAR called R2b). Failed watches and rows that can't be read are left out. Imported rows show on the Ledger page with run ids starting with `pxar:`, and importing the same file again adds nothing. Imported PXAR rows keep the name R2b for the re-watch rule. The Shoko file ids in PXAR's watches are only right when Shoko kept its database across the move, as an in-place upgrade from Shoko 5 to 6 does. If Shoko was set up afresh, remove them before the first Apply with `DELETE FROM actions WHERE run_id LIKE 'pxar:%' AND kind = 'set_file_watched'` on `ledger.sqlite`; the log repeats this whenever watches are imported. If you copied PXAR's file in as the plugin's own `ledger.sqlite` instead, PXAR's rows kept their run ids; they are the watch rows with no attempt count, so remove them with `DELETE FROM actions WHERE kind = 'set_file_watched' AND attempts IS NULL`, which leaves the plugin's own writes alone.
 
 ### From a build made before the code audit
 
