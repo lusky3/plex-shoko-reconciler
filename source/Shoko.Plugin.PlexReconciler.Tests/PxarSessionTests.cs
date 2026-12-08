@@ -31,7 +31,7 @@ public sealed class PxarSessionTests : IAsyncDisposable
 
     public PxarSessionTests()
     {
-        var settings = new FakeSettings(_h.Config);
+        var settings = new FakeSettings(_h.Config, _h.Rules);
         _worker = new ReconcileWorker(_h.Runner, settings, NullLogger<ReconcileWorker>.Instance);
         _worker.Update(s => s with { LoopRunning = true });
         _ledger = new LedgerStore(_tmp.File("ledger.sqlite"));
@@ -110,6 +110,17 @@ public sealed class PxarSessionTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task TheBootstrapPageUsesShokosDarkBackgroundSoTheIframeDoesNotFlashWhite()
+    {
+        var body = await (await Send(HttpMethod.Get, "/pxar/session")).Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+
+        Assert.Contains("<meta name=\"color-scheme\" content=\"dark\">", body);
+        Assert.Contains("<meta name=\"theme-color\" content=\"#282e38\">", body);
+        Assert.Contains("background:var(--page)", body);
+        Assert.Contains("role=\"status\" aria-live=\"polite\"", body);
+    }
+
+    [Fact]
     public async Task TheScriptReadsTheWebUisKeyAndPostsItAsAnApiKeyHeader()
     {
         var response = await Send(HttpMethod.Get, "/pxar/session.js");
@@ -123,6 +134,52 @@ public sealed class PxarSessionTests : IAsyncDisposable
         Assert.Contains("/pxar/session", script);
         Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
         Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
+    }
+
+    [Theory]
+    [InlineData("status", "/pxar")]
+    [InlineData("runs", "/pxar/runs")]
+    [InlineData("reported", "/pxar/reported")]
+    [InlineData("ledger", "/pxar/ledger")]
+    public async Task Session_RedirectsToTheNamedPage(string to, string target)
+    {
+        var cookie = await SignIn();
+        var response = await Send(HttpMethod.Get, "/pxar/session?to=" + to, cookie: cookie);
+
+        Assert.Equal(HttpStatusCode.SeeOther, response.StatusCode);
+        Assert.Equal(target, response.Headers.Location?.OriginalString);
+    }
+
+    [Theory]
+    [InlineData("https%3A%2F%2Fevil.example")]
+    [InlineData("%2F%2Fevil.example")]
+    [InlineData("..%2Fx")]
+    [InlineData("")]
+    [InlineData("nope")]
+    public async Task Session_IgnoresUnknownAndAbsoluteTo(string to)
+    {
+        var cookie = await SignIn();
+        var response = await Send(HttpMethod.Get, "/pxar/session?to=" + to, cookie: cookie);
+
+        Assert.Equal(HttpStatusCode.SeeOther, response.StatusCode);
+        Assert.Equal("/pxar", response.Headers.Location?.OriginalString);
+
+        var shell = await (await Send(HttpMethod.Get, "/pxar/session?to=" + to)).Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("data-next=\"/pxar\"", shell);
+        Assert.DoesNotContain("evil", shell);
+    }
+
+    [Fact]
+    public async Task SessionScript_KeepsTo()
+    {
+        var shell = await (await Send(HttpMethod.Get, "/pxar/session?to=ledger")).Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("data-next=\"/pxar/ledger\"", shell);
+        Assert.DoesNotContain("<script>", shell);
+
+        var script = await (await Send(HttpMethod.Get, "/pxar/session.js")).Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("dataset.next", script);
+        Assert.Contains("location.replace(next)", script);
+        Assert.DoesNotContain("location.replace('/pxar')", script);
     }
 
     [Fact]

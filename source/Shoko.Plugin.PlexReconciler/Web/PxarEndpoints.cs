@@ -162,14 +162,15 @@ public static class PxarEndpoints
         var (payload, error) = await ReadWebhookPayloadAsync(ctx);
         if (error is not null)
             return error;
+        var rules = settings.Rules;
         switch (ParseWebhookPayload(payload!))
         {
             case WebhookEvent.Invalid invalid:
                 return BadRequest(invalid.Code, invalid.Message);
-            case WebhookEvent.Scrobble when config.PlexSections is not { Count: > 0 }:
+            case WebhookEvent.Scrobble when rules.PlexSections is not { Count: > 0 }:
                 // The worker would skip the run as not configured, so answering "queued" would be untrue.
                 return Ignored("not_configured");
-            case WebhookEvent.Scrobble scrobble when !InConfiguredSections(config, scrobble.Section):
+            case WebhookEvent.Scrobble scrobble when !InConfiguredSections(rules, scrobble.Section):
                 return Ignored("other_library");
             case WebhookEvent.Scrobble scrobble:
                 var outcome = worker.TryEnqueue(new TriggerRequest([scrobble.RatingKey], true, RunSources.PlexWebhook));
@@ -269,10 +270,10 @@ public static class PxarEndpoints
     }
 
     /// <summary>Only a scrobble that names one of the selected libraries counts.</summary>
-    private static bool InConfiguredSections(PlexReconcilerConfig config, string? section) =>
+    private static bool InConfiguredSections(ReconcileRules rules, string? section) =>
         section is not null
         && int.TryParse(section, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
-        && config.PlexSections.Contains(id);
+        && rules.PlexSections.Contains(id);
 
     // ---- trigger -------------------------------------------------------------------------------------------
 

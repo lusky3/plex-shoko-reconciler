@@ -19,16 +19,32 @@ public static class PxarSessionEndpoints
     public const string ScriptPath = "/pxar/session.js";
 
     /// <summary>
-    /// Scripts only from this plugin, requests only back to it, and nothing else. No inline script: the page holds no
-    /// code of its own.
+    /// Scripts only from this plugin, requests only back to it, and inline styles for the page's few rules. No inline
+    /// script: the page holds no code of its own.
     /// </summary>
     public const string ContentSecurityPolicy =
-        "default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+        "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
-    private const string Page =
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Plex AniDB Reconciler</title></head>"
-        + "<body><p id=\"message\">Signing in with your Shoko session.</p>"
-        + "<noscript>This page needs JavaScript to sign in with your Shoko session.</noscript>"
+    /// <summary>The pages Shoko's sidebar opens, by the <c>to</c> key of their <c>/pxar/session</c> address.</summary>
+    private static readonly Dictionary<string, string> Targets = new(StringComparer.Ordinal)
+    {
+        ["status"] = "/pxar",
+        ["runs"] = "/pxar/runs",
+        ["reported"] = "/pxar/reported",
+        ["ledger"] = "/pxar/ledger",
+    };
+
+    /// <summary>Where <c>to</c> leads: an allow-list lookup, so nothing the caller sent ever reaches a redirect or the page.</summary>
+    private static string NextPath(string? to) =>
+        to is not null && Targets.TryGetValue(to, out var path) ? path : "/pxar";
+
+    private static string Page(string next) =>
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        + "<meta name=\"color-scheme\" content=\"dark\"><meta name=\"theme-color\" content=\"" + PxarStyle.PageColor + "\">"
+        + "<title>Plex AniDB Reconciler</title><style>" + PxarStyle.SignIn + "</style></head>"
+        + "<body data-next=\"" + next + "\"><p id=\"message\" role=\"status\" aria-live=\"polite\">Signing in with your Shoko session…</p>"
+        + "<noscript><p>This page needs JavaScript to sign in with your Shoko session.</p></noscript>"
         + "<script src=\"" + ScriptPath + "\"></script></body></html>";
 
     // Reads the key from where Shoko's web UI keeps it: the tab's sessionStorage ("state", apiSession.apikey), else
@@ -36,6 +52,7 @@ public static class PxarSessionEndpoints
     private const string Script = """
         (function () {
           var message = document.getElementById('message');
+          var next = document.body.dataset.next || '/pxar';
           function say(text) { if (message) { message.textContent = text; } }
           function stored(area, name) {
             try { return JSON.parse(window[area].getItem(name) || 'null'); } catch (e) { return null; }
@@ -53,7 +70,7 @@ public static class PxarSessionEndpoints
           }
           fetch('/pxar/session', { method: 'POST', headers: { apikey: key }, credentials: 'same-origin', cache: 'no-store' })
             .then(function (response) {
-              if (response.status === 204) { location.replace('/pxar'); }
+              if (response.status === 204) { location.replace(next); }
               else if (response.status === 403) { say('Your Shoko user is not an administrator.'); }
               else { say('Signing in failed (HTTP ' + response.status + ').'); }
             })
@@ -83,10 +100,11 @@ public static class PxarSessionEndpoints
 
     private static IResult ShowPage(HttpContext ctx)
     {
+        var next = NextPath(ctx.Request.Query["to"].FirstOrDefault());
         if (!PxarAdminSession.HasSession(ctx))
-            return Results.Content(Page, "text/html; charset=utf-8", System.Text.Encoding.UTF8);
+            return Results.Content(Page(next), "text/html; charset=utf-8", System.Text.Encoding.UTF8);
         ctx.Response.StatusCode = StatusCodes.Status303SeeOther;
-        ctx.Response.Headers.Location = "/pxar";
+        ctx.Response.Headers.Location = next;
         return Results.Empty;
     }
 
