@@ -139,6 +139,49 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Equal([1, 1], _h.Shoko.Syncs);
     }
 
+    /// <summary>A manual link for Shoko file <paramref name="id"/> (one episode each) that Shoko already has watched.</summary>
+    private void AlreadyWatchedManualLink(int id)
+    {
+        _h.AddFile(id, 12000 + id, 50 + id, $"/shoko/a/e{id}.mkv");
+        _h.Shoko.Files[id] = _h.Shoko.Files[id] with { AniDBFileId = null, ManualLink = true };
+        _h.AddItem($"rk{id}", $"/plex/a/e{id}.mkv", views: 1, last: "2026-02-10T20:00:00+00:00");
+        _h.AddPlay($"rk{id}", "2026-02-10T20:00:00+00:00");
+        _h.Shoko.Stats[id] = new ShokoUserStats(1, Ts("2025-06-01T00:00:00+00:00"));
+    }
+
+    [Fact]
+    public async Task AlreadyWatchedManualLinkSyncsAreBoundedByTheWriteCap()
+    {
+        for (var i = 1; i <= 3; i++)
+            AlreadyWatchedManualLink(i);
+        _h.Config.MaxWrites = 2;
+        var result = await _h.Run();
+        Assert.Equal(2, _h.Shoko.Syncs.Count);
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Equal(1, result.Counts["capped"]);
+    }
+
+    [Fact]
+    public async Task AlreadyWatchedManualLinkSyncUsesTheBudgetOfALaterSet()
+    {
+        AlreadyWatchedManualLink(1);
+        _h.NewWatch(shokoId: 2, fid: 1002, eid: 52, key: "rk2");
+        _h.Config.MaxWrites = 1;
+        var result = await _h.Run();
+        Assert.Equal([1], _h.Shoko.Syncs);
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Equal(1, result.Counts["capped"]);
+    }
+
+    [Fact]
+    public async Task GenericSyncReceivesTheRunsStopToken()
+    {
+        ManualLinkWatch();
+        using var cts = new CancellationTokenSource();
+        await _h.Run(ct: cts.Token);
+        Assert.Equal(cts.Token, Assert.Single(_h.Shoko.SyncTokens));
+    }
+
     [Fact]
     public async Task DryRunManualLinkNeverSyncs()
     {

@@ -398,12 +398,17 @@ public sealed class ReconcileRunner(
                 stats = watches.ReadStats(fileId);
                 if (stats.Watched)
                 {
-                    // never overwrite; but a manual link's AniDB generic entries may still be missing
+                    // Never overwrite; but a manual link's AniDB generic entries may still be missing. Each such
+                    // sync uses one unit of the write budget, so a backlog of them is spread over several runs.
+                    // (The budget was checked before this action started, so it is positive here.)
                     if (action.ManualLink)
+                    {
+                        budget--;
                         logger.LogInformation(
                             "Manual link {FileId} already watched in Shoko; AniDB generic sync: {Result}",
                             fileId,
                             await RunGenericSyncAsync(fileId).ConfigureAwait(false));
+                    }
                     return new Outcome(action, Status.Skipped, Reasons.ShokoAlreadyWatched);
                 }
                 if (stop.IsCancellationRequested)
@@ -427,12 +432,15 @@ public sealed class ReconcileRunner(
             return new Outcome(action, Status.Applied, detail, ShokoAudit(stats), written);
         }
 
-        /// <summary>The port never throws; this keeps even a broken one from changing the action's status.</summary>
+        /// <summary>
+        /// The port never throws and answers <c>anidb_sync_failed</c> when the stop token cancels it; this keeps even a
+        /// broken one from changing the action's status.
+        /// </summary>
         private async Task<string> RunGenericSyncAsync(int fileId)
         {
             try
             {
-                return await genericSync.SyncAsync(fileId, CancellationToken.None).ConfigureAwait(false);
+                return await genericSync.SyncAsync(fileId, stop).ConfigureAwait(false);
             }
             catch (Exception ex)
             {

@@ -169,6 +169,25 @@ public sealed class ShokoGenericSyncTests
     }
 
     [Fact]
+    public async Task SyncWaitsTwoSecondsBetweenBusyAttempts()
+    {
+        _mylist.Setup(m => m.SyncAsync(It.IsAny<IEnumerable<IShokoEpisode>>(), It.IsAny<MylistSyncOptions?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((MylistSyncResult?)null);
+
+        var task = Sync().SyncAsync(VideoId, _ct);
+        await Task.Yield();
+        _time.Advance(TimeSpan.FromSeconds(2) - TimeSpan.FromTicks(1));
+        await Task.Yield();
+        _mylist.Verify(m => m.SyncAsync(It.IsAny<IEnumerable<IShokoEpisode>>(), It.IsAny<MylistSyncOptions?>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        _time.Advance(TimeSpan.FromTicks(1));
+        while (_mylist.Invocations.Count < 2)
+            await Task.Yield();
+        _mylist.Verify(m => m.SyncAsync(It.IsAny<IEnumerable<IShokoEpisode>>(), It.IsAny<MylistSyncOptions?>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+        await RunAdvancingTime(task);
+    }
+
+    [Fact]
     public async Task SyncRetriesWhenApplyIsBusy()
     {
         var keep = Step(MylistSyncActionKind.ExportWatchedState);
