@@ -274,7 +274,7 @@ R1 write:
 R2 and R3 write:
 
 1. Re-read the video. If Shoko no longer has it, its manual-link flag differs from the planned one, its episodes or matched path changed, or (recognised files only) its `fid` changed: `failed`, detail `shoko_changed`.
-2. Read the user's data for the file. If it has a last-played date or a play count above 0: `skipped`, detail `shoko_already_watched`. No ledger row. For a manual link, the generic-entry sync below still runs, and its result is logged.
+2. Read the user's data for the file. If it has a last-played date or a play count above 0: `skipped`, detail `shoko_already_watched`. No ledger row. For a manual link, the generic-entry sync below still runs and its result is logged; it uses one unit of the write budget.
 3. `IUserDataService.SaveVideoUserData` with `PlaybackCount = 1` and `LastPlayedAt` set to the date in UTC, truncated to whole seconds.
 4. Record `applied` or `failed` in the ledger.
 5. For a manual link whose write was applied, run the generic-entry sync below. The result goes in the action's `detail`. It never changes the status.
@@ -290,12 +290,14 @@ Generic-entry sync. A manually linked file has no AniDB file entry, but AniDB ke
 
 `anidb_generic_queued` means queued, not confirmed: Shoko sends the AniDB calls as jobs, and the next MyList snapshot shows the result. Whether Shoko adds generic entries at all depends on its `AniDb.MyList.AddFiles` setting, which the plugin doesn't change.
 
+An applied write is never synced again: its ledger row is `applied`, so a busy or failed sync (`anidb_sync_busy`, `anidb_sync_failed`) is not retried by the plugin. Shoko's next MyList sync (with `AddFiles` on) or its Sync MyList action can add the entry. Only the `shoko_already_watched` path runs the sync again on later runs, because it leaves no ledger row. Each sync on that path uses one unit of the write budget (`MaxWrites`); once the budget is spent the action is `capped` and waits for a later run.
+
 Failures and shutdown:
 
 - An exception from one Plex or Shoko write fails that action only; the run continues. The detail is the message of a `PlexException` or `ShokoException`, and the type name of anything else.
 - A ledger failure during execution stops the run. The outcomes so far are published as a partial report before the exception leaves the runner. The action that was being recorded keeps its real outcome in that report: `applied` with detail `ledger_write_failed` when the Plex or Shoko write had succeeded, the write's own failure when it had failed, and `failed` with the exception's type name when the ledger failed before any write.
 
-Unreadable ledger rows. The planner needs every applied SET to tell a re-watch of a newer release (R3, gated by the latest known watch) from a first watch (R2). An applied SET row whose file id, AniDB file id, episode ids or time is missing or malformed can't be used, so the run fails closed: it plans as usual, executes no SET at all (every R2 and R3 is `skipped` with `ledger_row_unreadable`, in a dry run too), logs the row ids and returns them in `RunResult.UnreadableLedgerRows`. R1 actions still execute. They are planned from the same incomplete list, but an R1 needs every episode of the item to be watched, so a missing watch can only make the planner plan fewer R1s, never a wrong one.
+Unreadable ledger rows. The planner needs every applied SET to tell a re-watch of a newer release (R3, gated by the latest known watch) from a first watch (R2). An applied SET row whose file id, episode ids or time is missing or malformed, or whose AniDB file id is malformed (a null one is valid: manual links have none), can't be used, so the run fails closed: it plans as usual, executes no SET at all (every R2 and R3 is `skipped` with `ledger_row_unreadable`, in a dry run too), logs the row ids and returns them in `RunResult.UnreadableLedgerRows`. R1 actions still execute. They are planned from the same incomplete list, but an R1 needs every episode of the item to be watched, so a missing watch can only make the planner plan fewer R1s, never a wrong one.
 - The cancellation token is the graceful-stop signal. No write starts after it; the remaining actions are `skipped`/`shutdown`. A write in flight is not cancelled, so a pending R1 row always gets its outcome. Cancellation while still reading throws `OperationCanceledException`.
 
 ### 5.5 Reports and ledger

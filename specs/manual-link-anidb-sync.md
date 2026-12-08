@@ -43,8 +43,8 @@ A file is a manual link when `ShokoVideoEntry.ManualLink` is true. Its `AniDBFil
 1. The pre-write re-read fails as `shoko_changed` when the file's manual-link flag differs from the planned one, when its episodes or matched path changed, or (recognised files only) when its fid changed.
 2. Write to Shoko exactly as today.
 3. For a manual link, after the Shoko write succeeds, sync the file's generic entries (below). Also sync when the write is skipped as `shoko_already_watched`, since that is the case where Shoko is watched but AniDB may not be.
-4. The sync never changes the action's status. An applied write stays `applied`; its CSV `detail` holds the sync result. A skipped `shoko_already_watched` keeps that detail and logs the sync result.
-5. Dry runs, the cap, hold-backs and the ledger work as for any SET. The ledger already accepts a null fid.
+4. The sync never changes the action's status. An applied write stays `applied`; its CSV `detail` holds the sync result. A skipped `shoko_already_watched` keeps that detail and logs the sync result. An applied write is never synced again, because its ledger row is `applied`: a busy or failed sync is not retried by the plugin, and Shoko's next MyList sync (with `AddFiles` on) or its Sync MyList action can add the entry.
+5. Dry runs, the cap, hold-backs and the ledger work as for any SET. The ledger already accepts a null fid. Each sync on the `shoko_already_watched` path uses one unit of the "Max writes per run" budget, so a backlog of them cannot make unbounded Shoko and AniDB calls in one run; when the budget is spent the action is `capped` and waits for a later run.
 
 ### Generic-entry sync
 

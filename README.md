@@ -105,12 +105,11 @@ In the `reason` column of a reported row:
 
 In the `status` and `detail` columns:
 
-- `anidb_generic_queued`: for a manually linked file, the episode was queued on AniDB as a generic entry, with the watch date. Queued, not confirmed.
-- `anidb_nothing_planned`: Shoko's MyList sync planned nothing for this episode, so nothing was queued.
-- `anidb_sync_busy`: another MyList sync was running in Shoko. A later run tries again.
-- `anidb_sync_failed`: Shoko's MyList sync failed for this episode. The Shoko log says why. A later run tries again.
+- `anidb_generic_queued`: for a manually linked file, the file's episodes were queued on AniDB as generic entries, with the watch date. Queued, not confirmed.
+- `anidb_nothing_planned`: Shoko's MyList sync planned nothing for this file's episodes, so nothing was queued.
+- `anidb_sync_busy`: another MyList sync was running in Shoko. The plugin does not retry a write it already made; Shoko's next MyList sync (with `AddFiles` on) or its Sync MyList action can add the entry.
+- `anidb_sync_failed`: Shoko's MyList sync failed for this file's episodes. The Shoko log says why. The plugin does not retry a write it already made; Shoko's next MyList sync (with `AddFiles` on) or its Sync MyList action can add the entry.
 - `anidb_not_anidb_user`: the reconciled Shoko user is not the user Shoko syncs with AniDB, so nothing was queued.
-
 - `capped`: the run reached "Max writes per run". The row is written on a later run, or raise the setting.
 - `skipped_ledger`: the ledger says this write was already made.
 - `failed` with `shoko_changed`: the file changed in Shoko between planning and writing. It is planned again on the next run.
@@ -126,10 +125,12 @@ A file you linked to its episode by hand in Shoko has no AniDB file id. The plug
 
 After the plugin saves a watch date on a manually linked file, it asks Shoko to sync that file's episodes to AniDB as generic entries. It does the same when Shoko already has the watch date. For this to work:
 
-- Shoko's `AddFiles` and `SetWatched` MyList settings must be on. The plugin doesn't change them.
+- Shoko's `AddFiles` MyList setting must be on. The plugin doesn't change it.
 - The Shoko user in "Shoko user id" must be the AniDB user.
 
-The result is queued, not confirmed: Shoko sends the AniDB calls as jobs, so check the next MyList sync to see them land. The outcome is in the row's `detail`, and it never changes the row's status.
+The result is queued, not confirmed: Shoko sends the AniDB calls as jobs, so check the next MyList sync to see them land. The outcome is in the row's `detail`, or only in the log when Shoko already had the watch (the row is then `skipped` with `shoko_already_watched`). It never changes the row's status.
+
+An applied write is not synced again. If the sync was busy or failed, Shoko's next MyList sync (with `AddFiles` on) or its Sync MyList action can add the entry. Only a `shoko_already_watched` file is tried again on later runs. Each sync on that path uses one unit of "Max writes per run", so a backlog of them is spread over several runs and the rest show as `capped`.
 
 ## Triggers and API
 

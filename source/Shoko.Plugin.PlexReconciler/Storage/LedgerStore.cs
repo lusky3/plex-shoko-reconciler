@@ -339,7 +339,7 @@ public class LedgerStore : IDisposable
             }
             unreadable.Add(reader.GetInt64(0));
             _logger.LogWarning(
-                "ledger row {RowId} cannot be read: its file id, AniDB file id, episode ids or time is missing or malformed",
+                "ledger row {RowId} cannot be read: its file id, episode ids or time is missing or malformed, or its AniDB file id is malformed",
                 reader.GetInt64(0));
         }
         return (watches, unreadable);
