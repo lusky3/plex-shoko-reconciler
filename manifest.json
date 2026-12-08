@@ -6,5 +6,7 @@
   "overview": "Reconciles Plex watch state with AniDB MyList through Shoko, without ever marking anything unwatched.",
   "authors": "lusky3",
   "repository_url": "https://github.com/lusky3/plex-shoko-reconciler",
+  "thumbnail_url": "https://raw.githubusercontent.com/lusky3/plex-shoko-reconciler/main/design/branding/thumbnail.svg",
+  "icon_url": "https://raw.githubusercontent.com/lusky3/plex-shoko-reconciler/main/design/branding/icon.svg",
   "releases": []
 }
