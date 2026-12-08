@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Reflection;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Shoko.Abstractions.Config;
@@ -344,7 +345,65 @@ public sealed class ReconcileRulesTests : IDisposable
 
         new Plugin().Setup(provider);
 
-        Assert.Equal(LegacyFile, backupAtLoad);
+        Assert.NotNull(backupAtLoad);
+        using var backup = JsonDocument.Parse(backupAtLoad);
+        var keys = backup.RootElement.EnumerateObject().Select(p => p.Name).ToList();
+        Assert.Equal([nameof(ReconcileRules.PlexSections), nameof(ReconcileRules.PathMap), nameof(ReconcileRules.R2bPolicy)], keys);
+        Assert.Equal([4, 7], backup.RootElement.GetProperty(nameof(ReconcileRules.PlexSections)).Deserialize<int[]>()!);
+        Assert.Equal("Ignore", backup.RootElement.GetProperty(nameof(ReconcileRules.R2bPolicy)).GetString());
+    }
+
+    // The visible file holds the Plex and webhook tokens in plain text. The backup is kept, so it must not copy them:
+    // removing the Plex token or rotating the webhook token would otherwise leave the old secret on disk.
+    [Fact]
+    public void Setup_BackupHoldsOnlyTheThreeRuleSettings()
+    {
+        using var tmp = new TempDirectory();
+        var (service, visible, _) = ShokoOver(tmp, _ => new ReconcileRules());
+        File.WriteAllText(visible, LegacyFile);
+        using var provider = Container(service.Object, tmp.Path);
+
+        new Plugin().Setup(provider);
+
+        var backup = File.ReadAllText(tmp.File("plex-reconciler.legacy-rules.json"));
+        Assert.DoesNotContain("PlexToken", backup, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("WebhookToken", backup, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("secret", backup, StringComparison.Ordinal);
+        Assert.DoesNotContain("PlexUrl", backup, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(["plex-reconciler.json", "plex-reconciler.legacy-rules.json"],
+            Directory.GetFiles(tmp.Path, "plex-reconciler*").Select(Path.GetFileName).Order().ToArray());
+    }
+
+    [Fact]
+    public void Setup_BacksUpOnlyTheLegacyKeysThatArePresent()
+    {
+        using var tmp = new TempDirectory();
+        var (service, visible, _) = ShokoOver(tmp, _ => new ReconcileRules());
+        File.WriteAllText(visible, """{ "PlexToken": "secret", "pathMap": [{ "PlexPrefix": "/a", "ShokoPrefix": "/b" }] }""");
+        using var provider = Container(service.Object, tmp.Path);
+
+        new Plugin().Setup(provider);
+
+        using var backup = JsonDocument.Parse(File.ReadAllText(tmp.File("plex-reconciler.legacy-rules.json")));
+        Assert.Equal([nameof(ReconcileRules.PathMap)], backup.RootElement.EnumerateObject().Select(p => p.Name).ToArray());
+    }
+
+    [Fact]
+    public void New_RecoversTheRulesFromTheBackupSetupWrote()
+    {
+        using var tmp = new TempDirectory();
+        var (service, visible, _) = ShokoOver(tmp, _ => new ReconcileRules());
+        File.WriteAllText(visible, LegacyFile);
+        using var provider = Container(service.Object, tmp.Path);
+        new Plugin().Setup(provider);
+        // Shoko re-saves the visible configuration without the three keys.
+        File.WriteAllText(visible, """{ "PlexUrl": "http://plex:32400", "PlexToken": "secret" }""");
+
+        var rules = ReconcileRules.New(service.Object, Mock.Of<IPluginManager>());
+
+        Assert.Equal([4, 7], rules.PlexSections);
+        Assert.Equal([new PathMapEntry("/data/anime", "/mnt/anime"), new PathMapEntry("", "")], rules.PathMap);
+        Assert.Equal(R2bPolicy.Ignore, rules.R2bPolicy);
     }
 
     [Fact]

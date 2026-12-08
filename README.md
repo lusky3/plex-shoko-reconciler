@@ -52,7 +52,7 @@ Both are manual only: they never run on a timer (automatic runs use the poll int
 
 ## Settings
 
-Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI can't draw lists or choices there, so three settings live on the plugin's own pages instead: the Plex libraries, the path map and the re-watch rule. The libraries are chosen with "Choose libraries" on the Status page, and the path map and the re-watch rule are edited in the Rules panel on the Status page (press "Save rules"). On the first start after an upgrade from `0.1.0-rc.3`, the values you had are copied across and a backup of the old file is kept as `plex-reconciler.legacy-rules.json` next to the plugin's configuration.
+Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI can't draw lists or choices there, so three settings live on the plugin's own pages instead: the Plex libraries, the path map and the re-watch rule. The libraries are chosen with "Choose libraries" on the Status page, and the path map and the re-watch rule are edited in the Rules panel on the Status page (press "Save rules"). On the first start after an upgrade from `0.1.0-rc.3`, the values you had are copied across and a backup of those three settings (and nothing else, so no token) is kept as `plex-reconciler.legacy-rules.json` next to the plugin's configuration.
 
 | Setting | Property | Default | What it does |
 | --- | --- | --- | --- |

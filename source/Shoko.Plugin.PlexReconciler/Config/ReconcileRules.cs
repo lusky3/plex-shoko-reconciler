@@ -63,15 +63,18 @@ public class ReconcileRules : IPluginConfiguration, IConfigurationWithNewFactory
         return rules;
     }
 
-    /// <summary>The file beside the visible configuration's that keeps its rc.3 keys until the rules exist.</summary>
+    private static readonly string[] LegacyKeys = [nameof(PlexSections), nameof(PathMap), nameof(R2bPolicy)];
+
+    /// <summary>The file beside the visible configuration's that keeps its rc.3 rule keys (and nothing else).</summary>
     internal static string BackupPathFor(string visiblePath) =>
         Path.Join(Path.GetDirectoryName(visiblePath), Path.GetFileNameWithoutExtension(visiblePath) + ".legacy-rules.json");
 
     /// <summary>
-    /// Before the first load of the rules: copies the visible configuration's file aside while it still holds any of
-    /// the three rc.3 keys, so they survive a save of the visible configuration (which drops them) even when the
-    /// rules cannot be created yet. Does nothing once the rules file exists, and never overwrites a backup. Failures
-    /// are logged: this runs in Setup, which must not fail.
+    /// Before the first load of the rules: writes the rc.3 keys the visible configuration's file still holds to a
+    /// file beside it, so they survive a save of the visible configuration (which drops them) even when the rules
+    /// cannot be created yet. Only those keys are written, never the tokens the visible file also holds, because the
+    /// backup is kept. Does nothing once the rules file exists, and never overwrites a backup. Failures are logged:
+    /// this runs in Setup, which must not fail.
     /// </summary>
     public static void BackUpLegacyRules(IConfigurationService configurationService, ILogger? logger)
     {
@@ -83,14 +86,33 @@ public class ReconcileRules : IPluginConfiguration, IConfigurationWithNewFactory
             var backupPath = BackupPathFor(visiblePath);
             if (File.Exists(backupPath))
                 return;
+            var tempPath = backupPath + ".tmp";
             using (var visible = ParseObject(visiblePath))
             {
-                if (FindKey(visible, nameof(PlexSections)) is null && FindKey(visible, nameof(PathMap)) is null
-                    && FindKey(visible, nameof(R2bPolicy)) is null)
+                var found = LegacyKeys
+                    .Select(name => (Name: name, Value: FindKey(visible, name)))
+                    .Where(key => key.Value is not null)
+                    .ToList();
+                if (found.Count == 0)
                     return;
+
+                // Only the three rule settings: the visible file also holds the Plex and webhook tokens, and this
+                // backup is kept.
+                using (var stream = File.Create(tempPath))
+                using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+                {
+                    writer.WriteStartObject();
+                    foreach (var (name, value) in found)
+                    {
+                        writer.WritePropertyName(name);
+                        value!.Value.WriteTo(writer);
+                    }
+
+                    writer.WriteEndObject();
+                }
             }
 
-            File.Copy(visiblePath, backupPath, overwrite: false);
+            File.Move(tempPath, backupPath, overwrite: false);
         }
         catch (Exception ex)
         {
