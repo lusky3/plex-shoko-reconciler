@@ -74,6 +74,10 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
             Path.Combine(dataDirectory, "ledger.sqlite"),
             sp.GetService<Microsoft.Extensions.Logging.ILogger<LedgerStore>>(),
             sp.GetService<TimeProvider>()));
+        services.AddSingleton(sp => new PxarLedgerDropIn(
+            dataDirectory,
+            sp.GetRequiredService<LedgerStore>(),
+            sp.GetService<Microsoft.Extensions.Logging.ILogger<PxarLedgerDropIn>>()));
         services.AddSingleton(sp => new ReportWriter(
             Path.Combine(dataDirectory, "reports"),
             ReportWriter.DefaultKeep,
@@ -100,6 +104,8 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         if (serviceProvider.GetService<IConfigurationService>() is { } configurationService)
             ReconcileRules.BackUpLegacyRules(configurationService, logger);
         LoadRules(settings, logger);
+        // Before the hosted services start, so the first run already sees PXAR's writes.
+        serviceProvider.GetService<PxarLedgerDropIn>()?.Run();
         var worker = serviceProvider.GetRequiredService<ReconcileWorker>();
         var writer = serviceProvider.GetRequiredService<ShokoWatchWriter>();
         serviceProvider.GetRequiredService<IUserDataService>().VideoUserDataSaved +=

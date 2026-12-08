@@ -69,6 +69,7 @@ public sealed class PluginRegistrationTests : IDisposable
         typeof(IPlexClient),
         typeof(IPlexOAuthClient),
         typeof(LedgerStore),
+        typeof(PxarLedgerDropIn),
         typeof(ReportWriter),
         typeof(ReportReader),
         typeof(IShokoSnapshotReader),
@@ -123,5 +124,32 @@ public sealed class PluginRegistrationTests : IDisposable
         new Plugin().Setup(_provider);
 
         _userData.VerifyAdd(u => u.VideoUserDataSaved += It.IsAny<EventHandler<VideoUserDataSavedEventArgs>>(), Times.Once());
+    }
+
+    [Fact]
+    public void SetupImportsAPxarLedgerDroppedIntoThePluginsDirectory()
+    {
+        var directory = Path.Combine(_tmp.Path, "plugins", Plugin.PluginId.ToString());
+        var dropped = Path.Combine(directory, PxarLedgerDropIn.FileName);
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection(
+            new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = dropped, Pooling = false }.ToString()))
+        {
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE actions (
+                    id INTEGER PRIMARY KEY, run_id TEXT, rule TEXT, kind TEXT, rating_key TEXT, file_id INT, fid INT,
+                    eids TEXT, when_ts TEXT, status TEXT, detail TEXT, created_at TEXT, before TEXT, after TEXT
+                );
+                INSERT INTO actions (run_id, rule, kind, rating_key, eids, status, detail, created_at)
+                VALUES ('r', 'R1', 'mark_plex_played', '22620', '11189', 'applied', '', 'x');
+                """;
+            command.ExecuteNonQuery();
+        }
+
+        new Plugin().Setup(_provider);
+
+        Assert.True(_provider.GetRequiredService<LedgerStore>().R1MarkedKeys().SetEquals(["22620"]));
+        Assert.True(File.Exists(dropped + ".imported"));
     }
 }
