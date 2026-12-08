@@ -14,7 +14,8 @@ namespace Shoko.Plugin.PlexReconciler.Web;
 
 /// <summary>
 /// The server-rendered admin pages of SPEC section 8. No JavaScript: every action is a form or a link, and the pages
-/// are served under a CSP that forbids scripts. Every route needs the Shoko Admin policy. A GET only reads; what
+/// are served under a CSP that forbids scripts. Every route needs Shoko's Admin policy or the admin session cookie
+/// (<see cref="PxarAdminSession"/>); only the sign-in page itself runs a script. A GET only reads; what
 /// changes state is a POST that must come from Shoko's own origin.
 /// </summary>
 public static class PxarUiEndpoints
@@ -38,7 +39,9 @@ public static class PxarUiEndpoints
     public static IEndpointRouteBuilder MapPxarUiEndpoints(this IEndpointRouteBuilder routes)
     {
         ArgumentNullException.ThrowIfNull(routes);
-        var ui = routes.MapGroup("/pxar").RequireAuthorization(PxarEndpoints.AdminPolicy);
+        // The anonymous sign-in for the iframe, which carries no credentials (see PxarSessionEndpoints).
+        routes.MapPxarSessionEndpoints();
+        var ui = routes.MapGroup("/pxar").RequireAuthorization(PxarAdminSession.PolicyName);
         ui.AddEndpointFilter(async (ctx, next) =>
         {
             var headers = ctx.HttpContext.Response.Headers;

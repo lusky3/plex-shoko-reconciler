@@ -15,7 +15,7 @@ The plugin writes to Shoko, not to AniDB directly: it saves the file's watch dat
 ## Prerequisites
 
 - Shoko Server 6. The plugin targets .NET 10 and `Shoko.Abstractions` 6.0.0; Shoko 5 is not supported.
-- A Shoko admin account. The plugin page and its API need Shoko's Admin policy.
+- A Shoko admin account. The plugin page and its API need Shoko's Admin policy. Open the page from Shoko's web UI while signed in: it picks up your Shoko session by itself and keeps its own sign-in for up to an hour of inactivity. Shoko's web UI gives embedded pages no credentials of their own, so opening `/pxar` directly in a browser tab without going through the web UI answers 401.
 - A Plex Media Server that the Shoko host can reach over HTTP or HTTPS, and the Plex account that owns it. Play history is read for the server owner's account only.
 - Plex Pass, only if you want Plex webhooks. Everything else works without it.
 

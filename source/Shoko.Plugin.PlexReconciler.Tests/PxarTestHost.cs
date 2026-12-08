@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Shoko.Plugin.PlexReconciler.Plex;
+using Shoko.Plugin.PlexReconciler.Web;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
 
@@ -82,6 +83,7 @@ internal static class PxarTestHost
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         services(builder.Services);
+        builder.Services.AddPxarAdminSessions();
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", null);
         builder.Services.AddAuthorization(o => o.AddPolicy("Admin", p => p.RequireRole("Admin")));
         var app = builder.Build();
