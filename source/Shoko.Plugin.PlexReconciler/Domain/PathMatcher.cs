@@ -16,8 +16,12 @@ public sealed record Ambiguous : PathLookup;
 /// </summary>
 public sealed record Match(ShokoVideoEntry File, string? Path) : PathLookup;
 
-/// <summary>One <c>PathMap</c> rule: a Plex path prefix and the Shoko prefix it stands for.</summary>
-public sealed record PathMapEntry(string PlexPrefix, string ShokoPrefix);
+/// <summary>
+/// One <c>PathMap</c> rule: a Plex path prefix and the Shoko prefix it stands for. Shoko's settings page labels each
+/// row of a list of objects by a <c>[Key]</c> member and refuses to register the settings without one, so the Plex
+/// prefix (the part that picks the rule) is the key.
+/// </summary>
+public sealed record PathMapEntry([property: System.ComponentModel.DataAnnotations.Key] string PlexPrefix, string ShokoPrefix);
 
 /// <summary>
 /// Maps Plex file paths to Shoko files. Plex and Shoko may run on different systems, so <c>\</c> and <c>/</c> are the

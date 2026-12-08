@@ -10,6 +10,31 @@ public sealed class PlexReconcilerConfigTests
 {
     private static PropertyInfo Prop(string name) => typeof(PlexReconcilerConfig).GetProperty(name)!;
 
+    // Shoko 6.0.1 refuses to register settings with a list of objects whose item type has no [Key] member:
+    // "Inline lists must have a primary key set". Lists of plain values (ints, strings) need none.
+    [Fact]
+    public void EveryListOfObjectsHasAKeyOnItsItemType()
+    {
+        var missing = new List<string>();
+        foreach (var property in typeof(PlexReconcilerConfig).GetProperties())
+        {
+            var type = property.PropertyType;
+            if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(List<>))
+            {
+                continue;
+            }
+
+            var item = type.GetGenericArguments()[0];
+            var isPlainValue = item.IsPrimitive || item.IsEnum || item == typeof(string) || item == typeof(Guid);
+            if (!isPlainValue && !item.GetProperties().Any(p => p.GetCustomAttribute<KeyAttribute>(inherit: true) is not null))
+            {
+                missing.Add($"{property.Name} ({item.Name})");
+            }
+        }
+
+        Assert.Empty(missing);
+    }
+
     [Theory]
     [InlineData(nameof(PlexReconcilerConfig.PlexToken))]
     [InlineData(nameof(PlexReconcilerConfig.WebhookToken))]
