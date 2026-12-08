@@ -432,7 +432,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
             new Outcome(Act(Rule.R2, "new_watch", "rk2", ActionKind.SetFileWatched), Status.DryRun));
         var page = await Get($"/pxar/runs/{RunA}");
         Assert.Contains("Dry run. Nothing was changed. 2 writes would be made.", page);
-        Assert.Contains("<a href=\"/pxar/run/apply\">Apply changes...</a>", page);
+        Assert.Contains("<a href=\"/pxar/run/apply\">Apply changes…</a>", page);
         Assert.DoesNotContain("plan, full", page);
 
         PublishAs(RunB, "apply", "web_ui", new Outcome(Act(Rule.R1, "anidb_episode_watched", "rk1", ActionKind.MarkPlexPlayed), Status.Applied));
@@ -670,7 +670,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Publish(RunA, true, "ok");
         var page = await Get(url);
         Assert.Contains("<nav aria-label=\"Plex AniDB Reconciler\">", page);
-        Assert.Contains("<main>", page);
+        Assert.Contains("<main id=\"main\">", page);
         Assert.Contains("</main>", page);
         Assert.Contains(" - Plex AniDB Reconciler</title>", page);
         Assert.Contains($" aria-current=\"{current}\">{section}</a>", page);
@@ -689,16 +689,64 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task TheStyleSheetSupportsBothColourSchemesAndShowsFocus()
+    public async Task TheStyleSheetMatchesShokosDarkThemeAndShowsFocus()
     {
         var page = await Get("/pxar");
-        Assert.Contains(":root{color-scheme:light dark}", page);
+        // Shoko's web UI is dark only ("Shoko Gray"); the page says so to the browser and uses the theme's own colors.
+        Assert.Contains(":root{color-scheme:dark;", page);
+        Assert.Contains("<meta name=\"color-scheme\" content=\"dark\">", page);
+        Assert.Contains("<meta name=\"theme-color\" content=\"#282e38\">", page);
+        Assert.Contains("--primary:#44a3ff", page);
+        Assert.Contains("--panel:#2c333e", page);
+        Assert.DoesNotContain("prefers-color-scheme", page);
         Assert.Contains("[aria-current]{", page);
         Assert.Contains(":focus-visible{outline:", page);
-        var dark = page[page.IndexOf("@media (prefers-color-scheme:dark)", StringComparison.Ordinal)..];
-        Assert.Contains(".bad{color:", dark);
-        Assert.Contains(".ok{color:", dark);
-        Assert.Contains(".warn{color:", dark);
+        Assert.Contains(".bad{color:", page);
+        Assert.Contains(".ok{color:", page);
+        Assert.Contains(".warn{color:", page);
+        Assert.Contains("@media (prefers-reduced-motion:reduce)", page);
+        Assert.DoesNotContain("transition:all", page);
+        Assert.DoesNotContain("outline:none", page);
+    }
+
+    [Fact]
+    public async Task EveryPageOffersASkipLinkToTheMainRegion()
+    {
+        foreach (var url in new[] { "/pxar", "/pxar/runs", "/pxar/reported", "/pxar/ledger", "/pxar/link/servers" })
+        {
+            var page = await Get(url);
+            Assert.Contains("<a class=\"skip\" href=\"#main\">Skip to content</a>", page);
+            Assert.Contains("<main id=\"main\">", page);
+            Assert.True(page.IndexOf("class=\"skip\"", StringComparison.Ordinal) < page.IndexOf("<nav", StringComparison.Ordinal), url);
+        }
+    }
+
+    [Fact]
+    public async Task TheActionGroupIsNotAParagraphSoALinkAfterAFormStaysInIt()
+    {
+        // A <p> is closed by the browser when it meets a <form>, which left the link after the button outside the group.
+        var page = await Get("/pxar");
+        Assert.Contains("<div class=\"actions\">", page);
+        Assert.DoesNotContain("<p class=\"actions\">", page);
+    }
+
+    [Fact]
+    public async Task TheSummaryTileDoesNotCallAStoredTokenHealthyWhenPlexRejectsIt()
+    {
+        var healthy = await Get("/pxar");
+        Assert.Contains("<span class=\"ok\">token stored</span>", healthy);
+
+        _worker.Update(s => s with { LastRunAt = Start, LastStatus = "error:PlexException", LastError = "Plex GET /x returned HTTP 401", LastPlexFailure = PlexFailureKind.TokenRejected });
+        var rejected = await Get("/pxar");
+        Assert.Contains("<span class=\"bad\">needs attention</span>", rejected);
+        Assert.DoesNotContain("<span class=\"ok\">token stored</span>", rejected);
+    }
+
+    [Fact]
+    public async Task PagesThatAskOneThingAreCards()
+    {
+        foreach (var url in new[] { "/pxar/run/apply", "/pxar/link/unlink", "/pxar/link/sections" })
+            Assert.Contains("<div class=\"card\"><h1>", await Get(url));
     }
 
     [Fact]
@@ -979,8 +1027,8 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     public async Task TheStatusPageOffersADryRunButtonAndOnlyALinkTowardsApply()
     {
         var page = await Get("/pxar");
-        Assert.Contains("<form method=\"post\" action=\"/pxar/run?apply=false\"><button type=\"submit\">Dry run (changes nothing)</button></form>", page);
-        Assert.Contains("<a href=\"/pxar/run/apply\">Apply changes...</a>", page);
+        Assert.Contains("<form method=\"post\" action=\"/pxar/run?apply=false\"><button type=\"submit\" class=\"primary\">Dry run (changes nothing)</button></form>", page);
+        Assert.Contains("<a href=\"/pxar/run/apply\">Apply changes…</a>", page);
         Assert.DoesNotContain("action=\"/pxar/run?apply=true\"", page);
         Assert.DoesNotContain("Run Plan", page);
         Assert.DoesNotContain("Run Apply", page);
@@ -995,7 +1043,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("Nothing is ever marked unwatched.", page);
         Assert.Contains("Apply plans again when it starts, so what it changes can differ from the dry run.", page);
         Assert.Contains("There is no full dry run yet.", page);
-        Assert.Contains("<form method=\"post\" action=\"/pxar/run?apply=true\"><button type=\"submit\">Apply now</button></form>", page);
+        Assert.Contains("<form method=\"post\" action=\"/pxar/run?apply=true\"><button type=\"submit\" class=\"primary\">Apply now</button></form>", page);
         Assert.Contains("<a href=\"/pxar\">Cancel</a>", page);
         Assert.False(_worker.TryDequeue(out _));
     }
@@ -1132,19 +1180,19 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     {
         _worker.Update(s => s with { LastRunAt = Start, LastStatus = "error:PlexException", LastError = "Plex GET /x returned HTTP 401", LastPlexFailure = PlexFailureKind.TokenRejected });
         var page = await Get("/pxar");
-        var plex = page[page.IndexOf("<h2>Plex</h2>", StringComparison.Ordinal)..page.IndexOf("<h2>AniDB MyList</h2>", StringComparison.Ordinal)];
+        var plex = page[page.IndexOf("<h2 id=\"panel-plex\">", StringComparison.Ordinal)..page.IndexOf("<h2 id=\"panel-anidb-mylist\">", StringComparison.Ordinal)];
         Assert.Contains("Plex rejected the stored token.", plex);
         Assert.Contains("href=\"/pxar/link/unlink\"", plex);
 
         _worker.Update(s => s with { LastError = "Plex GET /x timed out", LastPlexFailure = PlexFailureKind.NoAnswer });
         page = await Get("/pxar");
-        plex = page[page.IndexOf("<h2>Plex</h2>", StringComparison.Ordinal)..page.IndexOf("<h2>AniDB MyList</h2>", StringComparison.Ordinal)];
+        plex = page[page.IndexOf("<h2 id=\"panel-plex\">", StringComparison.Ordinal)..page.IndexOf("<h2 id=\"panel-anidb-mylist\">", StringComparison.Ordinal)];
         Assert.Contains("Plex did not answer at http://plex:32400.", plex);
         Assert.Contains("href=\"/pxar/link/servers\"", plex);
 
         _worker.Update(s => s with { LastError = "Plex GET /x returned HTTP 301: redirects", LastPlexFailure = PlexFailureKind.Redirect });
         page = await Get("/pxar");
-        plex = page[page.IndexOf("<h2>Plex</h2>", StringComparison.Ordinal)..page.IndexOf("<h2>AniDB MyList</h2>", StringComparison.Ordinal)];
+        plex = page[page.IndexOf("<h2 id=\"panel-plex\">", StringComparison.Ordinal)..page.IndexOf("<h2 id=\"panel-anidb-mylist\">", StringComparison.Ordinal)];
         Assert.Contains("The Plex URL http://plex:32400 redirects to another address.", plex);
         Assert.Contains("<a href=\"/pxar/link/servers\">Choose a server</a>", plex);
     }
@@ -1254,7 +1302,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var page = await Get("/pxar");
         Assert.Contains("<th scope=\"row\">Plex account</th><td><span class=\"bad\">not linked</span>", page);
         Assert.Contains("The server and libraries below are kept for linking again.", page);
-        Assert.Contains("<form method=\"post\" action=\"/pxar/link/start\"><button type=\"submit\">Link with Plex</button></form>", page);
+        Assert.Contains("<form method=\"post\" action=\"/pxar/link/start\"><button type=\"submit\" class=\"primary\">Link with Plex</button></form>", page);
 
         _config.PlexUrl = "";
         _config.PlexSections = [];
@@ -1334,7 +1382,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("https://app.plex.tv/auth", html);
         // The form names the request it checks (its id, never its code), so a stale tab cannot complete a newer one.
         Assert.Contains(
-            "<form method=\"post\" action=\"/pxar/link/check\"><input type=\"hidden\" name=\"pin\" value=\"99\"><button type=\"submit\">Check link status</button></form>",
+            "<form method=\"post\" action=\"/pxar/link/check\"><input type=\"hidden\" name=\"pin\" value=\"99\"><button type=\"submit\" class=\"primary\">Check link status</button></form>",
             html);
         Assert.Contains("<form method=\"post\" action=\"/pxar/link/start\"><button type=\"submit\">Start over</button></form>", html);
         Assert.Contains("Approve within 30 minutes.", html);
@@ -1459,7 +1507,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _time.Advance(TimeSpan.FromMinutes(2));
         var expired = await Get("/pxar/link/pending");
         Assert.Contains("The sign-in request expired or was rejected. Start again.", expired);
-        Assert.Contains("<button type=\"submit\">Link with Plex</button>", expired);
+        Assert.Contains("<button type=\"submit\" class=\"primary\">Link with Plex</button>", expired);
     }
 
     [Fact]
@@ -1480,7 +1528,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.Gone, r.StatusCode);
         var page = await Body(r);
         Assert.Contains("The sign-in request expired or was rejected. Start again.", page);
-        Assert.Contains("<form method=\"post\" action=\"/pxar/link/start\"><button type=\"submit\">Link with Plex</button></form>", page);
+        Assert.Contains("<form method=\"post\" action=\"/pxar/link/start\"><button type=\"submit\" class=\"primary\">Link with Plex</button></form>", page);
         Assert.DoesNotContain("internet access", page);
         Assert.Equal("", _config.PlexToken);
     }
@@ -1597,7 +1645,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var page = await Get("/pxar/link/sections");
         Assert.Contains("<fieldset><legend>Libraries that hold anime</legend>", page);
         Assert.Contains("<input type=\"checkbox\" name=\"section\" value=\"7\" checked>", page);
-        Assert.Contains("<button type=\"submit\">Save libraries</button>", page);
+        Assert.Contains("<button type=\"submit\" class=\"primary\">Save libraries</button>", page);
         Assert.Contains("<a href=\"/pxar\">Cancel</a>", page);
         Assert.DoesNotContain("sections", page.Replace("/pxar/link/sections", "", StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase);
 
@@ -1636,7 +1684,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     {
         var confirm = await Get("/pxar/link/unlink");
         Assert.Contains("Remove the stored Plex token? Server and library choices are kept.", confirm);
-        Assert.Contains("<form method=\"post\" action=\"/pxar/link/unlink\"><button type=\"submit\">Remove the token</button></form>", confirm);
+        Assert.Contains("<form method=\"post\" action=\"/pxar/link/unlink\"><button type=\"submit\" class=\"danger\">Remove the token</button></form>", confirm);
         Assert.Contains("<a href=\"/pxar\">Cancel</a>", confirm);
         Assert.Equal(PlexSecret, _config.PlexToken);
 

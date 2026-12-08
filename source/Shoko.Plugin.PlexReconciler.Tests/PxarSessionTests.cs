@@ -110,6 +110,17 @@ public sealed class PxarSessionTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task TheBootstrapPageUsesShokosDarkBackgroundSoTheIframeDoesNotFlashWhite()
+    {
+        var body = await (await Send(HttpMethod.Get, "/pxar/session")).Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+
+        Assert.Contains("<meta name=\"color-scheme\" content=\"dark\">", body);
+        Assert.Contains("<meta name=\"theme-color\" content=\"#282e38\">", body);
+        Assert.Contains("background:var(--page)", body);
+        Assert.Contains("role=\"status\" aria-live=\"polite\"", body);
+    }
+
+    [Fact]
     public async Task TheScriptReadsTheWebUisKeyAndPostsItAsAnApiKeyHeader()
     {
         var response = await Send(HttpMethod.Get, "/pxar/session.js");

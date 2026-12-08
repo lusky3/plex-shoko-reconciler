@@ -19,16 +19,19 @@ public static class PxarSessionEndpoints
     public const string ScriptPath = "/pxar/session.js";
 
     /// <summary>
-    /// Scripts only from this plugin, requests only back to it, and nothing else. No inline script: the page holds no
-    /// code of its own.
+    /// Scripts only from this plugin, requests only back to it, and inline styles for the page's few rules. No inline
+    /// script: the page holds no code of its own.
     /// </summary>
     public const string ContentSecurityPolicy =
-        "default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+        "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
-    private const string Page =
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Plex AniDB Reconciler</title></head>"
-        + "<body><p id=\"message\">Signing in with your Shoko session.</p>"
-        + "<noscript>This page needs JavaScript to sign in with your Shoko session.</noscript>"
+    private static readonly string Page =
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        + "<meta name=\"color-scheme\" content=\"dark\"><meta name=\"theme-color\" content=\"" + PxarStyle.PageColor + "\">"
+        + "<title>Plex AniDB Reconciler</title><style>" + PxarStyle.SignIn + "</style></head>"
+        + "<body><p id=\"message\" role=\"status\" aria-live=\"polite\">Signing in with your Shoko session…</p>"
+        + "<noscript><p>This page needs JavaScript to sign in with your Shoko session.</p></noscript>"
         + "<script src=\"" + ScriptPath + "\"></script></body></html>";
 
     // Reads the key from where Shoko's web UI keeps it: the tab's sessionStorage ("state", apiSession.apikey), else
