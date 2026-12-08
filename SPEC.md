@@ -303,7 +303,7 @@ PXAR import (`LedgerStore.ImportPxar`, `PxarLedgerDropIn`). During `Setup`, a `p
 - R1 `mark_plex_played` rows that are `applied`, `pending` or `failed` and have a rating key.
 - R2 and R2b `set_file_watched` rows that are `applied` and readable by the planner.
 
-Everything else is skipped and counted. Imported rows keep PXAR's columns, get a `pxar:` run id prefix and `attempts` 1, and are not added twice. A file that can't be imported is logged and kept, and `Setup` never throws. When watches were imported, the log warns that their Shoko file ids are only right if Shoko kept its database. See `specs/pxar-ledger-import.md`.
+Everything else is skipped and counted. Imported rows keep PXAR's columns, get a `pxar:` run id prefix and `attempts` 1, and are not added twice. A file that can't be imported is logged and kept, and `Setup` never throws. When watches were imported, the log warns that their Shoko file ids are only right if Shoko kept its database. While a dropped-in file has not been imported since Shoko started (the import failed, or the file arrived later), runs write no watch date: R2 and R2b actions are skipped with detail `pxar_ledger_not_imported`, and R1 goes on. Removing the file ends this. See `specs/pxar-ledger-import.md`.
 
 - It holds `applied` and `failed` rows, plus `pending` for an R1 whose result was never recorded. Planned, skipped, capped and reported actions are only in the reports.
 - `before` and `after` are JSON: before a write, `anidb_state`, `anidb_viewdate`, `plex_view_count`, `shoko_last_watched_at` and `shoko_watched_count`; after it, `plex_played` for R1 or `shoko_last_watched_at` for a SET.

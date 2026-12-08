@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using Shoko.Plugin.PlexReconciler.Domain;
+using Shoko.Plugin.PlexReconciler.Runtime;
 using Shoko.Plugin.PlexReconciler.Storage;
 using static Shoko.Plugin.PlexReconciler.Tests.RunnerHarness;
 
@@ -320,6 +321,65 @@ public sealed class PxarLedgerImportTests : IDisposable
 
         Assert.Empty(logger.Entries);
         Assert.False(File.Exists(_tmp.File("ledger.sqlite"))); // the ledger is not even opened
+    }
+
+    [Fact]
+    public void ADropInWaitsUntilItIsImported()
+    {
+        var dropped = _tmp.File(PxarLedgerDropIn.FileName);
+        var dropIn = new PxarLedgerDropIn(_tmp.Path, Open(_tmp.File("ledger.sqlite")), null);
+        Assert.False(dropIn.Waiting); // nothing dropped in
+
+        File.WriteAllText(dropped, "not a database");
+        Assert.True(dropIn.Waiting); // dropped in after the start
+        dropIn.Run();
+        Assert.True(dropIn.Waiting); // the import failed
+
+        File.Delete(dropped);
+        Assert.False(dropIn.Waiting); // removing the file gives the import up
+
+        PxarFile(R1Row, PxarLedgerDropIn.FileName);
+        dropIn.Run();
+        Assert.False(dropIn.Waiting);
+    }
+
+    [Fact]
+    public void AnImportedFileThatCouldNotBeRenamedDoesNotWait()
+    {
+        // A directory already holding both target names would not stop the rename; a read-only directory would,
+        // but tests may run as root. Simulate it: after a good import the file is put back under its old name.
+        var dropped = PxarFile(R1Row, PxarLedgerDropIn.FileName);
+        var dropIn = new PxarLedgerDropIn(_tmp.Path, Open(_tmp.File("ledger.sqlite")), null);
+        dropIn.Run();
+        File.Move(dropped + ".imported", dropped);
+
+        Assert.False(dropIn.Waiting);
+    }
+
+    [Fact]
+    public async Task WhileAPxarLedgerWaitsNoWatchDateIsWrittenButR1Goes()
+    {
+        using var h = new RunnerHarness();
+        h.NewWatch(); // an R2 for Shoko file 1
+        h.Shoko.MyList.Add(Ml(222, 60, "2025-05-01T21:00:00+00:00")); // an R1 for rk9
+        h.AddFile(2, 222, 60, "/shoko/a/e2.mkv");
+        h.AddItem("rk9", "/plex/a/e2.mkv", views: 0);
+        File.WriteAllText(_tmp.File(PxarLedgerDropIn.FileName), "not a database");
+        var dropIn = new PxarLedgerDropIn(_tmp.Path, h.Ledger, null);
+        dropIn.Run();
+        var runner = new ReconcileRunner(
+            h.Plex, h.Shoko, h.Shoko, h.Ledger, new ReportWriter(h.ReportsPath), new FakeSettings(h.Config, h.Rules),
+            h.Clock, Microsoft.Extensions.Logging.Abstractions.NullLogger<ReconcileRunner>.Instance, dropIn);
+
+        var rows = Rows(await runner.RunAsync(apply: true, ct: TestContext.Current.CancellationToken));
+
+        Assert.Empty(h.Shoko.Writes);
+        Assert.Contains(rows, r => r["rule"] == "R2" && r["status"] == "skipped" && r["reason"] == Reasons.NewWatch && r["detail"] == Reasons.PxarLedgerNotImported);
+        Assert.Equal(["rk9"], h.Plex.Scrobbles);
+
+        File.Delete(_tmp.File(PxarLedgerDropIn.FileName)); // the operator gives the import up
+        await runner.RunAsync(apply: true, ct: TestContext.Current.CancellationToken);
+        Assert.Single(h.Shoko.Writes);
     }
 
     // ---- end to end -------------------------------------------------------------------------------------------

@@ -69,6 +69,8 @@ public static class PxarLabels
         [Reasons.ShokoAlreadyWatched] = new("Already watched in Shoko", "Shoko already has a watch date for the file. It is never overwritten."),
         [Reasons.LedgerRowUnreadable] = new("Held back: ledger row unreadable",
             "A row of this plugin's ledger cannot be read, so no watch date was written in this run. The status page names the row."),
+        [Reasons.PxarLedgerNotImported] = new("Held back: PXAR ledger not imported",
+            "pxar-ledger.sqlite is in the plugin's folder but was not imported, so no watch date was written in this run. The Shoko log says why. Fix the file and restart Shoko, or remove it."),
         [Reasons.LedgerWriteFailed] = new("Written, but not recorded",
             "The change was made and this plugin's ledger then failed, so the run stopped. The ledger has no row for this change."),
         [Reasons.ShokoChanged] = new("File changed in Shoko", "The file changed in Shoko between planning and writing, so nothing was written."),

@@ -15,10 +15,21 @@ public sealed class PxarLedgerDropIn(string directory, LedgerStore ledger, ILogg
 
     private const string ImportedSuffix = ".imported";
 
+    private volatile bool _imported;
+
+    private string DroppedPath => Path.Combine(directory, FileName);
+
+    /// <summary>
+    /// True while a dropped-in PXAR ledger has not been imported since Shoko started: the import failed, or the file
+    /// was put there after the start. Runs then write no watch date to Shoko. Removing the file gives up the import.
+    /// A file that was imported but could not be renamed does not count.
+    /// </summary>
+    public bool Waiting => !_imported && File.Exists(DroppedPath);
+
     /// <summary>Imports the dropped-in file, if there is one. Never throws: Setup must not stop Shoko from starting.</summary>
     public void Run()
     {
-        var path = Path.Combine(directory, FileName);
+        var path = DroppedPath;
         if (!File.Exists(path))
             return;
         PxarImportResult result;
@@ -30,10 +41,12 @@ public sealed class PxarLedgerDropIn(string directory, LedgerStore ledger, ILogg
         {
             logger?.LogError(
                 ex,
-                "The PXAR ledger {File} could not be imported; it is left in place and tried again at the next start",
+                "The PXAR ledger {File} could not be imported; it is left in place and tried again at the next start. "
+                + "Until it is imported, runs write no watch date to Shoko. Remove the file to give up the import",
                 FileName);
             return;
         }
+        _imported = true;
         logger?.LogInformation(
             "Imported the PXAR ledger {File}: {Marks} Plex item(s) PXAR marked played and {Watches} watch(es) it applied. "
             + "{AlreadyImported} row(s) were imported before, and {Skipped} were left out (failed, unfinished or unreadable writes)",

@@ -15,6 +15,7 @@ The plugin's ledger has the same schema as PXAR's (`SPEC.md`, Ledger), but nothi
 - Imported rows keep PXAR's columns. Their run id gets a `pxar:` prefix so the Ledger page shows where they came from, and `attempts` is 1. A row already imported (same prefixed run id, kind, status, rating key, file id and creation time) is not added again.
 - The PXAR database file is opened read-only and is not changed.
 - Trigger: a file named `pxar-ledger.sqlite` in the plugin's data directory is imported during `Setup`, before the worker starts, and then renamed to `pxar-ledger.sqlite.imported`. If that name is taken, a UTC timestamp is added. A file that can't be imported is logged as an error and left in place for the next start. `Setup` never throws.
+- While a dropped-in file has not been imported since Shoko started, runs write no watch date to Shoko: R2 and R2b are skipped with detail `pxar_ledger_not_imported`, as `ledger_row_unreadable` already does. R1 goes on. A file imported but not renamed does not hold writes back, and removing the file gives the import up.
 
 Out of scope: an upload form on the Status page, and importing PXAR's failed watches.
 
@@ -33,3 +34,4 @@ Out of scope: an upload form on the Status page, and importing PXAR's failed wat
 6. End to end: a Plex item watched in Plex with `lastViewedAt` set, no history row, and an imported PXAR R1 row for its rating key is reported `plex_marked_by_reconciler`, and no R2 is planned.
 7. A pending PXAR R1 counts as marked. A row imported before whose status has changed in a later copy is added again.
 8. `Setup` imports a dropped-in `pxar-ledger.sqlite` and renames it. A bad file is logged and kept, and nothing throws.
+9. While a dropped-in file waits to be imported, an apply run writes no watch date and still marks Plex items played. Removing the file lets the next run write.
