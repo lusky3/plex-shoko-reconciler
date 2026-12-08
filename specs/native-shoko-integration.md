@@ -72,8 +72,12 @@ Task 1
    constructor) are public sealed classes implementing `IScheduledAction`.
 2. `Category` is `ActionCategory.PluginInferred`; `DefaultTriggers` is empty, `MinimumInterval` is null and
    `ScheduleCountsManualRuns` is false.
-3. `Validate` returns `new ActionValidationResult("Link Plex and choose at least one library on the plugin's Status
-   page first.")` when `PlexToken` or `PlexSections` is empty, and null otherwise.
+3. `Validate` applies the worker's own check, `ReconcileWorker.MissingSettings(settings.Current, settings.Rules)`
+   (Plex token, Plex URL and at least one library). When something is missing it returns
+   `new ActionValidationResult("Link Plex and choose at least one library on the plugin's Status page first (missing:
+   <names>).")`, where `<names>` lists the missing settings by the names the settings page uses. When the settings
+   cannot be read it returns a result that starts with "The plugin settings could not be loaded" and names the
+   exception type, never its message. Otherwise it returns null.
 4. `Execute(progress, token)` calls `progress.Report(0)`, then
    `await worker.RunAndRecordAsync(apply, RunScope.Full, RunSources.ScheduledAction, token)`, then
    `progress.Report(100)`. `RunAndRecordAsync` is the same path the worker's queue uses: it marks the run active,
@@ -83,7 +87,8 @@ Task 1
 5. Tests: `ScheduledActions_ArePublicConcreteAndKeepTheirTypeNames`, `NoScheduledAction_HasAPublicSettableProperty`,
    `NoScheduledAction_IsAlsoAnExecutableAction`, `ScheduledActions_OnlyRunByHand`, `Apply_AsksFirst`,
    `Preview_DoesNotAsk`, `Validate_RefusesWhenNotLinked`, `Validate_RefusesWithNoLibrary`,
-   `Validate_AllowsWhenConfigured`, `Apply_RunsWithApplyTrueAndSourceScheduledAction`, `Preview_RunsWithApplyFalse`,
+   `Validate_AllowsWhenConfigured`, `Validate_RefusesWithoutAPlexUrl`,
+   `Validate_NamesTheProblemWhenTheSettingsCannotBeRead`, `Apply_RunsWithApplyTrueAndSourceScheduledAction`, `Preview_RunsWithApplyFalse`,
    `Execute_ReportsZeroThenHundred`, `Apply_WaitsForARunInProgress` (holds the runner gate with a blocked run in
    `RunnerHarness` and asserts Apply finishes only after it), `Execute_PassesTheTokenToTheRunner`,
    `Execute_RecordsTheRunInTheWorkerStatus`, `Execute_CountsAFailedScheduledRun`, `Execute_IsReportedAsActiveWhileItRuns`,
@@ -110,9 +115,18 @@ Task 3
 
 11. `POST /pxar/rules` sits under the existing same-origin check and `PxarAdmin` policy. Form fields are `r2b`
     (`Record` or `Ignore`) and `plex_prefix[i]` / `shoko_prefix[i]` rows, plus one empty row for adding.
-12. Success answers 303 back to `/pxar`. An unknown enum value answers 400 with the form re-rendered.
+12. Success answers 303 back to `/pxar`. An unknown enum value answers 400 with the form re-rendered. Two rows with
+    both prefixes and the same Plex prefix (compared as the path matcher compares them) answer 400; rows with only
+    one prefix are left out of that check, since a run ignores them. The re-rendered form has no meta refresh, even
+    while a run is active, so a reload never clears it. When the stored settings cannot be read, a refused or failed
+    save answers with the Rules panel alone (as posted, with the reason) instead of failing again on drawing the
+    Status page. The Rules panel says the page reloads during runs.
 13. Tests: `Rules_ShowsCurrentPathMapAndPolicy`, `Rules_SavesRowsAndPolicy`, `Rules_DropsRowsWithBothPrefixesEmpty`,
-    `Rules_RejectsUnknownPolicy`, `Rules_RefusesCrossOriginPost`, `Rules_RequiresAdmin`.
+    `Rules_RejectsUnknownPolicy`, `Rules_RefusesCrossOriginPost`, `Rules_RequiresAdmin`,
+    `Rules_KeepsSeveralRowsWithOnlyOnePrefix`, `Rules_RejectsTwoRowsForTheRootPlexPrefix`,
+    `Rules_ShowsWhyShokoRefusedTheRules`, `Rules_AnswersAFailedSaveWhenTheSettingsCannotBeRead`,
+    `Rules_AnswersARefusedFormWhenTheSettingsCannotBeRead`, `Rules_ARefusedFormDoesNotReloadWhileARunIsActive`,
+    `Rules_PanelSaysThePageReloadsDuringRuns`.
 
 Task 4
 

@@ -194,8 +194,9 @@ public static class PxarUiEndpoints
     /// <summary>
     /// The form of the Rules panel as the rules it stands for, or why it cannot be saved. Rows are paired by the index
     /// in their field names (<c>plex_prefix[3]</c>, <c>shoko_prefix[3]</c>) and kept in that order; prefixes are
-    /// trimmed. A row with both prefixes empty is dropped, a row with one is kept (a run ignores it). Rows with
-    /// the same Plex prefix are refused: the prefix is the row's key and a second row would never apply.
+    /// trimmed. A row with both prefixes empty is dropped, a row with one is kept (a run ignores it). Two rows with
+    /// both prefixes and the same Plex prefix are refused: the prefix is the row's key and the second would never
+    /// apply. Rows with one prefix are left out of that check, since a run ignores them.
     /// </summary>
     internal static (R2bPolicy? Policy, List<PathMapRow> Rows, string? Error) ParseRules(IFormCollection form)
     {
@@ -217,8 +218,9 @@ public static class PxarUiEndpoints
         var raw = form["r2b"].ToString();
         R2bPolicy? policy = Enum.GetNames<R2bPolicy>().Contains(raw, StringComparer.Ordinal) ? Enum.Parse<R2bPolicy>(raw) : null;
         var error = policy is null ? "Re-watch rule must be Record or Ignore."
-            // Compared as the path matcher compares them; an empty prefix is a key like any other.
-            : rows.GroupBy(r => PathMatcher.PrefixKey(r.Plex), StringComparer.Ordinal).Any(g => g.Count() > 1)
+            // Compared as the path matcher compares them. A row with one prefix is skipped: the matcher ignores it.
+            : rows.Where(r => r.Plex.Length > 0 && r.Shoko.Length > 0)
+                .GroupBy(r => PathMatcher.PrefixKey(r.Plex), StringComparer.Ordinal).Any(g => g.Count() > 1)
                 ? "Each Plex prefix may appear only once."
             : null;
         return (policy, rows, error);
@@ -242,7 +244,7 @@ public static class PxarUiEndpoints
         {
             // Show the form again as it was sent, with the reason; an unknown rule selects neither option.
             var shown = new RulesView(form["r2b"].ToString(), rows, error);
-            return Html(StatusCodes.Status400BadRequest, StatusPage(request, settings, worker, reports, shown));
+            return Html(StatusCodes.Status400BadRequest, RulesAnswer(request, settings, worker, reports, shown, logger));
         }
 
         try
@@ -257,17 +259,35 @@ public static class PxarUiEndpoints
         {
             return Html(
                 StatusCodes.Status400BadRequest,
-                StatusPage(request, settings, worker, reports, new RulesView(chosen.ToString(), rows, "Shoko refused the rules: " + ex.Message)));
+                RulesAnswer(request, settings, worker, reports, new RulesView(chosen.ToString(), rows, "Shoko refused the rules: " + ex.Message), logger));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogError(ex, "The rules could not be saved");
             return Html(
                 StatusCodes.Status500InternalServerError,
-                StatusPage(request, settings, worker, reports, new RulesView(chosen.ToString(), rows, "The rules could not be saved. See the Shoko log for details.")));
+                RulesAnswer(request, settings, worker, reports, new RulesView(chosen.ToString(), rows, "The rules could not be saved. See the Shoko log for details."), logger));
         }
 
         return SeeOther("/pxar?" + RulesSaved);
+    }
+
+    /// <summary>
+    /// The Status page with <paramref name="shown"/> as its Rules panel. When the stored settings cannot be read,
+    /// drawing it would throw again, so the answer is then the Rules panel alone and the problem by type only.
+    /// </summary>
+    private static string RulesAnswer(
+        HttpRequest request, IReconcileSettings settings, ReconcileWorker worker, ReportReader reports, RulesView shown, ILogger logger)
+    {
+        try
+        {
+            return StatusPage(request, settings, worker, reports, shown);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "The status page could not be drawn for the rules answer");
+            return PxarHtmlRenderer.RulesOnly(shown, ReconcileWorker.SettingsUnreadable(ex.GetType().Name));
+        }
     }
 
     private static IResult ApplyConfirm([FromServices] IReconcileSettings settings, [FromServices] ReportReader reports)

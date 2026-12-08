@@ -315,17 +315,21 @@ public static class PxarHtmlRenderer
             ("Last result", LastResult(v.Last.Status)),
             ("Last run counts", LastCounts(v.Last))));
         // Without the loop nothing drains the queue: a reload would never show a change, and a new request would only wait.
+        // A refused Rules form is not reloaded either: that would throw away what was typed and the reason.
+        var refresh = v.Busy && v.LoopRunning && v.Rules.Error is null;
         if (v.LoopRunning)
         {
-            runs.Append(v.Busy
-                ? $"<p class=\"note\">A run is active or waiting. This page reloads every {RefreshSeconds.ToString(CultureInfo.InvariantCulture)} seconds; the run controls return when the queue is empty.</p>"
-                : Actions(PostButton(ButtonKind.Primary, "/pxar/run?apply=false", "Dry run (changes nothing)"), Link("/pxar/run/apply", "Apply changes…")));
+            runs.Append(!v.Busy
+                ? Actions(PostButton(ButtonKind.Primary, "/pxar/run?apply=false", "Dry run (changes nothing)"), Link("/pxar/run/apply", "Apply changes…"))
+                : refresh
+                    ? $"<p class=\"note\">A run is active or waiting. This page reloads every {RefreshSeconds.ToString(CultureInfo.InvariantCulture)} seconds; the run controls return when the queue is empty.</p>"
+                    : "<p class=\"note\">A run is active or waiting. The run controls return when the queue is empty.</p>");
         }
 
         sb.Append(Panel("Runs", runs.ToString()));
 
         sb.Append($"<footer><p class=\"note\">PXAR in these addresses is the short name of {ProductName}.</p></footer>");
-        return Layout("Status", sb.ToString(), NavPage.Status, isSectionPage: true, refresh: v.Busy && v.LoopRunning);
+        return Layout("Status", sb.ToString(), NavPage.Status, isSectionPage: true, refresh: refresh);
     }
 
     /// <summary>
@@ -364,7 +368,22 @@ public static class PxarHtmlRenderer
 
         sb.Append("</tbody></table>");
         sb.Append("<div class=\"actions\"><button type=\"submit\" class=\"primary\">Save rules</button></div></form>");
+        sb.Append($"<p class=\"note\">While a run is active or waiting, this page reloads every {RefreshSeconds.ToString(CultureInfo.InvariantCulture)} seconds "
+            + "and changes not yet saved here are lost.</p>");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// The answer to a refused or failed Rules save when the Status page cannot be drawn because the stored settings
+    /// cannot be read: the Rules panel as posted, with the reason, and nothing that reads the settings.
+    /// </summary>
+    public static string RulesOnly(RulesView rules, string settingsProblem)
+    {
+        var body = $"<h1>{ProductName}</h1>"
+            + $"<p class=\"problem\" role=\"alert\">{E(settingsProblem)}</p>"
+            + Panel("Rules", RulesForm(rules))
+            + $"<p>{BackToStatus}</p>";
+        return Layout("Rules", body, NavPage.Status, isSectionPage: true);
     }
 
     /// <summary>The four things an admin wants first, as tiles above the sections.</summary>

@@ -36,12 +36,27 @@ public abstract class ReconcileScheduledAction(ReconcileWorker worker, IReconcil
 
     public bool ScheduleCountsManualRuns => false;
 
+    /// <summary>
+    /// Refuses what the worker would skip: the same <see cref="ReconcileWorker.MissingSettings"/> check, and settings
+    /// that cannot be read. The reason never quotes the exception, which may repeat stored values.
+    /// </summary>
     public Task<ActionValidationResult?> Validate(CancellationToken token)
     {
-        var config = settings.Current;
-        var linked = !string.IsNullOrEmpty(config.PlexToken) && settings.Rules.PlexSections is { Count: > 0 };
-        return Task.FromResult<ActionValidationResult?>(
-            linked ? null : new ActionValidationResult("Link Plex and choose at least one library on the plugin's Status page first."));
+        IReadOnlyList<string> missing;
+        try
+        {
+            missing = ReconcileWorker.MissingSettings(settings.Current, settings.Rules);
+        }
+        catch (Exception ex)
+        {
+            return Task.FromResult<ActionValidationResult?>(
+                new ActionValidationResult(ReconcileWorker.SettingsUnreadable(ex.GetType().Name)));
+        }
+
+        return Task.FromResult<ActionValidationResult?>(missing.Count == 0
+            ? null
+            : new ActionValidationResult(
+                $"Link Plex and choose at least one library on the plugin's Status page first (missing: {string.Join(", ", missing)})."));
     }
 
     public async Task Execute(IProgress<decimal> progress, CancellationToken token)

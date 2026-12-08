@@ -136,6 +136,51 @@ public sealed class ReconcileRulesTests : IDisposable
     }
 
     [Fact]
+    public void New_ReadsTheReWatchRuleStoredAsANumber()
+    {
+        var path = _tmp.File("plex-reconciler.json");
+        File.WriteAllText(path, $$"""{ "R2bPolicy": {{(int)R2bPolicy.Ignore}} }""");
+
+        Assert.Equal(R2bPolicy.Ignore, NewFrom(path).R2bPolicy);
+
+        File.WriteAllText(path, """{ "R2bPolicy": 99 }""");
+        Assert.Equal(R2bPolicy.Record, NewFrom(path).R2bPolicy);
+    }
+
+    // Shoko 6.0.0 matches property names ignoring case when it reads a configuration, so New does too.
+    [Fact]
+    public void New_ReadsCamelCaseKeys()
+    {
+        var path = _tmp.File("plex-reconciler.json");
+        File.WriteAllText(path, """
+            {
+              "plexSections": [5],
+              "pathMap": [{ "plexPrefix": "/data/anime", "shokoPrefix": "/mnt/anime" }],
+              "r2bPolicy": "ignore"
+            }
+            """);
+
+        var rules = NewFrom(path);
+
+        Assert.Equal([5], rules.PlexSections);
+        Assert.Equal([new PathMapEntry("/data/anime", "/mnt/anime")], rules.PathMap);
+        Assert.Equal(R2bPolicy.Ignore, rules.R2bPolicy);
+    }
+
+    [Fact]
+    public void New_KeepsANullPathMapRowAsShokoWouldLoadIt()
+    {
+        var path = _tmp.File("plex-reconciler.json");
+        File.WriteAllText(path, """{ "PathMap": [null, { "PlexPrefix": "/a", "ShokoPrefix": "/b" }] }""");
+
+        var rules = NewFrom(path);
+
+        // The rules accept a null row (the matcher skips it), so it is carried over rather than losing the others.
+        Assert.Equal([null!, new PathMapEntry("/a", "/b")], rules.PathMap);
+        Assert.Empty(Errors(rules));
+    }
+
+    [Fact]
     public void New_DropsLibraryIdsShokoWouldRefuseToSave()
     {
         var path = _tmp.File("plex-reconciler.json");
@@ -277,16 +322,14 @@ public sealed class ReconcileRulesTests : IDisposable
         service.Setup(s => s.Load(rulesInfo, It.IsAny<bool>()))
             .Callback(() => calls.Add("load rules"))
             .Returns(new ReconcileRules());
-        service.Setup(s => s.Save(It.IsAny<PlexReconcilerConfig>())).Callback(() => calls.Add("save visible")).Returns(true);
-        service.Setup(s => s.Save<PlexReconcilerConfig>()).Callback(() => calls.Add("save visible")).Returns(true);
-        service.Setup(s => s.Save(visibleInfo, It.IsAny<IConfiguration>())).Callback(() => calls.Add("save visible")).Returns(true);
-
         using var provider = Container(service.Object, tmp.Path);
 
         new Plugin().Setup(provider);
 
         Assert.Equal("load rules", calls.FirstOrDefault());
-        Assert.DoesNotContain("save visible", calls);
+        // Every call Setup made on Shoko's configuration service, whichever Save overload it might use.
+        Assert.DoesNotContain(service.Invocations, i => i.Method.Name == nameof(IConfigurationService.Save));
+        Assert.Contains(service.Invocations, i => i.Method.Name == nameof(IConfigurationService.Load));
     }
 
     [Fact]

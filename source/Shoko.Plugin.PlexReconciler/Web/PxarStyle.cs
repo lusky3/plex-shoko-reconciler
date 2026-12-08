@@ -28,7 +28,7 @@ public static partial class PxarStyle
 
     private const string Rules = """
         *,*::before,*::after{box-sizing:border-box}
-        html{background:var(--page);-webkit-text-size-adjust:100%;scroll-padding-top:5rem}
+        html{background:var(--page);-webkit-text-size-adjust:100%}
         @media (pointer:fine){html{overscroll-behavior:none}}
         body{margin:0;font:400 .9375rem/1.6 var(--font);color:var(--text);background:var(--page);-webkit-tap-highlight-color:transparent}
         a{color:var(--primary);text-underline-offset:.2em}

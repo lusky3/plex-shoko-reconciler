@@ -25,6 +25,7 @@ public sealed class ReconcileScheduledActionTests : IDisposable
     public ReconcileScheduledActionTests()
     {
         _h.Config.PlexToken = "token";
+        _h.Config.PlexUrl = "http://plex:32400";
         _h.Rules.PlexSections = [4];
         _settings = new FakeSettings(_h.Config, _h.Rules);
         _worker = new ReconcileWorker(_h.Runner, _settings, NullLogger<ReconcileWorker>.Instance);
@@ -108,7 +109,34 @@ public sealed class ReconcileScheduledActionTests : IDisposable
     {
         _h.Config.PlexToken = "";
         var refusal = await Apply().Validate(Ct);
-        Assert.Equal("Link Plex and choose at least one library on the plugin's Status page first.", refusal?.Reason);
+        Assert.Equal(
+            "Link Plex and choose at least one library on the plugin's Status page first (missing: Plex token).",
+            refusal?.Reason);
+        Assert.NotNull(await Preview().Validate(Ct));
+    }
+
+    // The worker skips a run without a Plex URL, so the action must refuse it too rather than report success.
+    [Fact]
+    public async Task Validate_RefusesWithoutAPlexUrl()
+    {
+        _h.Config.PlexUrl = " ";
+        var refusal = await Apply().Validate(Ct);
+        Assert.Equal(
+            "Link Plex and choose at least one library on the plugin's Status page first (missing: Plex URL).",
+            refusal?.Reason);
+        Assert.NotNull(await Preview().Validate(Ct));
+    }
+
+    [Fact]
+    public async Task Validate_NamesTheProblemWhenTheSettingsCannotBeRead()
+    {
+        _settings.Throw = new InvalidOperationException("stored value 'hunter2' is invalid");
+
+        var refusal = await Apply().Validate(Ct);
+
+        Assert.NotNull(refusal);
+        Assert.StartsWith(ReconcileWorker.SettingsNotLoaded + " (InvalidOperationException).", refusal.Reason);
+        Assert.DoesNotContain("hunter2", refusal.Reason);
         Assert.NotNull(await Preview().Validate(Ct));
     }
 
