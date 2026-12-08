@@ -10,31 +10,6 @@ public sealed class PlexReconcilerConfigTests
 {
     private static PropertyInfo Prop(string name) => typeof(PlexReconcilerConfig).GetProperty(name)!;
 
-    // Shoko 6.0.1 refuses to register settings with a list of objects whose item type has no [Key] member:
-    // "Inline lists must have a primary key set". Lists of plain values (ints, strings) need none.
-    [Fact]
-    public void EveryListOfObjectsHasAKeyOnItsItemType()
-    {
-        var missing = new List<string>();
-        foreach (var property in typeof(PlexReconcilerConfig).GetProperties())
-        {
-            var type = property.PropertyType;
-            if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(List<>))
-            {
-                continue;
-            }
-
-            var item = type.GetGenericArguments()[0];
-            var isPlainValue = item.IsPrimitive || item.IsEnum || item == typeof(string) || item == typeof(Guid);
-            if (!isPlainValue && !item.GetProperties().Any(p => p.GetCustomAttribute<KeyAttribute>(inherit: true) is not null))
-            {
-                missing.Add($"{property.Name} ({item.Name})");
-            }
-        }
-
-        Assert.Empty(missing);
-    }
-
     [Theory]
     [InlineData(nameof(PlexReconcilerConfig.PlexToken))]
     [InlineData(nameof(PlexReconcilerConfig.WebhookToken))]
@@ -44,9 +19,6 @@ public sealed class PlexReconcilerConfigTests
     [Theory]
     [InlineData(nameof(PlexReconcilerConfig.PlexUrl))]
     [InlineData(nameof(PlexReconcilerConfig.PlexClientIdentifier))]
-    [InlineData(nameof(PlexReconcilerConfig.PlexSections))]
-    [InlineData(nameof(PlexReconcilerConfig.PathMap))]
-    [InlineData(nameof(PlexReconcilerConfig.R2bPolicy))]
     [InlineData(nameof(PlexReconcilerConfig.EnableR1EventTrigger))]
     [InlineData(nameof(PlexReconcilerConfig.ShokoUserId))]
     public void NonSecretsAreNotPasswords(string name)
@@ -97,8 +69,6 @@ public sealed class PlexReconcilerConfigTests
         Assert.Equal("", c.PlexUrl);
         Assert.Equal("", c.PlexToken);
         Assert.True(Guid.TryParse(c.PlexClientIdentifier, out _));
-        Assert.Empty(c.PlexSections);
-        Assert.Empty(c.PathMap);
         Assert.Equal(26, c.SnapshotMaxAgeHours);
         Assert.Equal(500, c.MaxWrites);
         Assert.Equal(0, c.PollMinutes);
@@ -110,12 +80,12 @@ public sealed class PlexReconcilerConfigTests
     [Fact]
     public void SectionItemsBelowOneAreRejected()
     {
-        var ok = new PlexReconcilerConfig { PlexSections = [1, 4] };
-        var bad = new PlexReconcilerConfig { PlexSections = [4, 0, -2] };
-        var nullSections = new PlexReconcilerConfig { PlexSections = null! };
-        Assert.Empty(PlexReconcilerConfig.Validate(ok, null!, null!));
-        Assert.Empty(PlexReconcilerConfig.Validate(nullSections, null!, null!));
-        Assert.Contains(nameof(PlexReconcilerConfig.PlexSections), PlexReconcilerConfig.Validate(bad, null!, null!).Keys);
+        var ok = new ReconcileRules { PlexSections = [1, 4] };
+        var bad = new ReconcileRules { PlexSections = [4, 0, -2] };
+        var nullSections = new ReconcileRules { PlexSections = null! };
+        Assert.Empty(ReconcileRules.Validate(ok, null!, null!));
+        Assert.Empty(ReconcileRules.Validate(nullSections, null!, null!));
+        Assert.Contains(nameof(ReconcileRules.PlexSections), ReconcileRules.Validate(bad, null!, null!).Keys);
     }
 
     private static IReadOnlyDictionary<string, IReadOnlyList<string>> Errors(PlexReconcilerConfig config) =>
@@ -150,9 +120,12 @@ public sealed class PlexReconcilerConfigTests
             PollMinutes = int.MaxValue,
             SnapshotMaxAgeHours = int.MaxValue,
             MaxWrites = int.MaxValue,
-            PathMap = [new Domain.PathMapEntry("", ""), new Domain.PathMapEntry("/plex", "/shoko"), null!],
         };
         Assert.Empty(Errors(stored));
+        Assert.Empty(ReconcileRules.Validate(
+            new ReconcileRules { PathMap = [new Domain.PathMapEntry("", ""), new Domain.PathMapEntry("/plex", "/shoko"), null!] },
+            null!,
+            null!));
     }
 
     [Fact]
@@ -178,15 +151,15 @@ public sealed class PlexReconcilerConfigTests
     [InlineData("/plex", null)]
     public void PathMapRowsWithABlankPrefixAreAccepted(string? plex, string? shoko)
     {
-        var config = new PlexReconcilerConfig { PathMap = [new Domain.PathMapEntry(plex!, shoko!)] };
-        Assert.Empty(Errors(config));
+        var rules = new ReconcileRules { PathMap = [new Domain.PathMapEntry(plex!, shoko!)] };
+        Assert.Empty(ReconcileRules.Validate(rules, null!, null!));
     }
 
     [Fact]
     public void ANullPathMapRowAndANullListAreAccepted()
     {
-        Assert.Empty(Errors(new PlexReconcilerConfig { PathMap = [null!] }));
-        Assert.Empty(Errors(new PlexReconcilerConfig { PathMap = null! }));
+        Assert.Empty(ReconcileRules.Validate(new ReconcileRules { PathMap = [null!] }, null!, null!));
+        Assert.Empty(ReconcileRules.Validate(new ReconcileRules { PathMap = null! }, null!, null!));
     }
 
     [Fact]
@@ -200,7 +173,7 @@ public sealed class PlexReconcilerConfigTests
     [Fact]
     public void DescriptionsDoNotUseUnexplainedRuleCodesOrEmDashes()
     {
-        foreach (var property in typeof(PlexReconcilerConfig).GetProperties())
+        foreach (var property in typeof(PlexReconcilerConfig).GetProperties().Concat(typeof(ReconcileRules).GetProperties()))
         {
             if (property.GetCustomAttribute<DisplayAttribute>() is not { } display)
                 continue;
@@ -212,13 +185,14 @@ public sealed class PlexReconcilerConfigTests
     }
 
     [Fact]
-    public void PluginExposesTheSingleAdminPage()
+    public void PluginExposesOneDistinctAdminPagePerView()
     {
-        var page = Assert.Single(new Plugin().GetPages());
-        Assert.Equal(new Plugin().Name, page.Name);
-        Assert.Equal("Plex AniDB Reconciler", page.Name);
-        Assert.Equal("/pxar/session", page.Url);
-        Assert.True(page.CanEmbed);
-        Assert.Equal(PluginPageVisibility.Admin, page.Visibility);
+        var pages = new Plugin().GetPages();
+        // Shoko de-duplicates pages by name and by address, so each must be unique to keep all four in the sidebar.
+        Assert.Equal(pages.Count, pages.Select(p => p.Name).Distinct().Count());
+        Assert.Equal(pages.Count, pages.Select(p => p.Url).Distinct().Count());
+        Assert.All(pages, p => Assert.StartsWith("/pxar/session?to=", p.Url, StringComparison.Ordinal));
+        Assert.All(pages, p => Assert.True(p.CanEmbed));
+        Assert.All(pages, p => Assert.Equal(PluginPageVisibility.Admin, p.Visibility));
     }
 }

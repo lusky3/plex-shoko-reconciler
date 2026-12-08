@@ -22,14 +22,6 @@ public static class PxarHtmlRenderer
     /// <summary>How often the status page reloads while a run is active or waiting.</summary>
     public const int RefreshSeconds = 10;
 
-    private static readonly (NavPage Page, string Path, string Label)[] Nav =
-    [
-        (NavPage.Status, "/pxar", "Status"),
-        (NavPage.Runs, "/pxar/runs", "Runs"),
-        (NavPage.Reported, "/pxar/reported", "Reported"),
-        (NavPage.Ledger, "/pxar/ledger", "Ledger"),
-    ];
-
     private static readonly Markup BackToStatus = Raw("<a href=\"/pxar\">Back to status</a>");
     private static readonly Markup Cancel = Raw("<a href=\"/pxar\">Cancel</a>");
 
@@ -76,13 +68,13 @@ public static class PxarHtmlRenderer
 
     // ---- page parts ----------------------------------------------------------------------------------------------
 
-    /// <param name="section">The navigation entry the page is, or belongs to.</param>
-    /// <param name="isSectionPage">True for the navigation entry's own page, false for a page under it.</param>
+    /// <remarks>
+    /// No top navigation: Shoko's sidebar has one entry per page (<see cref="Plugin.GetPages"/>). <paramref name="section"/>
+    /// and <paramref name="isSectionPage"/> only say which of those entries the page belongs to.
+    /// </remarks>
     /// <param name="refresh">Reload the status page every <see cref="RefreshSeconds"/> seconds.</param>
     public static string Layout(string title, string body, NavPage section, bool isSectionPage = false, bool refresh = false)
     {
-        var nav = string.Concat(Nav.Select(n =>
-            $"<a href=\"{E(n.Path)}\"{(n.Page == section ? $" aria-current=\"{(isSectionPage ? "page" : "true")}\"" : "")}>{E(n.Label)}</a>"));
         // The target drops the query, so a "queued" notice is not repeated on every reload.
         var meta = refresh
             ? $"<meta http-equiv=\"refresh\" content=\"{RefreshSeconds.ToString(CultureInfo.InvariantCulture)};url=/pxar\">"
@@ -92,8 +84,7 @@ public static class PxarHtmlRenderer
             + $"<meta name=\"color-scheme\" content=\"dark\"><meta name=\"theme-color\" content=\"{PxarStyle.PageColor}\">" + meta
             + $"<title>{E(title)} - {ProductName}</title><style>{PxarStyle.Css}</style></head><body>"
             + "<a class=\"skip\" href=\"#main\">Skip to content</a>"
-            + $"<header class=\"topnav\"><div class=\"bar\"><span class=\"brand\" translate=\"no\">{ProductName}</span>"
-            + $"<nav aria-label=\"{ProductName}\">{nav}</nav></div></header><main id=\"main\">{body}</main></body></html>\n";
+            + $"<main id=\"main\">{body}</main></body></html>\n";
     }
 
     /// <summary>A card for a page that asks one thing: a confirmation, a message, a short form.</summary>
@@ -306,6 +297,7 @@ public static class PxarHtmlRenderer
             plex.Append("<p class=\"warn\">The webhook token is empty: the Plex webhook is disabled and the trigger accepts only a Shoko admin API key.</p>");
 
         sb.Append(Panel("Plex", plex.ToString()));
+        sb.Append(Panel("Rules", RulesForm(v.Rules)));
         sb.Append(Panel("AniDB MyList", MyList(v)));
 
         var runs = new StringBuilder();
@@ -323,17 +315,75 @@ public static class PxarHtmlRenderer
             ("Last result", LastResult(v.Last.Status)),
             ("Last run counts", LastCounts(v.Last))));
         // Without the loop nothing drains the queue: a reload would never show a change, and a new request would only wait.
+        // A refused Rules form is not reloaded either: that would throw away what was typed and the reason.
+        var refresh = v.Busy && v.LoopRunning && v.Rules.Error is null;
         if (v.LoopRunning)
         {
-            runs.Append(v.Busy
-                ? $"<p class=\"note\">A run is active or waiting. This page reloads every {RefreshSeconds.ToString(CultureInfo.InvariantCulture)} seconds; the run controls return when the queue is empty.</p>"
-                : Actions(PostButton(ButtonKind.Primary, "/pxar/run?apply=false", "Dry run (changes nothing)"), Link("/pxar/run/apply", "Apply changes…")));
+            runs.Append(!v.Busy
+                ? Actions(PostButton(ButtonKind.Primary, "/pxar/run?apply=false", "Dry run (changes nothing)"), Link("/pxar/run/apply", "Apply changes…"))
+                : refresh
+                    ? $"<p class=\"note\">A run is active or waiting. This page reloads every {RefreshSeconds.ToString(CultureInfo.InvariantCulture)} seconds; the run controls return when the queue is empty.</p>"
+                    : "<p class=\"note\">A run is active or waiting. The run controls return when the queue is empty.</p>");
         }
 
         sb.Append(Panel("Runs", runs.ToString()));
 
         sb.Append($"<footer><p class=\"note\">PXAR in these addresses is the short name of {ProductName}.</p></footer>");
-        return Layout("Status", sb.ToString(), NavPage.Status, isSectionPage: true, refresh: v.Busy && v.LoopRunning);
+        return Layout("Status", sb.ToString(), NavPage.Status, isSectionPage: true, refresh: refresh);
+    }
+
+    /// <summary>
+    /// The only editor of the path map and the re-watch rule, which Shoko's settings form cannot draw. Plain form
+    /// fields, no script: <c>plex_prefix[i]</c> and <c>shoko_prefix[i]</c> per row, plus one empty row to add an entry.
+    /// </summary>
+    private static string RulesForm(RulesView rules)
+    {
+        var sb = new StringBuilder();
+        if (!string.IsNullOrEmpty(rules.Error))
+            sb.Append($"<p class=\"problem\" role=\"alert\">{E(rules.Error)}</p>");
+        sb.Append("<form method=\"post\" action=\"/pxar/rules\">");
+        sb.Append("<p><label>Re-watch of a newer release<select name=\"r2b\">");
+        foreach (var (value, text) in new[]
+        {
+            ("Record", "Record: mark the newer file watched on AniDB with its own watch date"),
+            ("Ignore", "Ignore: change nothing and only list it in the report"),
+        })
+            sb.Append($"<option value=\"{E(value)}\"{(value == rules.R2b ? " selected" : "")}>{E(text)}</option>");
+        sb.Append("</select></label></p>");
+
+        sb.Append("<h3>Path map</h3>");
+        sb.Append("<p class=\"note\">Only needed when Plex and Shoko see the same files under different folders. "
+            + "The longest matching prefix wins. A row with only one prefix is kept but has no effect. "
+            + "Clear both prefixes of a row to remove it.</p>");
+        sb.Append("<table><thead><tr><th scope=\"col\">Plex prefix</th><th scope=\"col\">Shoko prefix</th></tr></thead><tbody>");
+        var rows = rules.Rows.Append(new PathMapRow("", "")).ToList();
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var n = i.ToString(CultureInfo.InvariantCulture);
+            sb.Append("<tr>"
+                + $"<td><input type=\"text\" name=\"plex_prefix[{n}]\" value=\"{E(rows[i].Plex)}\" aria-label=\"Plex prefix, row {E(i + 1)}\"></td>"
+                + $"<td><input type=\"text\" name=\"shoko_prefix[{n}]\" value=\"{E(rows[i].Shoko)}\" aria-label=\"Shoko prefix, row {E(i + 1)}\"></td>"
+                + "</tr>");
+        }
+
+        sb.Append("</tbody></table>");
+        sb.Append("<div class=\"actions\"><button type=\"submit\" class=\"primary\">Save rules</button></div></form>");
+        sb.Append($"<p class=\"note\">While a run is active or waiting, this page reloads every {RefreshSeconds.ToString(CultureInfo.InvariantCulture)} seconds "
+            + "and changes not yet saved here are lost.</p>");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The answer to a refused or failed Rules save when the Status page cannot be drawn because the stored settings
+    /// cannot be read: the Rules panel as posted, with the reason, and nothing that reads the settings.
+    /// </summary>
+    public static string RulesOnly(RulesView rules, string settingsProblem)
+    {
+        var body = $"<h1>{ProductName}</h1>"
+            + $"<p class=\"problem\" role=\"alert\">{E(settingsProblem)}</p>"
+            + Panel("Rules", RulesForm(rules))
+            + $"<p>{BackToStatus}</p>";
+        return Layout("Rules", body, NavPage.Status, isSectionPage: true);
     }
 
     /// <summary>The four things an admin wants first, as tiles above the sections.</summary>

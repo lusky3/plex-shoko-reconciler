@@ -31,28 +31,37 @@ To get a zip without publishing a release, run the Release workflow by hand with
 
 Nothing runs on its own after a fresh install. Polling and the Shoko event trigger are off by default, and a run is skipped until a Plex token, a Plex URL and at least one library are set.
 
-1. Open the "Plex AniDB Reconciler" page in Shoko's Web UI. It is only offered to admins. It opens on its Status page.
+1. Open "Plex AniDB Reconciler" in Shoko's Web UI sidebar. It is only offered to admins, and it has four entries: Status, Runs, Reported and Ledger. Start on Status.
 2. Press "Link with Plex". The next page has a link, "Open plex.tv and approve the link", that opens plex.tv in a new tab. Approve there, come back and press "Check link status". The page does not check by itself. If you start another sign-in request, in this tab or another, the older page says it was replaced.
 3. Choose a server and press "Use this address". Only servers the linked account owns are offered, because the account token is sent to the server you pick. The address is tested before it is saved.
-4. Tick the libraries that hold anime and save. The picker refuses an empty selection, and with no library no run starts.
-5. If Plex and Shoko see the same files under different folders (for example Plex `/data/anime` and Shoko `/mnt/anime`), add a path map entry in the plugin's settings.
-6. On the Status page, press "Dry run (changes nothing)". A dry run plans everything and writes nothing. The page reloads every 10 seconds while a run is active or waiting.
+4. Tick the libraries that hold anime and save. You can come back to the picker with "Choose libraries" on the Status page. It refuses an empty selection, and with no library no run starts.
+5. If Plex and Shoko see the same files under different folders (for example Plex `/data/anime` and Shoko `/mnt/anime`), add a path map entry in the Rules panel on the Status page.
+6. On the Status page, press "Dry run (changes nothing)". Or run "Preview Plex and AniDB changes" under Settings > Scheduled Actions. A dry run plans everything and writes nothing. The page reloads every 10 seconds while a run is active or waiting, so save Rules changes before you start a run.
 7. Read the result on the Runs page. Each row is one Plex item or Shoko file with the rule, the status and the reason. Rows with status `dry_run` are what an apply run would write; rows with status `reported` need your attention and are never written.
 8. When the dry run looks right, follow "Apply changes..." on the Status page. It leads to a confirmation page that says what apply does and how many writes the newest full dry run would make; "Apply now" there starts the run. Apply plans again at that moment, so the result can differ from the dry run if something changed in between.
 9. Optionally turn on polling, the Shoko event trigger or a webhook (below). All three start apply runs without asking.
 
+## Running a reconcile
+
+Under Settings > Scheduled Actions, Shoko lists two actions for this plugin:
+
+- "Apply Plex and AniDB changes" plans and writes. It asks you to confirm first.
+- "Preview Plex and AniDB changes" is a dry run and writes nothing.
+
+Both are manual only: they never run on a timer (automatic runs use the poll interval below) and they show up in the Runs page with the source `scheduled_action`. While one runs, the Status page shows it as the current run, and its result counts in Last run and in the failed-run count `/pxar/healthz` reports, like any other run. If Plex isn't linked, the Plex URL is empty, no library is chosen or the settings can't be read, the run is refused and says why. A run that can't read Shoko's data is marked failed in the Scheduled Actions list. The Status page has the same Dry run and Apply buttons.
+
 ## Settings
 
-The settings are on the plugin's entry in Shoko's settings page.
+Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI can't draw lists or choices there, so three settings live on the plugin's own pages instead: the Plex libraries, the path map and the re-watch rule. The libraries are chosen with "Choose libraries" on the Status page, and the path map and the re-watch rule are edited in the Rules panel on the Status page (press "Save rules"). On the first start after an upgrade from `0.1.0-rc.3`, the values you had are copied across and a backup of those three settings (and nothing else, so no token) is kept as `plex-reconciler.legacy-rules.json` next to the plugin's configuration. Shoko keeps each plugin's configuration files in `configuration/<plugin id>/` under its data directory, so for this plugin that is `configuration/d043353b-3a04-449b-9dd8-71d7c039987b/`.
 
 | Setting | Property | Default | What it does |
 | --- | --- | --- | --- |
 | Plex URL | `PlexUrl` | empty | Base URL of the Plex Media Server, for example `http://plex:32400`. Set by the server picker, or by hand. |
 | Plex token | `PlexToken` | empty | The `X-Plex-Token`. Set by linking with Plex, or paste one. Masked in the settings page. |
 | Plex client identifier | `PlexClientIdentifier` | a new GUID | Sent to plex.tv and the Plex server as `X-Plex-Client-Identifier`. No need to change it. |
-| Plex libraries | `PlexSections` | none | Ids of the Plex libraries to scan, each at least 1. Set by the library picker. Nothing runs while it is empty. |
-| Path map | `PathMap` | none | Pairs of a Plex path prefix and the Shoko prefix it stands for. The longest matching Plex prefix wins, and only on a folder boundary. An entry with an empty prefix on either side is ignored. |
-| Re-watch of a newer release | `R2bPolicy` | `Record` | `Record`: a re-watch of a different release gets its own watch date (R2b). `Ignore`: such re-watches are only listed in the report. |
+| Plex libraries | `PlexSections` | none | Ids of the Plex libraries to scan, each at least 1. Not in Shoko's settings form: set by "Choose libraries" on the Status page. Nothing runs while it is empty. |
+| Path map | `PathMap` | none | Not in Shoko's settings form: edited in the Rules panel on the Status page. Pairs of a Plex path prefix and the Shoko prefix it stands for. The longest matching Plex prefix wins, and only on a folder boundary. An entry with an empty prefix on either side is ignored. |
+| Re-watch of a newer release | `R2bPolicy` | `Record` | Not in Shoko's settings form: set in the Rules panel on the Status page. `Record`: a re-watch of a different release gets its own watch date (R2b). `Ignore`: such re-watches are only listed in the report. |
 | Snapshot max age (hours) | `SnapshotMaxAgeHours` | 26 | Currently has no effect. Shoko doesn't expose when it fetched the MyList, so the plugin can't measure its age. What holds back R2 and R2b writes is an empty MyList. Accepts 1 or more. |
 | Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko together. The rest are reported as `capped` and wait for the next run. 0 allows none. |
 | Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs. 0 turns polling off. Values above 10080 (7 days) are treated as 7 days. When on, a run also starts when Shoko starts. A change needs a Shoko restart. |
@@ -143,7 +152,7 @@ curl -X POST -H "X-Pxar-Token: <token>" "<shoko-address>/pxar/trigger?apply=fals
 
 Both need a Shoko admin and return JSON.
 
-- `GET /pxar/api/runs`: the stored runs, newest first, with mode, scope, snapshot state, `source` (what started the run: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key` or `web_ui`; null when not recorded) and counts per status.
+- `GET /pxar/api/runs`: the stored runs, newest first, with mode, scope, snapshot state, `source` (what started the run: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key`, `web_ui` or `scheduled_action`; null when not recorded) and counts per status.
 - `GET /pxar/api/runs/{id}`: one run and its rows. 404 for an unknown id.
 
 ### `GET /pxar/healthz`

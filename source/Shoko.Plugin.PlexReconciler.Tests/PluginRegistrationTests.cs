@@ -5,6 +5,7 @@ using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Config.Services;
 using Shoko.Abstractions.Metadata.Anidb.Services;
 using Shoko.Abstractions.Plugin;
+using Shoko.Abstractions.Plugin.Enums;
 using Shoko.Abstractions.User.Events;
 using Shoko.Abstractions.User.Services;
 using Shoko.Abstractions.Video.Services;
@@ -22,6 +23,7 @@ public sealed class PluginRegistrationTests : IDisposable
 {
     private readonly TempDirectory _tmp = new();
     private readonly PlexReconcilerConfig _config = new() { PlexUrl = "http://plex:32400", PlexToken = "plex-token" };
+    private readonly ReconcileRules _rules = new() { PlexSections = [4] };
     private readonly Mock<IUserDataService> _userData = new();
     private readonly ServiceProvider _provider;
 
@@ -30,10 +32,18 @@ public sealed class PluginRegistrationTests : IDisposable
         var paths = new Mock<IApplicationPaths>();
         paths.SetupGet(p => p.DataPath).Returns(_tmp.Path);
         var configuration = new Mock<IConfigurationService>();
+        var visible = TestConfigurationInfo.For<PlexReconcilerConfig>(configuration.Object, null);
+        var rules = TestConfigurationInfo.For<ReconcileRules>(configuration.Object, null);
+        configuration.Setup(c => c.GetConfigurationInfo<PlexReconcilerConfig>()).Returns(visible);
+        configuration.Setup(c => c.GetConfigurationInfo<ReconcileRules>()).Returns(rules);
         configuration.Setup(c => c.Load<PlexReconcilerConfig>(It.IsAny<bool>())).Returns(_config);
-        configuration.Setup(c => c.Load(It.IsAny<ConfigurationInfo>(), It.IsAny<bool>())).Returns(_config);
+        configuration.Setup(c => c.Load(visible, It.IsAny<bool>())).Returns(_config);
+        configuration.Setup(c => c.Load<ReconcileRules>(It.IsAny<bool>())).Returns(_rules);
+        configuration.Setup(c => c.Load(rules, It.IsAny<bool>())).Returns(_rules);
         configuration.Setup(c => c.CreateProvider<PlexReconcilerConfig>())
             .Returns(() => new ConfigurationProvider<PlexReconcilerConfig>(configuration.Object));
+        configuration.Setup(c => c.CreateProvider<ReconcileRules>())
+            .Returns(() => new ConfigurationProvider<ReconcileRules>(configuration.Object));
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -75,12 +85,29 @@ public sealed class PluginRegistrationTests : IDisposable
     public void EveryRegisteredServiceResolves(Type service) => Assert.NotNull(_provider.GetRequiredService(service));
 
     [Fact]
+    public void Pages_AreStatusRunsReportedLedger()
+    {
+        var pages = new Plugin().GetPages();
+
+        Assert.Equal(["Status", "Runs", "Reported", "Ledger"], pages.Select(p => p.Name));
+        Assert.Equal(
+            ["/pxar/session?to=status", "/pxar/session?to=runs", "/pxar/session?to=reported", "/pxar/session?to=ledger"],
+            pages.Select(p => p.Url));
+        Assert.All(pages, p => Assert.True(p.CanEmbed));
+        Assert.All(pages, p => Assert.Equal(PluginPageVisibility.Admin, p.Visibility));
+    }
+
+    [Fact]
     public void TheHostedServiceIsTheWorkerTheRoutesUse() =>
         Assert.Same(_provider.GetRequiredService<ReconcileWorker>(), Assert.Single(_provider.GetServices<IHostedService>()));
 
     [Fact]
     public void SettingsComeFromShokosConfigurationProvider() =>
         Assert.Same(_config, _provider.GetRequiredService<IReconcileSettings>().Current);
+
+    [Fact]
+    public void RulesComeFromTheirOwnShokoConfigurationProvider() =>
+        Assert.Same(_rules, _provider.GetRequiredService<IReconcileSettings>().Rules);
 
     [Fact]
     public void DataFilesLiveUnderThePluginsOwnDirectory()

@@ -1,9 +1,12 @@
 using System.Net;
+using Moq;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using Shoko.Abstractions.Config.Exceptions;
+using Shoko.Abstractions.Config.Services;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
@@ -58,6 +61,8 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     private readonly RunnerHarness _h = new();
     private readonly TempDirectory _tmp = new();
     private readonly PlexReconcilerConfig _config;
+    private readonly ReconcileRules _rules;
+    private readonly FakeSettings _settings;
     private readonly ReconcileWorker _worker;
     private readonly FakePlexOAuth _oauth = new();
     private readonly PlexWithSections _plex = new();
@@ -71,10 +76,11 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     public PxarUiEndpointsTests()
     {
         _config = _h.Config;
+        _rules = _h.Rules;
         _config.PlexToken = PlexSecret;
         _config.WebhookToken = WebhookSecret;
         _config.PlexUrl = "http://plex:32400";
-        var settings = new FakeSettings(_config);
+        var settings = _settings = new FakeSettings(_config, _rules);
         _worker = new ReconcileWorker(_h.Runner, settings, NullLogger<ReconcileWorker>.Instance);
         // The worker is never started here; the pages are shown as they look while its loop runs.
         _worker.Update(s => s with { LoopRunning = true });
@@ -526,6 +532,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 "POST /pxar/link/server",
                 "POST /pxar/link/start",
                 "POST /pxar/link/unlink",
+                "POST /pxar/rules",
                 "POST /pxar/run",
                 "POST /pxar/session",
                 "POST /pxar/trigger",
@@ -572,7 +579,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var reports = Directory.Exists(_tmp.File("reports")) ? Directory.GetFiles(_tmp.File("reports")).Length : 0;
         return string.Join(
             '|',
-            _config.PlexToken, _config.PlexUrl, string.Join(',', _config.PlexSections), _config.PlexClientIdentifier,
+            _config.PlexToken, _config.PlexUrl, string.Join(',', _rules.PlexSections), _rules.R2bPolicy, string.Join(',', _rules.PathMap), _config.PlexClientIdentifier,
             _config.WebhookToken, _config.PollMinutes, _config.MaxWrites,
             _worker.Status.QueuedRequests, _worker.Status.LastStatus, _worker.Status.RunStartedAt,
             _oauth.StartedWith.Count, _oauth.Polled.Count, link.Pending?.PinId, link.IsLinked,
@@ -656,36 +663,48 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     // ---- layout, accessibility and naming --------------------------------------------------------------------
 
     [Theory]
-    [InlineData("/pxar", "Status", "page")]
-    [InlineData("/pxar/run/apply", "Status", "true")]
-    [InlineData("/pxar/link/servers", "Status", "true")]
-    [InlineData("/pxar/link/sections", "Status", "true")]
-    [InlineData("/pxar/link/unlink", "Status", "true")]
-    [InlineData("/pxar/runs", "Runs", "page")]
-    [InlineData("/pxar/runs/" + RunA, "Runs", "true")]
-    [InlineData("/pxar/reported", "Reported", "page")]
-    [InlineData("/pxar/ledger", "Ledger", "page")]
-    public async Task EveryPageHasLandmarksATitleAndMarksWhereItIs(string url, string section, string current)
+    [InlineData("/pxar")]
+    [InlineData("/pxar/run/apply")]
+    [InlineData("/pxar/link/servers")]
+    [InlineData("/pxar/link/sections")]
+    [InlineData("/pxar/link/unlink")]
+    [InlineData("/pxar/runs")]
+    [InlineData("/pxar/runs/" + RunA)]
+    [InlineData("/pxar/reported")]
+    [InlineData("/pxar/ledger")]
+    public async Task EveryPageHasLandmarksATitleAndAHeading(string url)
     {
         Publish(RunA, true, "ok");
         var page = await Get(url);
-        Assert.Contains("<nav aria-label=\"Plex AniDB Reconciler\">", page);
         Assert.Contains("<main id=\"main\">", page);
         Assert.Contains("</main>", page);
         Assert.Contains(" - Plex AniDB Reconciler</title>", page);
-        Assert.Contains($" aria-current=\"{current}\">{section}</a>", page);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(page, "aria-current="));
+        Assert.Contains("<h1>", page);
         Assert.DoesNotContain("<th>", page);
         Assert.DoesNotContain("<th scope=\"col\"></th>", page);
     }
 
     [Fact]
-    public async Task ErrorPagesNameTheirSection()
+    public async Task Layout_HasNoTopNavigation()
+    {
+        Publish(RunA, true, "ok");
+        foreach (var url in new[] { "/pxar", "/pxar/runs", "/pxar/runs/" + RunA, "/pxar/reported", "/pxar/ledger", "/pxar/link/servers" })
+        {
+            var page = await Get(url);
+            Assert.DoesNotContain("<nav", page);
+            Assert.DoesNotContain("<header", page);
+            Assert.DoesNotContain("topnav", page);
+            Assert.DoesNotContain("aria-current=", page);
+        }
+    }
+
+    [Fact]
+    public async Task ErrorPagesKeepTheirInPageLinks()
     {
         var notFound = await Body(await Send(HttpMethod.Get, "/pxar/runs/nope"));
-        Assert.Contains(" aria-current=\"true\">Runs</a>", notFound);
+        Assert.Contains("<a href=\"/pxar\">Back to status</a>", notFound);
         var badRun = await Body(await Post("/pxar/run?apply=maybe"));
-        Assert.Contains(" aria-current=\"true\">Status</a>", badRun);
+        Assert.Contains("<a href=\"/pxar\">Back to status</a>", badRun);
     }
 
     [Fact]
@@ -699,7 +718,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("--primary:#44a3ff", page);
         Assert.Contains("--panel:#2c333e", page);
         Assert.DoesNotContain("prefers-color-scheme", page);
-        Assert.Contains("[aria-current]{", page);
+        Assert.DoesNotContain(".topnav", page);
+        // The offset for the old sticky top navigation, which is gone.
+        Assert.DoesNotContain("scroll-padding-top", page);
         Assert.Contains(":focus-visible{outline:", page);
         Assert.Contains(".bad{color:", page);
         Assert.Contains(".ok{color:", page);
@@ -717,7 +738,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
             var page = await Get(url);
             Assert.Contains("<a class=\"skip\" href=\"#main\">Skip to content</a>", page);
             Assert.Contains("<main id=\"main\">", page);
-            Assert.True(page.IndexOf("class=\"skip\"", StringComparison.Ordinal) < page.IndexOf("<nav", StringComparison.Ordinal), url);
+            Assert.True(page.IndexOf("class=\"skip\"", StringComparison.Ordinal) < page.IndexOf("<main", StringComparison.Ordinal), url);
         }
     }
 
@@ -1066,7 +1087,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task TheApplyConfirmationHasNoApplyButtonWhileSettingsAreMissing()
     {
-        _config.PlexSections = [];
+        _rules.PlexSections = [];
         var page = await Get("/pxar/run/apply");
         Assert.Contains("Apply cannot start yet", page);
         Assert.DoesNotContain("Apply now", page);
@@ -1201,7 +1222,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     public async Task ARunThatDidNotStartNamesTheMissingSettingsWithLinks()
     {
         _config.PlexUrl = "";
-        _config.PlexSections = [];
+        _rules.PlexSections = [];
         _worker.Update(s => s with { LastRunAt = Start, LastStatus = WorkerStatus.NotConfigured, LastError = "Not configured: missing Plex URL, Plex libraries" });
         var page = await Get("/pxar");
         Assert.Contains("The last run did not start.", page);
@@ -1305,20 +1326,20 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("<form method=\"post\" action=\"/pxar/link/start\"><button type=\"submit\" class=\"primary\">Link with Plex</button></form>", page);
 
         _config.PlexUrl = "";
-        _config.PlexSections = [];
+        _rules.PlexSections = [];
         Assert.DoesNotContain("kept for linking again", await Get("/pxar"));
     }
 
     [Fact]
     public async Task NoSelectedLibraryIsAWarningNotAll()
     {
-        _config.PlexSections = [];
+        _rules.PlexSections = [];
         var page = await Get("/pxar");
         Assert.Contains("<span class=\"warn\">none selected: runs will scan nothing</span>", page);
         Assert.Contains("href=\"/pxar/link/sections\"", page);
         Assert.DoesNotContain("(all)", page);
 
-        _config.PlexSections = [4, 7];
+        _rules.PlexSections = [4, 7];
         Assert.Contains("<th scope=\"row\">Libraries</th><td>4, 7</td>", await Get("/pxar"));
     }
 
@@ -1344,7 +1365,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task TheStatusPageShowsThePathMapTheShokoUserAndTheAddressesToPaste()
     {
-        _config.PathMap = [new PathMapEntry("/a", "/b"), new PathMapEntry("/c", "/d")];
+        _rules.PathMap = [new PathMapEntry("/a", "/b"), new PathMapEntry("/c", "/d")];
         _config.ShokoUserId = 7;
         var page = await Get("/pxar");
         Assert.Contains("<th scope=\"row\">Path map</th><td>2 entries</td>", page);
@@ -1353,7 +1374,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("<code>http://localhost/pxar/trigger?token=YOUR_WEBHOOK_TOKEN</code>", page);
         Assert.DoesNotContain(WebhookSecret, page);
 
-        _config.PathMap = [new PathMapEntry("/a", "/b")];
+        _rules.PathMap = [new PathMapEntry("/a", "/b")];
         _config.ShokoUserId = null;
         _config.WebhookToken = "";
         var unset = await Get("/pxar");
@@ -1372,7 +1393,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     {
         _config.PlexToken = "";
         _config.PlexUrl = "";
-        _config.PlexSections = [];
+        _rules.PlexSections = [];
         var start = await Post("/pxar/link/start");
         Assert.Equal(HttpStatusCode.SeeOther, start.StatusCode);
         Assert.Equal("/pxar/link/pending", start.Headers.Location!.OriginalString);
@@ -1416,7 +1437,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var save = await Post("/pxar/link/sections", ("section", "7"), ("section", "4"), ("section", "4"));
         Assert.Equal(HttpStatusCode.SeeOther, save.StatusCode);
         Assert.Equal("/pxar?saved=libraries", save.Headers.Location!.OriginalString);
-        Assert.Equal([4, 7], _config.PlexSections);
+        Assert.Equal([4, 7], _rules.PlexSections);
     }
 
     [Fact]
@@ -1641,7 +1662,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task TheLibraryPickerSaysLibrariesAndGroupsItsCheckboxes()
     {
-        _config.PlexSections = [7];
+        _rules.PlexSections = [7];
         var page = await Get("/pxar/link/sections");
         Assert.Contains("<fieldset><legend>Libraries that hold anime</legend>", page);
         Assert.Contains("<input type=\"checkbox\" name=\"section\" value=\"7\" checked>", page);
@@ -1656,7 +1677,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task SavingNoLibraryIsRefused()
     {
-        _config.PlexSections = [4];
+        _rules.PlexSections = [4];
         foreach (var r in new[] { await Post("/pxar/link/sections", ("other", "x")), await Post("/pxar/link/sections", ("section", "")) })
         {
             Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
@@ -1664,7 +1685,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
             Assert.Contains("Select at least one library.", page);
             Assert.Contains("href=\"/pxar/link/sections\"", page);
         }
-        Assert.Equal([4], _config.PlexSections);
+        Assert.Equal([4], _rules.PlexSections);
     }
 
     [Theory]
@@ -1676,7 +1697,285 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     {
         var r = await Post("/pxar/link/sections", ("section", "4"), ("section", id));
         Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
-        Assert.Equal([4], _config.PlexSections);
+        Assert.Equal([4], _rules.PlexSections);
+    }
+
+    // ---- rules: path map and re-watch rule -------------------------------------------------------------------
+
+    [Fact]
+    public async Task Rules_ShowsCurrentPathMapAndPolicy()
+    {
+        _rules.PathMap = [new PathMapEntry("/plex/a", "/shoko/a"), new PathMapEntry("/plex/<b>", "/shoko/b")];
+        _rules.R2bPolicy = R2bPolicy.Ignore;
+        var page = await Get("/pxar");
+
+        Assert.Contains("<h2 id=\"panel-rules\">Rules</h2>", page);
+        Assert.Contains("<form method=\"post\" action=\"/pxar/rules\">", page);
+        Assert.Contains("name=\"plex_prefix[0]\" value=\"/plex/a\"", page);
+        Assert.Contains("name=\"shoko_prefix[0]\" value=\"/shoko/a\"", page);
+        Assert.Contains("name=\"plex_prefix[1]\" value=\"/plex/&lt;b&gt;\"", page);
+        // one empty row to add another entry
+        Assert.Contains("name=\"plex_prefix[2]\" value=\"\"", page);
+        Assert.Contains("name=\"shoko_prefix[2]\" value=\"\"", page);
+        Assert.DoesNotContain("plex_prefix[3]", page);
+        Assert.Contains("<option value=\"Ignore\" selected>", page);
+        Assert.DoesNotContain("<option value=\"Record\" selected>", page);
+        Assert.DoesNotContain("<script", page, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Rules_SavesRowsAndPolicy()
+    {
+        var r = await Post(
+            "/pxar/rules",
+            ("r2b", "Ignore"),
+            ("plex_prefix[0]", "  /plex/a "), ("shoko_prefix[0]", " /shoko/a  "),
+            ("plex_prefix[1]", "/plex/b"), ("shoko_prefix[1]", ""),
+            ("plex_prefix[2]", ""), ("shoko_prefix[2]", "/shoko/only"));
+
+        Assert.Equal(HttpStatusCode.SeeOther, r.StatusCode);
+        Assert.Equal("/pxar?saved=rules", r.Headers.Location!.OriginalString);
+        Assert.Equal(R2bPolicy.Ignore, _rules.R2bPolicy);
+        Assert.Equal(
+            [new PathMapEntry("/plex/a", "/shoko/a"), new PathMapEntry("/plex/b", ""), new PathMapEntry("", "/shoko/only")],
+            _rules.PathMap);
+        Assert.Contains("Rules saved.", await Get("/pxar?saved=rules"));
+    }
+
+    [Fact]
+    public async Task Rules_DropsRowsWithBothPrefixesEmpty()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var r = await Post(
+            "/pxar/rules",
+            ("r2b", "Record"),
+            ("plex_prefix[0]", ""), ("shoko_prefix[0]", ""),
+            ("plex_prefix[1]", "  "), ("shoko_prefix[1]", " "),
+            ("plex_prefix[2]", "/p"), ("shoko_prefix[2]", "/s"));
+
+        Assert.Equal(HttpStatusCode.SeeOther, r.StatusCode);
+        Assert.Equal([new PathMapEntry("/p", "/s")], _rules.PathMap);
+
+        var cleared = await Post("/pxar/rules", ("r2b", "Record"), ("plex_prefix[0]", ""), ("shoko_prefix[0]", ""));
+        Assert.Equal(HttpStatusCode.SeeOther, cleared.StatusCode);
+        Assert.Empty(_rules.PathMap);
+    }
+
+    [Fact]
+    public async Task Rules_RejectsUnknownPolicy()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        _rules.R2bPolicy = R2bPolicy.Record;
+        foreach (var bad in new[] { "Maybe", "1", "record", "" })
+        {
+            var r = await Post("/pxar/rules", ("r2b", bad), ("plex_prefix[0]", "/<typed>"), ("shoko_prefix[0]", "/there"));
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            var page = await Body(r);
+            Assert.Contains("Re-watch rule must be Record or Ignore.", page);
+            Assert.Contains("name=\"plex_prefix[0]\" value=\"/&lt;typed&gt;\"", page);
+            Assert.Contains("name=\"shoko_prefix[0]\" value=\"/there\"", page);
+            Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+            Assert.Equal(R2bPolicy.Record, _rules.R2bPolicy);
+        }
+    }
+
+    [Fact]
+    public async Task Rules_RejectsTwoRowsWithTheSamePlexPrefix()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var r = await Post(
+            "/pxar/rules",
+            ("r2b", "Ignore"),
+            ("plex_prefix[0]", "/same"), ("shoko_prefix[0]", "/a"),
+            ("plex_prefix[1]", " /same "), ("shoko_prefix[1]", "/b"),
+            ("plex_prefix[2]", "/other"), ("shoko_prefix[2]", "/c"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("Each Plex prefix may appear only once.", page);
+        // The form comes back as posted (trimmed), with the chosen rule, and an empty row after it.
+        Assert.Contains("name=\"plex_prefix[0]\" value=\"/same\"", page);
+        Assert.Contains("name=\"shoko_prefix[0]\" value=\"/a\"", page);
+        Assert.Contains("name=\"plex_prefix[1]\" value=\"/same\"", page);
+        Assert.Contains("name=\"shoko_prefix[1]\" value=\"/b\"", page);
+        Assert.Contains("name=\"plex_prefix[2]\" value=\"/other\"", page);
+        Assert.Contains("name=\"shoko_prefix[2]\" value=\"/c\"", page);
+        Assert.Contains("name=\"plex_prefix[3]\" value=\"\"", page);
+        Assert.Contains("<option value=\"Ignore\" selected>", page);
+        Assert.DoesNotContain("<option value=\"Record\" selected>", page);
+        Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+        Assert.Equal(R2bPolicy.Record, _rules.R2bPolicy);
+    }
+
+    [Fact]
+    public async Task Rules_KeepsSeveralRowsWithOnlyOnePrefix()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var r = await Post(
+            "/pxar/rules",
+            ("r2b", "Record"),
+            ("plex_prefix[0]", ""), ("shoko_prefix[0]", "/a"),
+            ("plex_prefix[1]", ""), ("shoko_prefix[1]", "/b"),
+            ("plex_prefix[2]", "/p"), ("shoko_prefix[2]", ""),
+            ("plex_prefix[3]", "/p"), ("shoko_prefix[3]", "/s"));
+
+        // A run ignores a row with one prefix, so such rows never clash with each other or with a full row.
+        Assert.Equal(HttpStatusCode.SeeOther, r.StatusCode);
+        Assert.Equal(
+            [new PathMapEntry("", "/a"), new PathMapEntry("", "/b"), new PathMapEntry("/p", ""), new PathMapEntry("/p", "/s")],
+            _rules.PathMap);
+    }
+
+    [Fact]
+    public async Task Rules_RejectsTwoRowsForTheRootPlexPrefix()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var r = await Post(
+            "/pxar/rules",
+            ("r2b", "Record"),
+            ("plex_prefix[0]", "/"), ("shoko_prefix[0]", "/a"),
+            ("plex_prefix[1]", "//"), ("shoko_prefix[1]", "/b"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        Assert.Contains("Each Plex prefix may appear only once.", await Body(r));
+        Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+    }
+
+    [Fact]
+    public async Task Rules_RejectsPrefixesThatDifferOnlyInSeparators()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var r = await Post(
+            "/pxar/rules",
+            ("r2b", "Record"),
+            ("plex_prefix[0]", "/plex/a"), ("shoko_prefix[0]", "/a"),
+            ("plex_prefix[1]", "\\plex\\a\\"), ("shoko_prefix[1]", "/b"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        Assert.Contains("Each Plex prefix may appear only once.", await Body(r));
+        Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+    }
+
+    [Fact]
+    public async Task Rules_ShowsAnErrorWhenTheSaveFails()
+    {
+        _settings.UpdateRulesThrow = new InvalidOperationException("disk is read-only");
+        var r = await Post("/pxar/rules", ("r2b", "Ignore"), ("plex_prefix[0]", "/typed"), ("shoko_prefix[0]", "/there"));
+
+        Assert.Equal(HttpStatusCode.InternalServerError, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("The rules could not be saved. See the Shoko log for details.", page);
+        Assert.Contains("name=\"plex_prefix[0]\" value=\"/typed\"", page);
+        Assert.Contains("<option value=\"Ignore\" selected>", page);
+        Assert.DoesNotContain("disk is read-only", page);
+    }
+
+    [Fact]
+    public async Task Rules_ShowsWhyShokoRefusedTheRules()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        _settings.UpdateRulesThrow = new ConfigurationValidationException(
+            "save",
+            TestConfigurationInfo.For<ReconcileRules>(Mock.Of<IConfigurationService>(), null),
+            new Dictionary<string, IReadOnlyList<string>> { ["PathMap"] = ["bad row"] });
+
+        var r = await Post("/pxar/rules", ("r2b", "Ignore"), ("plex_prefix[0]", "/typed"), ("shoko_prefix[0]", "/there"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("Shoko refused the rules: Unable to save configuration for &quot;ReconcileRules&quot; due to 1 validation errors occurring.", page);
+        Assert.Contains("name=\"plex_prefix[0]\" value=\"/typed\"", page);
+        Assert.Contains("<option value=\"Ignore\" selected>", page);
+        Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+    }
+
+    // With the stored settings unreadable, the answer to a failed save must not fail again on reading them.
+    [Fact]
+    public async Task Rules_AnswersAFailedSaveWhenTheSettingsCannotBeRead()
+    {
+        _settings.Throw = new InvalidOperationException("stored rules are corrupt");
+        _settings.UpdateRulesThrow = new InvalidOperationException("stored rules are corrupt");
+
+        var r = await Post("/pxar/rules", ("r2b", "Ignore"), ("plex_prefix[0]", "/typed"), ("shoko_prefix[0]", "/there"));
+
+        Assert.Equal(HttpStatusCode.InternalServerError, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("The rules could not be saved. See the Shoko log for details.", page);
+        Assert.Contains(ReconcileWorker.SettingsNotLoaded, page);
+        Assert.Contains("name=\"plex_prefix[0]\" value=\"/typed\"", page);
+        Assert.Contains("<option value=\"Ignore\" selected>", page);
+        Assert.DoesNotContain("corrupt", page);
+    }
+
+    [Fact]
+    public async Task Rules_AnswersARefusedFormWhenTheSettingsCannotBeRead()
+    {
+        _settings.Throw = new InvalidOperationException("stored rules are corrupt");
+
+        var r = await Post("/pxar/rules", ("r2b", "Maybe"), ("plex_prefix[0]", "/typed"), ("shoko_prefix[0]", "/there"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("Re-watch rule must be Record or Ignore.", page);
+        Assert.Contains("name=\"plex_prefix[0]\" value=\"/typed\"", page);
+        Assert.DoesNotContain("corrupt", page);
+    }
+
+    // A reload would throw away what the admin typed and the reason it was refused.
+    [Fact]
+    public async Task Rules_ARefusedFormDoesNotReloadWhileARunIsActive()
+    {
+        _worker.Update(s => s with { RunStartedAt = Start, ActiveApply = true, ActiveSource = "web_ui" });
+        Assert.Contains(Refresh, await Get("/pxar"));
+
+        var r = await Post("/pxar/rules", ("r2b", "Maybe"), ("plex_prefix[0]", "/typed"), ("shoko_prefix[0]", "/there"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("Re-watch rule must be Record or Ignore.", page);
+        Assert.DoesNotContain("http-equiv", page);
+        Assert.DoesNotContain("This page reloads every", page);
+    }
+
+    [Fact]
+    public async Task Rules_PanelSaysThePageReloadsDuringRuns()
+    {
+        var page = await Get("/pxar");
+        Assert.Contains("While a run is active or waiting, this page reloads every 10 seconds and changes not yet saved here are lost.", page);
+    }
+
+    [Fact]
+    public async Task Rules_RefusesCrossOriginPost()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var r = await Send(
+            HttpMethod.Post, "/pxar/rules", origin: "http://evil.example",
+            content: Form(("r2b", "Ignore"), ("plex_prefix[0]", "/x"), ("shoko_prefix[0]", "/y")));
+
+        Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
+        Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+        Assert.Equal(R2bPolicy.Record, _rules.R2bPolicy);
+    }
+
+    [Fact]
+    public async Task Rules_RequiresAdmin()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var form = () => Form(("r2b", "Ignore"), ("plex_prefix[0]", "/x"), ("shoko_prefix[0]", "/y"));
+        var anonymous = await Send(HttpMethod.Post, "/pxar/rules", auth: null, origin: "http://localhost", content: form());
+        var user = await Send(HttpMethod.Post, "/pxar/rules", auth: "apikey", origin: "http://localhost", content: form());
+
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, user.StatusCode);
+        Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+        Assert.Equal(R2bPolicy.Record, _rules.R2bPolicy);
+    }
+
+    [Fact]
+    public async Task Rules_NeedsAFormBody()
+    {
+        var r = await Post("/pxar/rules");
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
     }
 
     [Fact]
@@ -1693,7 +1992,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Equal("/pxar?unlinked=1", unlink.Headers.Location!.OriginalString);
         Assert.Equal("", _config.PlexToken);
         Assert.Equal("http://plex:32400", _config.PlexUrl);
-        Assert.Equal([4], _config.PlexSections);
+        Assert.Equal([4], _rules.PlexSections);
     }
 
     [Fact]

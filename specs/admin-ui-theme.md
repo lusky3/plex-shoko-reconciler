@@ -17,11 +17,12 @@ stylesheet asks for Sora and falls back to the system UI font), a light theme (S
 ## Behaviour
 
 1. **Colors** come from Shoko-WebUI's `theme-shoko-gray.css`: panel `#2c333e`, page `#282e38`, border `#21242b`,
-   input `#1e2027`, text `#cfd8e3`, primary `#44a3ff`, ok `#10c469`, warning `#f9c851`, danger `#ff6c6c`, the top bar
-   `#353d4a` and its menu-item tints. The pages declare `color-scheme: dark` and `theme-color` `#282e38` and do not
+   input `#1e2027`, text `#cfd8e3`, primary `#44a3ff`, ok `#10c469`, warning `#f9c851`, danger `#ff6c6c`, the secondary
+   surface `#353d4a` (Shoko's top bar color, used for secondary buttons) and its menu-item tints. The pages declare `color-scheme: dark` and `theme-color` `#282e38` and do not
    follow `prefers-color-scheme`.
-2. **Shell**: a skip link first, a sticky top bar holding the product name (`translate="no"`) and the navigation, then
-   `<main id="main">`. Navigation keeps `aria-current`.
+2. **Shell**: a skip link first, then `<main id="main">`. The pages no longer draw their own top navigation: Shoko's
+   sidebar lists each page (Status, Runs, Reported, Ledger), see `specs/native-shoko-integration.md`. The links that
+   stay are the ones inside pages (run detail, CSV).
 3. **Status page**: four summary tiles (Plex, AniDB MyList, Last run, Next automatic run), then the Plex, AniDB MyList
    and Runs sections as titled cards. The Plex tile says "token stored" only while Plex has not rejected anything; a
    Plex problem makes it "needs attention", and it never says the account is "linked" (a stored token is not a checked
@@ -42,6 +43,6 @@ stylesheet asks for Sora and falls back to the system UI font), a light theme (S
 
 In `PxarUiEndpointsTests` and `PxarSessionTests`: the stylesheet declares the dark scheme, the theme's colors and
 focus and reduced-motion rules and has no `transition: all`, `outline: none` or `prefers-color-scheme`; every page has
-the skip link before the navigation and `<main id="main">`; the action group is a `<div>`; the Plex tile turns to
+the skip link before `<main id="main">`; the action group is a `<div>`; the Plex tile turns to
 "needs attention" when Plex rejects the token; single-question pages are cards; the sign-in page is dark and its
 message is a polite live region.

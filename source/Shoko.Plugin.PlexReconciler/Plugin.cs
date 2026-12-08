@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Config.Services;
 using Shoko.Abstractions.Plugin;
@@ -30,17 +31,26 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
 
     public string Name => "Plex AniDB Reconciler";
 
-    /// <summary>The embedded admin UI (<see cref="PxarUiEndpoints"/>), offered to Shoko admins.</summary>
+    /// <summary>
+    /// The embedded admin UI (<see cref="PxarUiEndpoints"/>), offered to Shoko admins as one sidebar entry per page.
+    /// The addresses differ by <c>?to=</c> because Shoko de-duplicates pages by name and by address; the sign-in page
+    /// sends each on to its own page.
+    /// </summary>
     public IReadOnlyList<PluginPage> GetPages() =>
     [
-        new PluginPage
-        {
-            Name = "Plex AniDB Reconciler",
-            Url = PxarSessionEndpoints.PagePath,
-            CanEmbed = true,
-            Visibility = PluginPageVisibility.Admin,
-        },
+        Page("Status", "status"),
+        Page("Runs", "runs"),
+        Page("Reported", "reported"),
+        Page("Ledger", "ledger"),
     ];
+
+    private static PluginPage Page(string name, string to) => new()
+    {
+        Name = name,
+        Url = PxarSessionEndpoints.PagePath + "?to=" + to,
+        CanEmbed = true,
+        Visibility = PluginPageVisibility.Admin,
+    };
 
     public static void RegisterServices(IServiceCollection services, IApplicationPaths applicationPaths)
     {
@@ -51,6 +61,8 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         services.AddPxarAdminSessions();
         services.AddSingleton<ConfigurationProvider<PlexReconcilerConfig>>(
             sp => sp.GetRequiredService<IConfigurationService>().CreateProvider<PlexReconcilerConfig>());
+        services.AddSingleton<ConfigurationProvider<ReconcileRules>>(
+            sp => sp.GetRequiredService<IConfigurationService>().CreateProvider<ReconcileRules>());
         services.AddSingleton<IReconcileSettings, ProviderReconcileSettings>();
         services.AddPlexClient(sp =>
         {
@@ -83,11 +95,35 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
 
     public void Setup(IServiceProvider serviceProvider)
     {
-        var worker = serviceProvider.GetRequiredService<ReconcileWorker>();
         var settings = serviceProvider.GetRequiredService<IReconcileSettings>();
+        var logger = serviceProvider.GetService<ILogger<Plugin>>();
+        if (serviceProvider.GetService<IConfigurationService>() is { } configurationService)
+            ReconcileRules.BackUpLegacyRules(configurationService, logger);
+        LoadRules(settings, logger);
+        var worker = serviceProvider.GetRequiredService<ReconcileWorker>();
         var writer = serviceProvider.GetRequiredService<ShokoWatchWriter>();
         serviceProvider.GetRequiredService<IUserDataService>().VideoUserDataSaved +=
             (_, e) => OnVideoUserDataSaved(e, worker, settings, writer.IsWriting);
+    }
+
+    /// <summary>
+    /// Loads the rules once, so that on an upgrade from 0.1.0-rc.3 Shoko creates their file (copying the library ids,
+    /// path map and re-watch rule out of the visible configuration's file) before anything can save the visible
+    /// configuration, which drops the keys it no longer declares. Setup runs before Shoko starts the web host and the
+    /// hosted services, so no page, webhook or run of this plugin can save first. A failure is logged, not thrown:
+    /// a plugin that throws here stops Shoko from finishing its start. The backup Setup makes first
+    /// (<see cref="ReconcileRules.BackUpLegacyRules"/>) keeps the values for a later load if this one fails.
+    /// </summary>
+    internal static void LoadRules(IReconcileSettings settings, ILogger? logger)
+    {
+        try
+        {
+            _ = settings.Rules;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogError(ex, "The library, path map and re-watch settings could not be loaded");
+        }
     }
 
     /// <summary>
