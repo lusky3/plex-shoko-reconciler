@@ -135,7 +135,7 @@ Validation. Because `Validate` also runs when a stored configuration is loaded, 
 
 ### Reconcile rules (`ReconcileRules`)
 
-Shoko 6's Web UI (2.6.1) can't draw a list or an enum, so three settings are kept outside the settings form in `ReconcileRules`, an `IPluginConfiguration` that is not an `IVisibleConfiguration` (Shoko keeps it in its own file, `reconcile-rules.json`, and never lists it). `IReconcileSettings.Rules` reads it and `UpdateRules` changes it.
+Shoko 6's Web UI (2.6.1) can't draw a list or an enum, so three settings are kept outside the settings form in `ReconcileRules`, an `IPluginConfiguration` that is not an `IVisibleConfiguration` (Shoko keeps it in a file of its own beside the plugin's other configuration, named by Shoko, and never lists it). `IReconcileSettings.Rules` reads it and `UpdateRules` changes it.
 
 | Property | Type | Default | Purpose and bounds |
 | --- | --- | --- | --- |
@@ -410,7 +410,7 @@ Routes:
 | --- | --- |
 | `GET /pxar` | The Status page. |
 | `GET /pxar/run/apply` | The apply confirmation page. |
-| `POST /pxar/rules` | Saves the path map and the re-watch rule from the Rules panel. 303 to `/pxar?saved=rules` on success. 400 re-renders the Status page with the form as sent and the reason when the input is invalid or Shoko refuses the rules. |
+| `POST /pxar/rules` | Saves the path map and the re-watch rule from the Rules panel. 303 to `/pxar?saved=rules` on success. 400 re-renders the Status page with the form as sent and the reason when the input is invalid or Shoko refuses the rules. 500 when the save fails for any other reason, with "The rules could not be saved. See the Shoko log for details." |
 | `POST /pxar/run` | With `apply=true` or `apply=false` in the query: queues a full run with source `web_ui` and redirects to the Status page with a notice. |
 | `GET /pxar/runs` | The stored runs. |
 | `GET /pxar/runs/{runId}` | One run's rows, with filters for rule, status and reason and a text search. |
