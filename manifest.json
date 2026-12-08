@@ -13,20 +13,20 @@
   "releases": [
     {
       "version": "0.1.0",
-      "tag": "v0.1.0-rc.4",
+      "tag": "v0.1.0-rc.5",
       "released_at": "2026-12-08T02:43:34.2402917Z",
       "channel": "Dev",
-      "release_notes": "Fourth release candidate. The plugin now uses what Shoko\u0027s own web UI can show, so it looks and works like part of Shoko.\n\n- Apply and Preview run from Settings \u003E Scheduled Actions. Apply asks first, and a run that couldn\u0027t read Shoko shows as a failed job.\n- Shoko\u0027s settings form no longer shows \u0022Unsupported\u0022 boxes. Plex libraries, the path map and the re-watch rule are set on the plugin\u0027s Status page (\u0022Choose libraries\u0022 and the Rules panel). Values from rc.3 are copied across on the first start, and a backup of just those three settings is kept as \u0060plex-reconciler.legacy-rules.json\u0060.\n- The sidebar has four entries: Status, Runs, Reported and Ledger. There\u0027s no extra top bar inside the page any more.\n- The admin pages use Shoko\u0027s colours and layout.\n- The plugin list in Shoko shows the plugin\u0027s description, icon and thumbnail.\n\nNot yet confirmed on a real Shoko server: that the actions appear under the plugin\u0027s name, and that an upgrade from rc.3 keeps your values.",
+      "release_notes": "Fifth release candidate. If you\u0027re moving over from the PXAR container, this release brings its ledger across.\n\n- Copy PXAR\u0027s \u0060ledger.sqlite\u0060 into the plugin\u0027s folder as \u0060pxar-ledger.sqlite\u0060 and restart Shoko. The plugin imports the items PXAR marked played (R1) and the watches it applied (R2, R2b), then renames the file to \u0060pxar-ledger.sqlite.imported\u0060. The Shoko log says how many came across. The README section \u0022Moving over from the PXAR container\u0022 has the full steps.\n- This fixes false R2 watches dated by PXAR\u0027s own scrobbles. On rc.4, items PXAR had marked played had no Plex history row, so Plex\u0027s \u0022last viewed\u0022 date (the time of PXAR\u0027s own scrobble) was planned as a real watch. They now report \u0060plex_marked_by_reconciler\u0060.\n- If the file can\u0027t be imported, it stays in place and runs write no watch date to Shoko until it\u0027s fixed or removed. Marking Plex items played carries on.\n- Imported watches name Shoko file ids, which are only right if Shoko kept its database since PXAR wrote them. The log warns about this and gives the statement that removes them.\n\nNot yet confirmed on a real Shoko server.",
       "is_meta": false,
       "dependencies": [],
       "archives": [
         {
           "runtime": "any",
           "abstraction": "6.0.0",
-          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.4/PlexAniDBReconciler-v0.1.0-rc.4-any.zip",
-          "checksum": "sha256:780664ddeefc86268fb4a1010bcf695cf9bec31dc71aca898f66c7c7182fb9fc",
-          "packed_size": 238939,
-          "unpacked_size": 605131
+          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.5/PlexAniDBReconciler-v0.1.0-rc.5-any.zip",
+          "checksum": "sha256:5649596bdbf785a5462abaff7eecac0785159844eaadfefdc81822478fbfb4aa",
+          "packed_size": 244766,
+          "unpacked_size": 622343
         }
       ]
     }
