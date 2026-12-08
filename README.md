@@ -206,11 +206,11 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
 Bring PXAR's ledger across before the first Apply. Otherwise every Plex item PXAR marked played itself (R1) looks like a real Plex watch. Its only date is PXAR's own scrobble time, and the plugin would send that date to AniDB as an R2 watch.
 
 1. Stop the PXAR container, so its ledger isn't being written.
-2. Copy its `ledger.sqlite` into the plugin's folder (see "Where things live") as `pxar-ledger.sqlite`. Make sure Shoko can read it.
+2. Copy its `ledger.sqlite` into the plugin's folder (see "Where things live") as `pxar-ledger.sqlite`. Make sure Shoko can read it. If a `ledger.sqlite-wal` or `ledger.sqlite-journal` file sits beside the original, the copy may miss recent rows; make it with `sqlite3 ledger.sqlite ".backup pxar-ledger.sqlite"` instead. Skip this if you already copied PXAR's file in as the plugin's own `ledger.sqlite`: its rows are there already.
 3. Restart Shoko. While the plugin starts, it imports the file and renames it to `pxar-ledger.sqlite.imported`. The Shoko log says how many marks and watches it took over. If the import fails, the log says why and the file stays where it is for the next start.
 4. Run a dry run. The items PXAR marked played now report `plex_marked_by_reconciler` instead of an R2.
 
-The import takes the Plex items PXAR marked played (R1, applied or failed) and the watches it applied (R2 and R2b). Failed watches and rows that can't be read are left out. Imported rows show on the Ledger page with run ids starting with `pxar:`, and importing the same file again adds nothing. The Shoko file ids in PXAR's watches are only right when Shoko kept its database across the move, as an in-place upgrade from Shoko 5 to 6 does.
+The import takes the Plex items PXAR marked played (R1, including scrobbles that failed or never finished, since Plex may have applied them) and the watches it applied (R2 and R2b). Failed watches and rows that can't be read are left out. Imported rows show on the Ledger page with run ids starting with `pxar:`, and importing the same file again adds nothing. The Shoko file ids in PXAR's watches are only right when Shoko kept its database across the move, as an in-place upgrade from Shoko 5 to 6 does. If Shoko was set up afresh, remove them before the first Apply with `DELETE FROM actions WHERE run_id LIKE 'pxar:%' AND kind = 'set_file_watched'` on `ledger.sqlite`; the log repeats this whenever watches are imported.
 
 ### From a build made before the code audit
 

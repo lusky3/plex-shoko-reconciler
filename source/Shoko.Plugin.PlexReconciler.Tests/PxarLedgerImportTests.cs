@@ -163,6 +163,56 @@ public sealed class PxarLedgerImportTests : IDisposable
     }
 
     [Fact]
+    public void APendingPxarScrobbleCountsAsMarked()
+    {
+        // PXAR writes a pending R1 row before each scrobble; a crash after it leaves a scrobble Plex may have applied.
+        var ledger = Open(_tmp.File("ledger.sqlite"));
+        var result = ledger.ImportPxar(PxarFile(R1Row.Replace("'applied'", "'pending'", StringComparison.Ordinal)));
+
+        Assert.Equal(new PxarImportResult(Marks: 1, Watches: 0, Skipped: 0, AlreadyImported: 0), result);
+        Assert.True(ledger.R1MarkedKeys().SetEquals(["22620"]));
+        Assert.False(ledger.SeenSuccess(ActionKind.MarkPlexPlayed, "22620"));
+    }
+
+    [Fact]
+    public void ARowWhoseStatusChangedSinceAnEarlierImportIsAddedAgain()
+    {
+        // A later copy of PXAR's ledger where a pending R1 has since been applied: the applied row counts.
+        var ledger = Open(_tmp.File("ledger.sqlite"));
+        ledger.ImportPxar(PxarFile(R1Row.Replace("'applied'", "'pending'", StringComparison.Ordinal), "first.sqlite"));
+
+        var again = ledger.ImportPxar(PxarFile(R1Row, "second.sqlite"));
+
+        Assert.Equal(new PxarImportResult(Marks: 1, Watches: 0, Skipped: 0, AlreadyImported: 0), again);
+        Assert.True(ledger.SeenSuccess(ActionKind.MarkPlexPlayed, "22620"));
+    }
+
+    [Fact]
+    public void ImportedWatchesAreNamedInTheLogWithHowToRemoveThem()
+    {
+        // Shoko file ids are only right when Shoko kept its database; the log says so whenever watches came across.
+        PxarFile(R1Row + SetRows, PxarLedgerDropIn.FileName);
+        var logger = new CapturingLogger<PxarLedgerDropIn>();
+
+        new PxarLedgerDropIn(_tmp.Path, Open(_tmp.File("ledger.sqlite")), logger).Run();
+
+        var warning = Assert.Single(logger.Entries, e => e.Level == LogLevel.Warning);
+        Assert.Contains("Shoko file ids", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("run_id LIKE 'pxar:%' AND kind = 'set_file_watched'", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OnlyMarksImportedLogsNoFileIdWarning()
+    {
+        PxarFile(R1Row, PxarLedgerDropIn.FileName);
+        var logger = new CapturingLogger<PxarLedgerDropIn>();
+
+        new PxarLedgerDropIn(_tmp.Path, Open(_tmp.File("ledger.sqlite")), logger).Run();
+
+        Assert.DoesNotContain(logger.Entries, e => e.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
     public void AnOlderPxarLedgerWithoutBeforeAndAfterImports()
     {
         var path = _tmp.File("old.sqlite");

@@ -564,12 +564,12 @@ public class LedgerStore : IDisposable
         ["run_id", "rule", "kind", "rating_key", "file_id", "fid", "eids", "when_ts", "status", "detail", "created_at"];
 
     private const string AlreadyImportedQuery =
-        "SELECT 1 FROM actions WHERE run_id = $run_id AND kind = $kind AND rating_key IS $rating_key"
-        + " AND file_id IS $file_id AND created_at IS $created_at LIMIT 1";
+        "SELECT 1 FROM actions WHERE run_id = $run_id AND kind = $kind AND status = $status"
+        + " AND rating_key IS $rating_key AND file_id IS $file_id AND created_at IS $created_at LIMIT 1";
 
     /// <summary>
     /// Copies the writes recorded in a PXAR container's <c>ledger.sqlite</c> into this ledger, so the planner treats
-    /// them as its own: Plex items PXAR marked played (R1, applied or failed, since a failed scrobble may still have
+    /// them as its own: Plex items PXAR marked played (R1, applied, pending or failed, since such a scrobble may still have
     /// landed) and file watches it applied (R2 and R2b). Everything else is left out and counted as skipped:
     /// failed, planned or unknown rows, and rows the planner could not read, because an unreadable applied watch
     /// holds back every Shoko write. Imported rows keep PXAR's columns and get <see cref="PxarRunIdPrefix"/> in
@@ -679,7 +679,7 @@ public class LedgerStore : IDisposable
         if (row.Kind == ActionKind.MarkPlexPlayed.Value())
         {
             return row.Rule == Rule.R1.Value()
-                && (row.Status == Status.Applied.Value() || row.Status == Status.Failed.Value())
+                && (row.Status == Status.Applied.Value() || row.Status == Status.Pending.Value() || row.Status == Status.Failed.Value())
                 && !string.IsNullOrEmpty(row.RatingKey);
         }
         if (row.Kind == ActionKind.SetFileWatched.Value())
@@ -696,8 +696,9 @@ public class LedgerStore : IDisposable
         using var command = Command(
             db,
             AlreadyImportedQuery,
-            ("$run_id", PxarRunIdPrefix + row.RunId),
+            ("$run_id", PxarRunIdPrefix + (row.RunId ?? "")),
             ("$kind", row.Kind),
+            ("$status", row.Status),
             ("$rating_key", row.RatingKey),
             ("$file_id", row.FileId),
             ("$created_at", row.CreatedAt));
@@ -710,7 +711,7 @@ public class LedgerStore : IDisposable
             "INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail,"
             + " created_at, before, after, attempts) VALUES ($run_id, $rule, $kind, $rating_key, $file_id, $fid,"
             + " $eids, $when_ts, $status, $detail, $created_at, $before, $after, 1)",
-            ("$run_id", PxarRunIdPrefix + row.RunId),
+            ("$run_id", PxarRunIdPrefix + (row.RunId ?? "")),
             ("$rule", row.Rule),
             ("$kind", row.Kind),
             ("$rating_key", row.RatingKey),

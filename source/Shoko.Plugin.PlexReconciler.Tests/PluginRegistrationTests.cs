@@ -152,4 +152,16 @@ public sealed class PluginRegistrationTests : IDisposable
         Assert.True(_provider.GetRequiredService<LedgerStore>().R1MarkedKeys().SetEquals(["22620"]));
         Assert.True(File.Exists(dropped + ".imported"));
     }
+
+    [Fact]
+    public void SetupStillFinishesWhenTheDroppedInPxarLedgerIsBroken()
+    {
+        var dropped = Path.Combine(_tmp.Path, "plugins", Plugin.PluginId.ToString(), PxarLedgerDropIn.FileName);
+        File.WriteAllText(dropped, "not a database");
+
+        new Plugin().Setup(_provider);
+
+        Assert.True(File.Exists(dropped));
+        _userData.VerifyAdd(u => u.VideoUserDataSaved += It.IsAny<EventHandler<VideoUserDataSavedEventArgs>>(), Times.Once());
+    }
 }
