@@ -222,7 +222,7 @@ public sealed class ReconcileWorker(
 
     /// <summary>The message never quotes the exception: a validation error may repeat stored values.</summary>
     private static string SettingsUnreadable(string exceptionType) =>
-        $"{SettingsNotLoaded} ({exceptionType}). Open the plugin settings in Shoko, correct them and save.";
+        $"{SettingsNotLoaded} ({exceptionType}). Open the plugin settings in Shoko, or check the plugin's reconcile rules file (libraries, path map and re-watch rule), correct them and save.";
 
     /// <summary>How <see cref="WorkerStatus.LastError"/> starts when the settings provider threw.</summary>
     public const string SettingsNotLoaded = "The plugin settings could not be loaded";

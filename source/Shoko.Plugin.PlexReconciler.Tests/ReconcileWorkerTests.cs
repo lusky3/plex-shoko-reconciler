@@ -390,6 +390,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         var failed = worker.Status;
         Assert.True(failed.LoopRunning);
         Assert.StartsWith("The plugin settings could not be loaded (ConfigurationValidationFailure)", failed.LastError);
+        Assert.Contains("reconcile rules file", failed.LastError);
         Assert.Equal(1, failed.ConsecutiveFailures);
         Assert.Null(failed.RunStartedAt);
         Assert.Empty(_h.Shoko.Writes);

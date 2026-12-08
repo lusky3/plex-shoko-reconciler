@@ -41,10 +41,6 @@ Nothing runs on its own after a fresh install. Polling and the Shoko event trigg
 8. When the dry run looks right, follow "Apply changes..." on the Status page. It leads to a confirmation page that says what apply does and how many writes the newest full dry run would make; "Apply now" there starts the run. Apply plans again at that moment, so the result can differ from the dry run if something changed in between.
 9. Optionally turn on polling, the Shoko event trigger or a webhook (below). All three start apply runs without asking.
 
-## Settings
-
-Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI can't draw lists or choices there, so three settings live on the plugin's own pages instead: the Plex libraries, the path map and the re-watch rule. The libraries are chosen with "Choose libraries" on the Status page, and the path map and the re-watch rule are edited in the Rules panel on the Status page (press "Save rules"). On the first start after an upgrade from `0.1.0-rc.3`, the values you had are copied across and a backup of the old file is kept as `plex-reconciler.legacy-rules.json` next to the plugin's configuration.
-
 ## Running a reconcile
 
 Under Settings > Scheduled Actions, Shoko lists two actions for this plugin:
@@ -53,6 +49,10 @@ Under Settings > Scheduled Actions, Shoko lists two actions for this plugin:
 - "Preview Plex and AniDB changes" is a dry run and writes nothing.
 
 Both are manual only: they never run on a timer (automatic runs use the poll interval below) and they show up in the Runs page with the source `scheduled_action`. If Plex isn't linked or no library is chosen, the run is refused and says why. A run that can't read Shoko's data is marked failed in the Scheduled Actions list. The Status page has the same Dry run and Apply buttons.
+
+## Settings
+
+Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI can't draw lists or choices there, so three settings live on the plugin's own pages instead: the Plex libraries, the path map and the re-watch rule. The libraries are chosen with "Choose libraries" on the Status page, and the path map and the re-watch rule are edited in the Rules panel on the Status page (press "Save rules"). On the first start after an upgrade from `0.1.0-rc.3`, the values you had are copied across and a backup of the old file is kept as `plex-reconciler.legacy-rules.json` next to the plugin's configuration.
 
 | Setting | Property | Default | What it does |
 | --- | --- | --- | --- |
