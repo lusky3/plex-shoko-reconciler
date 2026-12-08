@@ -26,7 +26,7 @@ Guarantees that hold everywhere:
 
 - Shoko 5.x.
 - Coupling to `Shoko.Server` internals or to `Shoko.Plugin.LegacyPlex`. The plugin uses `Shoko.Abstractions` only and has its own Plex link flow.
-- Writing to AniDB directly. The plugin saves Shoko user data; syncing that to AniDB is Shoko's concern.
+- Writing to AniDB directly. The plugin saves Shoko user data; syncing that to AniDB is Shoko's concern. For manually linked files it also asks Shoko to sync the generic entries of the written file's episodes, and Shoko makes the AniDB calls.
 
 ## 2. Repository layout
 
@@ -192,8 +192,8 @@ Per Plex item, the first check that applies decides:
 1. Any path with no match: R4 `no_shoko_match`.
 2. Any ambiguous path: R4 `ambiguous_path`.
 3. Any fallback match: R4 `fallback_match`, one row per file.
-4. Any file without a `fid`: R4 `unrecognised`.
-5. Any manually linked file: R4 `manual_link`.
+4. Any file without a `fid` that is not a manual link: R4 `unrecognised`.
+5. (Retired.) Manually linked files are no longer reported here; they are planned by episode like any other file. The `manual_link` reason stays defined and labelled so older reports still read, but the planner doesn't emit it.
 6. Any file without episodes: R4 `no_episodes`.
 7. Any file whose episodes in the MyList differ from Shoko's: R4 `eid_mismatch`. This blocks everything for the item, R1 included.
 
@@ -211,10 +211,12 @@ A played item:
 
 - with more than one distinct Shoko file: R4 `multi_version`, one row per file;
 - whose file is already watched (in the snapshot, the ledger, or planned earlier in this plan): no action;
-- whose `fid` is not in the MyList: R4 `not_in_snapshot`;
+- whose `fid` is not in the MyList: R4 `not_in_snapshot` (this check skips manually linked files, which have no `fid` and are judged by episode);
 - with none of the file's episodes watched: R2;
 - with some but not all watched: R4 `partial_episode`;
-- with all watched: R3.
+- with all watched: R3, except for a manually linked file. A generic AniDB entry belongs to the episode, not the file, so there is no newer release to compare and a manual link never gets R3. When all its episodes are already watched, nothing is planned.
+
+A manually linked file (`ManualLink` is true; its `fid` is ignored) goes through R1 and R2 like a recognised file, judged by its episodes. Its SET action carries `ManualLink = true` and `Fid = null`.
 
 R2:
 
@@ -271,10 +273,22 @@ R1 write:
 
 R2 and R3 write:
 
-1. Re-read the video. If Shoko no longer has it, its `fid` or episodes changed, it is now manually linked, or it no longer has the matched path: `failed`, detail `shoko_changed`.
-2. Read the user's data for the file. If it has a last-played date or a play count above 0: `skipped`, detail `shoko_already_watched`. No ledger row.
+1. Re-read the video. If Shoko no longer has it, its manual-link flag differs from the planned one, its episodes or matched path changed, or (recognised files only) its `fid` changed: `failed`, detail `shoko_changed`.
+2. Read the user's data for the file. If it has a last-played date or a play count above 0: `skipped`, detail `shoko_already_watched`. No ledger row. For a manual link, the generic-entry sync below still runs, and its result is logged.
 3. `IUserDataService.SaveVideoUserData` with `PlaybackCount = 1` and `LastPlayedAt` set to the date in UTC, truncated to whole seconds.
 4. Record `applied` or `failed` in the ledger.
+5. For a manual link whose write was applied, run the generic-entry sync below. The result goes in the action's `detail`. It never changes the status.
+
+Generic-entry sync. A manually linked file has no AniDB file entry, but AniDB keeps a generic MyList entry per episode. After a manual-link write, the plugin asks Shoko to bring those entries up to date:
+
+1. If the configured Shoko user is not the AniDB user (`IUser.IsAnidbUser`): `anidb_not_anidb_user`, and Shoko is not called.
+2. Take the video's Shoko episodes (`IVideo.Episodes`) and ask for a plan only: `IMylistService.SyncAsync` with `PlanOnly = true`, `Targets = Episodes`, `ReadWatched = false`, `ReadUnwatched = false`, `SetWatched = true`, `SetUnwatched = false`, `WatchedSyncMode = TrustLocal`, `UpdateStates = false`, `DeleteType = DeleteLocalOnly`, and `FetchMode` unset.
+3. Keep only the steps that are `ExportEntryAddition` or `ExportWatchedState`, name no video, name an AniDB episode linked to this video, and carry a watched date. None left: `anidb_nothing_planned`.
+4. Apply the kept steps with `IMylistService.ApplySyncPlanAsync`: `anidb_generic_queued`.
+5. If either Shoko call returns null, another MyList sync holds Shoko's lock. The whole sequence is tried up to 3 times, 2 seconds apart, then `anidb_sync_busy`.
+6. Any exception: `anidb_sync_failed`, logged as a warning. It never fails the action.
+
+`anidb_generic_queued` means queued, not confirmed: Shoko sends the AniDB calls as jobs, and the next MyList snapshot shows the result. Whether Shoko adds generic entries at all depends on its `AniDb.MyList.AddFiles` setting, which the plugin doesn't change.
 
 Failures and shutdown:
 
