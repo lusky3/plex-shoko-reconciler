@@ -66,13 +66,19 @@ public sealed class ShokoWatchWriter(
         return new DateTimeOffset(utc.AddTicks(-(utc.Ticks % TimeSpan.TicksPerSecond)), TimeSpan.Zero);
     }
 
-    private (global::Shoko.Abstractions.Video.IVideo Video, IUser User) Resolve(int videoId)
+    private (global::Shoko.Abstractions.Video.IVideo Video, IUser User) Resolve(int videoId) =>
+        Resolve(videos, users, settings, videoId);
+
+    /// <summary>The video and the configured user (<c>ShokoUserId</c>, else the first admin), shared by the Shoko adapters.</summary>
+    /// <exception cref="ShokoException">No such video or user.</exception>
+    internal static (global::Shoko.Abstractions.Video.IVideo Video, IUser User) Resolve(
+        IVideoService videos, IUserService users, IReconcileSettings settings, int videoId)
     {
         var video = videos.GetVideoByID(videoId) ?? throw new ShokoException($"video {videoId} not found");
-        return (video, ResolveUser());
+        return (video, ResolveUser(users, settings));
     }
 
-    private IUser ResolveUser()
+    private static IUser ResolveUser(IUserService users, IReconcileSettings settings)
     {
         if (settings.Current.ShokoUserId is { } id)
             return users.GetUserByID(id) ?? throw new ShokoException($"Shoko user {id} not found");
