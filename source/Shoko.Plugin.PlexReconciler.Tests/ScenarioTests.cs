@@ -138,7 +138,7 @@ public sealed class ScenarioTests : IDisposable
         var (_, rows) = await Run();
         var put = Assert.Single(_h.Shoko.Writes);
         Assert.Equal((1, new DateTimeOffset(2026, 2, 5, 20, 0, 0, TimeSpan.Zero)), put);
-        Assert.Contains(("R2b", "applied", "rewatch_new_release", ""), Reasons(rows));
+        Assert.Contains(("R3", "applied", "rewatch_new_release", ""), Reasons(rows));
         await Run(minutesLater: 15);
         Assert.Single(_h.Shoko.Writes);
     }
@@ -150,7 +150,7 @@ public sealed class ScenarioTests : IDisposable
         _h.Rules.R2bPolicy = R2bPolicy.Ignore;
         var (_, rows) = await Run();
         Assert.Empty(_h.Shoko.Writes);
-        Assert.Contains(("R2b", "reported", "ignore_policy", ""), Reasons(rows));
+        Assert.Contains(("R3", "reported", "ignore_policy", ""), Reasons(rows));
     }
 
     [Fact]
@@ -159,7 +159,7 @@ public sealed class ScenarioTests : IDisposable
         Remaster("2026-01-10T20:00:00+00:00"); // before Created 2026-01-15
         var (_, rows) = await Run();
         Assert.Empty(_h.Shoko.Writes);
-        Assert.Contains(("R2b", "reported", "no_playback", ""), Reasons(rows));
+        Assert.Contains(("R3", "reported", "no_playback", ""), Reasons(rows));
     }
 
     // 6 ---------------------------------------------------------------------------------------------------------
@@ -179,7 +179,7 @@ public sealed class ScenarioTests : IDisposable
         _h.AddFile(2, 12345, 51, "/shoko/a/e2.mkv"); // R2 candidate
         _h.AddItem("rk2", "/plex/a/e2.mkv", views: 1, last: "2026-02-10T20:30:00+00:00");
         _h.AddPlay("rk2", "2026-02-10T20:00:00+00:00");
-        _h.AddFile(3, 777, 52, "/shoko/a/e3.mkv", created: "2026-01-01T00:00:00+00:00"); // R2b candidate
+        _h.AddFile(3, 777, 52, "/shoko/a/e3.mkv", created: "2026-01-01T00:00:00+00:00"); // R3 candidate
         _h.AddItem("rk3", "/plex/a/e3.mkv", views: 1, last: "2026-02-10T20:30:00+00:00");
         _h.AddPlay("rk3", "2026-02-10T20:00:00+00:00");
         var (result, rows) = await Run();
@@ -187,7 +187,7 @@ public sealed class ScenarioTests : IDisposable
         Assert.Empty(_h.Shoko.Writes);
         Assert.Equal(SnapshotState.Stale, result.Snapshot);
         Assert.Contains(("R4", "reported", "stale_snapshot", ""), Reasons(rows));
-        Assert.Contains(("R2b", "reported", "stale_snapshot", ""), Reasons(rows));
+        Assert.Contains(("R3", "reported", "stale_snapshot", ""), Reasons(rows));
     }
 
     // 7 ---------------------------------------------------------------------------------------------------------

@@ -10,7 +10,7 @@ What the plugin does:
 
 - Reads Shoko's files and the AniDB MyList in-process through `Shoko.Abstractions`, and reads episodes and play history from Plex over HTTP.
 - Marks a Plex item played when AniDB has its episodes as watched (R1).
-- Saves a watch date on the exact Shoko file when Plex shows a play that AniDB doesn't have (R2, and R2b for a re-watch of a different release).
+- Saves a watch date on the exact Shoko file when Plex shows a play that AniDB doesn't have (R2, and R3 for a re-watch of a different release).
 - Reports anything it can't decide (R4) and writes nothing for it.
 - Links to a Plex account with the plex.tv PIN flow.
 - Exposes most settings in Shoko's settings page (the Plex libraries, path map and re-watch rule are edited on the plugin's Status page), Apply and Preview as Shoko scheduled actions, and an admin UI as a page inside Shoko's Web UI. The admin UI starts runs and links or unlinks Plex; it is not read-only.
@@ -141,7 +141,7 @@ Shoko 6's Web UI (2.6.1) can't draw a list or an enum, so three settings are kep
 | --- | --- | --- | --- |
 | `PlexSections` | `List<int>` | `[]` | Plex library ids to scan; each at least 1. Nothing runs while empty. |
 | `PathMap` | `List<PathMapEntry>` | `[]` | `(PlexPrefix, ShokoPrefix)` pairs. A null entry or one with a blank prefix is valid and maps nothing. |
-| `R2bPolicy` | `Record` or `Ignore` | `Record` | Whether an R2b is written or only reported. |
+| `R2bPolicy` | `Record` or `Ignore` | `Record` | Whether an R3 is written or only reported. |
 
 Validation rejects only what was never accepted: a library id below 1. A path map entry without a prefix is accepted and ignored.
 
@@ -172,7 +172,7 @@ The MyList comes from `IMylistService.GetEntriesAsync(MylistFetchMode.Auto)`, wh
 
 If `GetEntriesAsync` throws, the run ends as `snapshot_unavailable`: an empty report is published and nothing is planned.
 
-Freshness. Shoko exposes no time at which the MyList was fetched, so the plugin can't measure the age of the cache. A non-empty MyList counts as fresh and an empty one as stale. `SnapshotMaxAgeHours` has no effect today: it is still passed to `SnapshotFreshness.IsFresh`, but the age it is compared with is always zero, so no valid value changes the outcome. The setting is kept so that stored configurations stay valid and so it can take effect once Shoko exposes a fetch time. A stale snapshot blocks R2 and R2b (`stale_snapshot`); R1 is not affected.
+Freshness. Shoko exposes no time at which the MyList was fetched, so the plugin can't measure the age of the cache. A non-empty MyList counts as fresh and an empty one as stale. `SnapshotMaxAgeHours` has no effect today: it is still passed to `SnapshotFreshness.IsFresh`, but the age it is compared with is always zero, so no valid value changes the outcome. The setting is kept so that stored configurations stay valid and so it can take effect once Shoko exposes a fetch time. A stale snapshot blocks R2 and R3 (`stale_snapshot`); R1 is not affected.
 
 ### 5.2 Path matching (`PathMatcher`)
 
@@ -185,7 +185,7 @@ Freshness. Shoko exposes no time at which the MyList was fetched, so the plugin 
 
 ### 5.3 Decision engine (`ReconcilePlanner`)
 
-The planner is pure: no I/O, no clock, no logging. Its inputs are the Plex items, the play history per rating key, a `PathMatcher`, the `MyListIndex`, the R2b policy, the freshness flag, and two things from the ledger: the rating keys the plugin has marked played, and the file watches it has already applied (the snapshot may not show those yet).
+The planner is pure: no I/O, no clock, no logging. Its inputs are the Plex items, the play history per rating key, a `PathMatcher`, the `MyListIndex`, the R3 policy, the freshness flag, and two things from the ledger: the rating keys the plugin has marked played, and the file watches it has already applied (the snapshot may not show those yet).
 
 Per Plex item, the first check that applies decides:
 
@@ -214,7 +214,7 @@ A played item:
 - whose `fid` is not in the MyList: R4 `not_in_snapshot`;
 - with none of the file's episodes watched: R2;
 - with some but not all watched: R4 `partial_episode`;
-- with all watched: R2b.
+- with all watched: R3.
 
 R2:
 
@@ -223,7 +223,7 @@ R2:
 - A stale snapshot: R4 `stale_snapshot`.
 - Otherwise `SET_FILE_WATCHED`, reason `new_watch`.
 
-R2b, each a report under rule R2b when it stops:
+R3, each a report under rule R3 when it stops:
 
 - no import date: `unknown_file_age`;
 - policy `Ignore`: `ignore_policy`;
@@ -234,7 +234,7 @@ R2b, each a report under rule R2b when it stops:
 
 Merging. Several Plex items can resolve to one Shoko file. The plan keeps one SET per file, with the earliest date (ties go to the smallest rating key), and records every contributing item in `SourceRatingKeys`. It keeps one R1 per rating key.
 
-Settling R2 conflicts. Two different files of one episode must not both get an R2 in one run, because Plex history can't say which file was played and both would claim the same first-watch date. So planning repeats: after each pass, R2s of different files that share an episode are grouped, the earliest R2 of each group is committed as if written, and everything is planned again with those in the watch state. The other files of the episode then go through the R2b path, where only later plays count. This repeats until a pass finds no conflict. It is not a fixed two passes.
+Settling R2 conflicts. Two different files of one episode must not both get an R2 in one run, because Plex history can't say which file was played and both would claim the same first-watch date. So planning repeats: after each pass, R2s of different files that share an episode are grouped, the earliest R2 of each group is committed as if written, and everything is planned again with those in the watch state. The other files of the episode then go through the R3 path, where only later plays count. This repeats until a pass finds no conflict. It is not a fixed two passes.
 
 R1 only looks at watches that exist (snapshot and ledger), never at SETs planned in the same run.
 
@@ -246,7 +246,7 @@ Runs are serialized by a semaphore. One run:
 2. Reads the Shoko snapshot (5.1). Unavailable: publish an empty report and return.
 3. Reads every configured section from Plex: episodes (`/library/sections/{id}/all?type=4`) and the owner account's history (`/status/sessions/history/all`), both paged.
 4. Plans (5.3) over everything, then keeps the actions the scope lists. Planning never depends on the scope, so a scoped run decides exactly what a full run would.
-5. Gives every report action the status `reported`, and executes the rest in this order: R1, then every R2, then every R2b.
+5. Gives every report action the status `reported`, and executes the rest in this order: R1, then every R2, then every R3.
 6. Publishes the report and returns counts per status.
 
 Scope (`RunScope`). Rating keys limit which actions are listed and executed; a merged SET is in scope when any of its source items is. Rules and a file id limit execution only.
@@ -269,7 +269,7 @@ R1 write:
 2. `GET /:/scrobble?identifier=com.plexapp.plugins.library&key={ratingKey}` on the Plex server.
 3. The row becomes `applied` or `failed`.
 
-R2 and R2b write:
+R2 and R3 write:
 
 1. Re-read the video. If Shoko no longer has it, its `fid` or episodes changed, it is now manually linked, or it no longer has the matched path: `failed`, detail `shoko_changed`.
 2. Read the user's data for the file. If it has a last-played date or a play count above 0: `skipped`, detail `shoko_already_watched`. No ledger row.
@@ -281,7 +281,7 @@ Failures and shutdown:
 - An exception from one Plex or Shoko write fails that action only; the run continues. The detail is the message of a `PlexException` or `ShokoException`, and the type name of anything else.
 - A ledger failure during execution stops the run. The outcomes so far are published as a partial report before the exception leaves the runner. The action that was being recorded keeps its real outcome in that report: `applied` with detail `ledger_write_failed` when the Plex or Shoko write had succeeded, the write's own failure when it had failed, and `failed` with the exception's type name when the ledger failed before any write.
 
-Unreadable ledger rows. The planner needs every applied SET to tell a re-watch of a newer release (R2b, gated by the latest known watch) from a first watch (R2). An applied SET row whose file id, AniDB file id, episode ids or time is missing or malformed can't be used, so the run fails closed: it plans as usual, executes no SET at all (every R2 and R2b is `skipped` with `ledger_row_unreadable`, in a dry run too), logs the row ids and returns them in `RunResult.UnreadableLedgerRows`. R1 actions still execute. They are planned from the same incomplete list, but an R1 needs every episode of the item to be watched, so a missing watch can only make the planner plan fewer R1s, never a wrong one.
+Unreadable ledger rows. The planner needs every applied SET to tell a re-watch of a newer release (R3, gated by the latest known watch) from a first watch (R2). An applied SET row whose file id, AniDB file id, episode ids or time is missing or malformed can't be used, so the run fails closed: it plans as usual, executes no SET at all (every R2 and R3 is `skipped` with `ledger_row_unreadable`, in a dry run too), logs the row ids and returns them in `RunResult.UnreadableLedgerRows`. R1 actions still execute. They are planned from the same incomplete list, but an R1 needs every episode of the item to be watched, so a missing watch can only make the planner plan fewer R1s, never a wrong one.
 - The cancellation token is the graceful-stop signal. No write starts after it; the remaining actions are `skipped`/`shutdown`. A write in flight is not cancelled, so a pending R1 row always gets its outcome. Cancellation while still reading throws `OperationCanceledException`.
 
 ### 5.5 Reports and ledger
@@ -296,14 +296,16 @@ The CSV is written under a temporary name and renamed after the meta file exists
 
 `ReportReader` reads reports written before `title` and `path` existed; those cells are empty.
 
+Rule names. The re-watch rule was called `R2b` before 0.1.0-rc.6, in PXAR and in the ledgers and reports the plugin wrote until then. Those still read correctly: a ledger row with `rule` `R2b` counts like `R3`, a reported `R2b` row in an old CSV is counted and filtered as R3, and imported PXAR rows keep the name `R2b`. The `R2bPolicy` setting key keeps its name.
+
 Ledger (`LedgerStore`). A SQLite file with one table, `actions`, in the schema of PXAR's `ledger.sqlite`, so an existing ledger can be carried over. Columns: `id`, `run_id`, `rule`, `kind`, `rating_key`, `file_id`, `fid`, `eids`, `when_ts`, `status`, `detail`, `created_at`, `before`, `after`, `attempts`, `last_attempt_at`. Missing columns are added to an older ledger on open.
 
 PXAR import (`LedgerStore.ImportPxar`, `PxarLedgerDropIn`). During `Setup`, a `pxar-ledger.sqlite` in the plugin's data directory is imported and then renamed to `pxar-ledger.sqlite.imported`. A UTC timestamp is added when that name is taken. The PXAR file is opened read-only. The import copies these rows:
 
 - R1 `mark_plex_played` rows that are `applied`, `pending` or `failed` and have a rating key.
-- R2 and R2b `set_file_watched` rows that are `applied` and readable by the planner.
+- R2 and R3 `set_file_watched` rows that are `applied` and readable by the planner.
 
-Everything else is skipped and counted. Imported rows keep PXAR's columns, get a `pxar:` run id prefix and `attempts` 1, and are not added twice. A file that can't be imported is logged and kept, and `Setup` never throws. When watches were imported, the log warns that their Shoko file ids are only right if Shoko kept its database. While a dropped-in file has not been imported since Shoko started (the import failed, or the file arrived later), runs write no watch date: R2 and R2b actions are skipped with detail `pxar_ledger_not_imported`, and R1 goes on. Removing the file ends this. See `specs/pxar-ledger-import.md`.
+Everything else is skipped and counted. Imported rows keep PXAR's columns, get a `pxar:` run id prefix and `attempts` 1, and are not added twice. A file that can't be imported is logged and kept, and `Setup` never throws. When watches were imported, the log warns that their Shoko file ids are only right if Shoko kept its database. While a dropped-in file has not been imported since Shoko started (the import failed, or the file arrived later), runs write no watch date: R2 and R3 actions are skipped with detail `pxar_ledger_not_imported`, and R1 goes on. Removing the file ends this. See `specs/pxar-ledger-import.md`.
 
 - It holds `applied` and `failed` rows, plus `pending` for an R1 whose result was never recorded. Planned, skipped, capped and reported actions are only in the reports.
 - `before` and `after` are JSON: before a write, `anidb_state`, `anidb_viewdate`, `plex_view_count`, `shoko_last_watched_at` and `shoko_watched_count`; after it, `plex_played` for R1 or `shoko_last_watched_at` for a SET.

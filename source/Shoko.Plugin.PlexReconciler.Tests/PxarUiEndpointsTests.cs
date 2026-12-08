@@ -286,8 +286,8 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     {
         Publish(RunA, true, "ok",
             new Outcome(Act(Rule.R4, "no_shoko_match", "rk1"), Status.Reported),
-            new Outcome(Act(Rule.R2b, "other", "rk2"), Status.Reported));
-        var r = await Send(HttpMethod.Get, $"/pxar/runs/{RunA}/csv?rule=R2b");
+            new Outcome(Act(Rule.R3, "other", "rk2"), Status.Reported));
+        var r = await Send(HttpMethod.Get, $"/pxar/runs/{RunA}/csv?rule=R3");
         Assert.StartsWith("text/csv", r.Content.Headers.ContentType!.ToString());
         Assert.Equal("attachment", r.Content.Headers.ContentDisposition!.DispositionType);
         var rows = ReportReader.ParseCsv(await r.Content.ReadAsStringAsync(Ct));
@@ -310,7 +310,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
     private void PublishFilterRun() => Publish(RunA, true, "ok",
         new Outcome(Act(Rule.R4, "no_shoko_match", "rkAlpha"), Status.Reported),
-        new Outcome(Act(Rule.R2b, "new_release", "rkBeta"), Status.Reported),
+        new Outcome(Act(Rule.R3, "new_release", "rkBeta"), Status.Reported),
         new Outcome(Act(Rule.R2, "new_watch", "rkGamma", ActionKind.SetFileWatched), Status.Applied),
         new Outcome(Act(Rule.R4, "other_reason", "rkDelta"), Status.Skipped));
 
@@ -420,7 +420,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
         Assert.Contains("<dt>R1</dt><dd>Watched on AniDB. Will be marked played in Plex.</dd>", page);
         Assert.Contains("<dt>R2</dt><dd>Watched in Plex. Will be recorded on the Shoko file.</dd>", page);
-        Assert.Contains("<dt>R2b</dt><dd>A re-watch of a different release.</dd>", page);
+        Assert.Contains("<dt>R3</dt><dd>A re-watch of a different release.</dd>", page);
         Assert.Contains("<dt>R4</dt><dd>Could not be decided. Reported only.</dd>", page);
         Assert.Contains("Needs your attention. Nothing was changed.", page);
         Assert.Contains("Path map", page);
@@ -796,8 +796,8 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     {
         Publish(RunA, true, "ok",
             new Outcome(Act(Rule.R4, "no_shoko_match", "a"), Status.Reported),
-            new Outcome(Act(Rule.R2b, "gone_reason", "b"), Status.Reported),
-            new Outcome(Act(Rule.R2b, "gone_reason", "c"), Status.Reported));
+            new Outcome(Act(Rule.R3, "gone_reason", "b"), Status.Reported),
+            new Outcome(Act(Rule.R3, "gone_reason", "c"), Status.Reported));
         Publish(RunB, true, "ok",
             new Outcome(Act(Rule.R4, "no_shoko_match", "a"), Status.Reported),
             new Outcome(Act(Rule.R4, "no_shoko_match", "d"), Status.Reported),

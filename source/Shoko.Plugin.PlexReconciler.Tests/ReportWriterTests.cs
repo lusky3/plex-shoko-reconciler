@@ -29,6 +29,12 @@ public sealed class ReportWriterTests : IDisposable
 
     private void Touch(string name, string content = "x") => File.WriteAllText(_tmp.File(name), content);
 
+    [Fact]
+    public void TheRewatchRuleIsWrittenAsR3()
+    {
+        Assert.Equal(["R1", "R2", "R3", "R4"], Enum.GetValues<Rule>().Select(r => r.Value()));
+    }
+
     // ---- pruning ---------------------------------------------------------------------------------------------
 
     [Fact]
@@ -100,7 +106,7 @@ public sealed class ReportWriterTests : IDisposable
             new(Act(rep, Rule.R4, "no_shoko_match"), Status.Reported),
             new(Act(rep, Rule.R4, "no_shoko_match"), Status.Reported),
             new(Act(rep, Rule.R4, "fallback_match"), Status.Reported),
-            new(Act(rep, Rule.R2b, "no_playback"), Status.Reported),
+            new(Act(rep, Rule.R3, "no_playback"), Status.Reported),
             new(Act(ActionKind.SetFileWatched, Rule.R2, "new_watch"), Status.DryRun),
             new(Act(ActionKind.SetFileWatched, Rule.R2, "new_watch"), Status.Capped),
             new(Act(ActionKind.MarkPlexPlayed, Rule.R1, "anidb_episode_watched"), Status.DryRun),
@@ -110,7 +116,7 @@ public sealed class ReportWriterTests : IDisposable
                 "R1 dry_run: 1",
                 "R2 capped: 1",
                 "R2 dry_run: 1",
-                "R2b reported no_playback: 1",
+                "R3 reported no_playback: 1",
                 "R4 reported fallback_match: 1",
                 "R4 reported no_shoko_match: 2",
             ],
@@ -188,14 +194,14 @@ public sealed class ReportWriterTests : IDisposable
     public void CsvHasPxarColumnsAndRowFormat()
     {
         var action = new ReconcileAction(
-            ActionKind.SetFileWatched, Rule.R2b, "rk, \"quoted\"", 3, 33, new[] { 52, 53 },
+            ActionKind.SetFileWatched, Rule.R3, "rk, \"quoted\"", 3, 33, new[] { 52, 53 },
             new DateTimeOffset(2026, 1, 1, 1, 0, 0, TimeSpan.FromHours(1)), "rewatch_new_release", AnimeId: 700, ReleaseGroup: "G");
         var path = _tmp.File("r.csv");
         ReportWriter.WriteCsv([new(action, Status.Applied)], path, fid => new MyListFileState("HDD", new DateTimeOffset(2025, 5, 1, 21, 0, 0, TimeSpan.Zero).AddTicks(1_234_560), 1));
         var text = File.ReadAllText(path);
         Assert.StartsWith("rule,kind,status,rating_key,file_id,fid,eids,when,reason,detail,aid,release_group,anidb_state,anidb_viewdate,title,path\r\n", text);
         Assert.EndsWith(
-            "R2b,set_file_watched,applied,\"rk, \"\"quoted\"\"\",3,33,52;53,2026-01-01T00:00:00+00:00,rewatch_new_release,,700,G,HDD,2025-05-01T21:00:00.123456+00:00,,\r\n",
+            "R3,set_file_watched,applied,\"rk, \"\"quoted\"\"\",3,33,52;53,2026-01-01T00:00:00+00:00,rewatch_new_release,,700,G,HDD,2025-05-01T21:00:00.123456+00:00,,\r\n",
             text);
     }
 

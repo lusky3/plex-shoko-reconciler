@@ -348,7 +348,7 @@ public static class PxarHtmlRenderer
             ("Record", "Record: mark the newer file watched on AniDB with its own watch date"),
             ("Ignore", "Ignore: change nothing and only list it in the report"),
         })
-            sb.Append($"<option value=\"{E(value)}\"{(value == rules.R2b ? " selected" : "")}>{E(text)}</option>");
+            sb.Append($"<option value=\"{E(value)}\"{(value == rules.Rewatch ? " selected" : "")}>{E(text)}</option>");
         sb.Append("</select></label></p>");
 
         sb.Append("<h3>Path map</h3>");

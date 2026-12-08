@@ -78,7 +78,7 @@ public enum Rule
     R2,
 
     /// <summary>Re-watch with a different release.</summary>
-    R2b,
+    R3,
 
     /// <summary>Ambiguity: report only.</summary>
     R4,
@@ -133,10 +133,16 @@ public static class Wire
     {
         Rule.R1 => "R1",
         Rule.R2 => "R2",
-        Rule.R2b => "R2b",
+        Rule.R3 => "R3",
         Rule.R4 => "R4",
         _ => throw new ArgumentOutOfRangeException(nameof(rule), rule, null),
     };
+
+    /// <summary>
+    /// The current name of a rule text read from a ledger or a report CSV. The re-watch rule was called <c>R2b</c> before
+    /// 0.1.0-rc.6, in PXAR and in older ledgers and reports, and those rows still read as R3. Other texts pass through.
+    /// </summary>
+    public static string CurrentRuleName(string rule) => rule == "R2b" ? Rule.R3.Value() : rule;
 
     public static string Value(this Status status) => status switch
     {
@@ -177,7 +183,7 @@ public static class Wire
 
 /// <summary>One planned action of a run.</summary>
 /// <param name="DependsOnFileId">
-/// An R2b whose episode counts as watched only because of an R2 planned in this same run: it may run only once this
+/// An R3 whose episode counts as watched only because of an R2 planned in this same run: it may run only once this
 /// run has applied that R2 (this Shoko file id).
 /// </param>
 /// <param name="MatchedPath">

@@ -133,6 +133,20 @@ public sealed class LedgerStoreTests : IDisposable
         Assert.Equal([new PendingWatch(7, 12345, new[] { 50 }, T)], led.AppliedSets());
     }
 
+    [Fact]
+    public void AnAppliedR2bRowWrittenBeforeTheRenameStillCounts()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Record("run", Act(ActionKind.SetFileWatched, Rule.R3, "rk3", fileId: 8, fid: 99, eids: [60], when: T), Status.Applied);
+        Exec(p, "UPDATE actions SET rule = 'R2b'");
+
+        Assert.Equal([new PendingWatch(8, 99, new[] { 60 }, T)], led.AppliedSets(out var unreadable));
+        Assert.Empty(unreadable);
+        Assert.True(led.SeenSuccess(ActionKind.SetFileWatched, 8));
+        Assert.True(led.SeenSuccess(Act(ActionKind.SetFileWatched, Rule.R3, "rk3", fileId: 8, fid: 99, eids: [60], when: T)));
+    }
+
     [Theory]
     [InlineData("eids = '50,x'")]
     [InlineData("eids = '50,-1'")]
@@ -323,9 +337,9 @@ public sealed class LedgerStoreTests : IDisposable
     {
         var p = _tmp.File("l.sqlite");
         var led = Open(p);
-        led.Record("run-1", Act(ActionKind.SetFileWatched, Rule.R2b, "rk", fileId: 3, fid: 33, eids: [5, 6], when: new DateTimeOffset(2026, 2, 1, 21, 0, 0, TimeSpan.FromHours(1))), Status.Applied);
+        led.Record("run-1", Act(ActionKind.SetFileWatched, Rule.R3, "rk", fileId: 3, fid: 33, eids: [5, 6], when: new DateTimeOffset(2026, 2, 1, 21, 0, 0, TimeSpan.FromHours(1))), Status.Applied);
         var row = Query(p, "SELECT run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail FROM actions").Single();
-        Assert.Equal(["run-1", "R2b", "set_file_watched", "rk", 3L, 33L, "5,6", "2026-02-01T20:00:00+00:00", "applied", ""], row);
+        Assert.Equal(["run-1", "R3", "set_file_watched", "rk", 3L, 33L, "5,6", "2026-02-01T20:00:00+00:00", "applied", ""], row);
     }
 
     // --- a write that keeps failing keeps one row ---

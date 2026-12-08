@@ -9,7 +9,7 @@ namespace Shoko.Plugin.PlexReconciler.Tests;
 
 /// <summary>
 /// Carrying the ledger of the PXAR container (the standalone tool this plugin replaces) over into the plugin's own,
-/// so that items PXAR marked played (R1) and watches it already applied (R2/R2b) count as the plugin's own.
+/// so that items PXAR marked played (R1) and watches it already applied (R2/R3) count as the plugin's own.
 /// </summary>
 public sealed class PxarLedgerImportTests : IDisposable
 {
@@ -94,6 +94,22 @@ public sealed class PxarLedgerImportTests : IDisposable
             ledger.AppliedSets(out var unreadable));
         Assert.Empty(unreadable);
         Assert.False(ledger.SeenSuccess(ActionKind.SetFileWatched, 9)); // PXAR's failed write is left out
+    }
+
+    [Theory]
+    [InlineData("R2b")]
+    [InlineData("R3")]
+    public void AnAppliedRewatchRowImportsUnderEitherRuleNameAndKeepsTheSourceText(string rule)
+    {
+        var ledger = Open(_tmp.File("ledger.sqlite"));
+        var result = ledger.ImportPxar(PxarFile($"""
+            INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+            VALUES ('r', '{rule}', 'set_file_watched', 'rk3', 8, NULL, '60', '2026-01-01T00:00:00+00:00', 'applied', '', 'x');
+            """));
+
+        Assert.Equal(new PxarImportResult(Marks: 0, Watches: 1, Skipped: 0, AlreadyImported: 0), result);
+        Assert.Equal(rule, Assert.Single(ledger.Page(0, 10)).Rule);
+        Assert.True(ledger.SeenSuccess(ActionKind.SetFileWatched, 8));
     }
 
     [Fact]

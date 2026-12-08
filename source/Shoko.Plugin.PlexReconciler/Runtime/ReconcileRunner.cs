@@ -28,8 +28,8 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// </para>
 /// <para>
 /// When an applied watch in the ledger cannot be read, the run writes no watch date at all: the planner needs every
-/// applied watch to tell a re-watch of a newer release (R2b, gated) from a first watch (R2), and a first-watch date
-/// on the wrong file cannot be taken back. The R2 and R2b actions are listed as skipped. R1 marks still run: a watch
+/// applied watch to tell a re-watch of a newer release (R3, gated) from a first watch (R2), and a first-watch date
+/// on the wrong file cannot be taken back. The R2 and R3 actions are listed as skipped. R1 marks still run: a watch
 /// the planner does not know of can only make it plan fewer of them.
 /// </para>
 /// </summary>
@@ -235,12 +235,12 @@ public sealed class ReconcileRunner(
         return (items, sorted);
     }
 
-    /// <summary>R1 (Plex only) first, then every R2 before any R2b: an R2b may depend on an R2 of this run.</summary>
+    /// <summary>R1 (Plex only) first, then every R2 before any R3: an R3 may depend on an R2 of this run.</summary>
     internal static List<ReconcileAction> ExecutionOrder(IReadOnlyList<ReconcileAction> actions, RunScope scope)
     {
         var marks = actions.Where(a => a.Kind == ActionKind.MarkPlexPlayed);
         var sets = actions.Where(a => a.Kind == ActionKind.SetFileWatched).ToList();
-        return [.. marks.Concat(sets.Where(a => a.Rule != Rule.R2b)).Concat(sets.Where(a => a.Rule == Rule.R2b)).Where(scope.Executes)];
+        return [.. marks.Concat(sets.Where(a => a.Rule != Rule.R3)).Concat(sets.Where(a => a.Rule == Rule.R3)).Where(scope.Executes)];
     }
 
     private static int WriteBudget(PlexReconcilerConfig config, int? limit) =>
