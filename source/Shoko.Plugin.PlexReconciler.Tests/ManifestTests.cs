@@ -15,6 +15,22 @@ public sealed class ManifestTests
         Assert.Equal(Plugin.PluginId, Guid.Parse(id!));
     }
 
+    [Theory]
+    [InlineData("thumbnail_url", "PluginThumbnail", "design/branding/thumbnail.svg")]
+    [InlineData("icon_url", "PluginIcon", "design/branding/icon.svg")]
+    public void ManifestImageUrlPointsAtTheEmbeddedBrandingFileOnMain(string field, string projectProperty, string repoPath)
+    {
+        var root = FindSolutionDirectory();
+        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "manifest.json")));
+
+        Assert.True(document.RootElement.TryGetProperty(field, out var url), $"manifest.json has no {field}");
+        Assert.Equal($"https://raw.githubusercontent.com/lusky3/plex-shoko-reconciler/main/{repoPath}", url.GetString());
+        Assert.True(File.Exists(Path.Combine(root, repoPath)), $"{repoPath} is missing");
+
+        var project = File.ReadAllText(Path.Combine(root, "source", "Shoko.Plugin.PlexReconciler", "Shoko.Plugin.PlexReconciler.csproj"));
+        Assert.Contains($"<{projectProperty}>../../{repoPath}</{projectProperty}>", project, StringComparison.Ordinal);
+    }
+
     private static string FindSolutionDirectory()
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
