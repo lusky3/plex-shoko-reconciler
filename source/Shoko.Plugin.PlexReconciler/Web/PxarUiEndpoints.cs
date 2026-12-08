@@ -4,6 +4,8 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Logging;
+using Shoko.Abstractions.Config.Exceptions;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
@@ -215,7 +217,8 @@ public static class PxarUiEndpoints
         var raw = form["r2b"].ToString();
         R2bPolicy? policy = Enum.GetNames<R2bPolicy>().Contains(raw, StringComparer.Ordinal) ? Enum.Parse<R2bPolicy>(raw) : null;
         var error = policy is null ? "Re-watch rule must be Record or Ignore."
-            : rows.Where(r => r.Plex.Length > 0).GroupBy(r => r.Plex, StringComparer.Ordinal).Any(g => g.Count() > 1)
+            // Compared as the path matcher compares them; an empty prefix is a key like any other.
+            : rows.GroupBy(r => PathMatcher.PrefixKey(r.Plex), StringComparer.Ordinal).Any(g => g.Count() > 1)
                 ? "Each Plex prefix may appear only once."
             : null;
         return (policy, rows, error);
@@ -230,7 +233,7 @@ public static class PxarUiEndpoints
 
     private static async Task<IResult> SaveRulesAsync(
         HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] ReconcileWorker worker,
-        [FromServices] ReportReader reports, CancellationToken ct)
+        [FromServices] ReportReader reports, [FromServices] ILogger<ReconcileWorker> logger, CancellationToken ct)
     {
         if (await TryReadFormAsync(request, ct) is not { } form)
             return BadRequest("Form body required.");
@@ -242,11 +245,28 @@ public static class PxarUiEndpoints
             return Html(StatusCodes.Status400BadRequest, StatusPage(request, settings, worker, reports, shown));
         }
 
-        settings.UpdateRules(r =>
+        try
         {
-            r.R2bPolicy = chosen;
-            r.PathMap = [.. rows.Select(x => new PathMapEntry(x.Plex, x.Shoko))];
-        });
+            settings.UpdateRules(r =>
+            {
+                r.R2bPolicy = chosen;
+                r.PathMap = [.. rows.Select(x => new PathMapEntry(x.Plex, x.Shoko))];
+            });
+        }
+        catch (ConfigurationValidationException ex)
+        {
+            return Html(
+                StatusCodes.Status400BadRequest,
+                StatusPage(request, settings, worker, reports, new RulesView(chosen.ToString(), rows, "Shoko refused the rules: " + ex.Message)));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "The rules could not be saved");
+            return Html(
+                StatusCodes.Status500InternalServerError,
+                StatusPage(request, settings, worker, reports, new RulesView(chosen.ToString(), rows, "The rules could not be saved. See the Shoko log for details.")));
+        }
+
         return SeeOther("/pxar?" + RulesSaved);
     }
 

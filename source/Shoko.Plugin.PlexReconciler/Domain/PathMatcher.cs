@@ -42,7 +42,7 @@ public sealed class PathMatcher
         // without a prefix on either side, maps nothing
         _map = (pathMap ?? [])
             .Where(m => m is not null && !string.IsNullOrWhiteSpace(m.PlexPrefix) && !string.IsNullOrWhiteSpace(m.ShokoPrefix))
-            .Select(m => (Plex: Normalize(m.PlexPrefix).TrimEnd('/'), Shoko: Normalize(m.ShokoPrefix).TrimEnd('/')))
+            .Select(m => (Plex: PrefixKey(m.PlexPrefix), Shoko: PrefixKey(m.ShokoPrefix)))
             .OrderByDescending(m => m.Plex.Length)
             .ToList();
         foreach (var file in files)
@@ -65,6 +65,12 @@ public sealed class PathMatcher
     }
 
     private static string Normalize(string path) => path.Replace('\\', '/');
+
+    /// <summary>
+    /// A path map prefix as the matcher compares it: one separator, no trailing separator. Two prefixes with the
+    /// same key are the same rule.
+    /// </summary>
+    internal static string PrefixKey(string prefix) => Normalize(prefix).TrimEnd('/');
 
     /// <summary>Parent directory and file name of a normalized path (compared case-insensitively).</summary>
     private static string Key(string path) =>

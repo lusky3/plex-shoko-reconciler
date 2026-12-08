@@ -51,7 +51,15 @@ internal sealed class FakeSettings(PlexReconcilerConfig config, ReconcileRules? 
 
     public void Update(Action<PlexReconcilerConfig> change) => change(config);
 
-    public void UpdateRules(Action<ReconcileRules> change) => change(_rules);
+    /// <summary>When set, saving the rules fails the way a refused save does.</summary>
+    public Exception? UpdateRulesThrow { get; set; }
+
+    public void UpdateRules(Action<ReconcileRules> change)
+    {
+        if (UpdateRulesThrow is { } failure)
+            throw failure;
+        change(_rules);
+    }
 }
 
 /// <summary>Plex double: items and history in, scrobbles out. <see cref="OnScrobble"/> runs before the scrobble lands.</summary>

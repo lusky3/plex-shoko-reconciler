@@ -59,6 +59,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     private readonly TempDirectory _tmp = new();
     private readonly PlexReconcilerConfig _config;
     private readonly ReconcileRules _rules;
+    private readonly FakeSettings _settings;
     private readonly ReconcileWorker _worker;
     private readonly FakePlexOAuth _oauth = new();
     private readonly PlexWithSections _plex = new();
@@ -76,7 +77,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _config.PlexToken = PlexSecret;
         _config.WebhookToken = WebhookSecret;
         _config.PlexUrl = "http://plex:32400";
-        var settings = new FakeSettings(_config, _rules);
+        var settings = _settings = new FakeSettings(_config, _rules);
         _worker = new ReconcileWorker(_h.Runner, settings, NullLogger<ReconcileWorker>.Instance);
         // The worker is never started here; the pages are shown as they look while its loop runs.
         _worker.Update(s => s with { LoopRunning = true });
@@ -1772,8 +1773,59 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
             ("plex_prefix[1]", " /same "), ("shoko_prefix[1]", "/b"));
 
         Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("Each Plex prefix may appear only once.", page);
+        Assert.Contains("name=\"plex_prefix[0]\" value=\"/same\"", page);
+        Assert.Contains("name=\"shoko_prefix[0]\" value=\"/a\"", page);
+        Assert.Contains("name=\"plex_prefix[1]\" value=\"/same\"", page);
+        Assert.Contains("name=\"shoko_prefix[1]\" value=\"/b\"", page);
+        Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+    }
+
+    [Fact]
+    public async Task Rules_RejectsTwoRowsWithAnEmptyPlexPrefix()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var r = await Post(
+            "/pxar/rules",
+            ("r2b", "Record"),
+            ("plex_prefix[0]", ""), ("shoko_prefix[0]", "/a"),
+            ("plex_prefix[1]", ""), ("shoko_prefix[1]", "/b"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("Each Plex prefix may appear only once.", page);
+        Assert.Contains("name=\"shoko_prefix[1]\" value=\"/b\"", page);
+        Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+    }
+
+    [Fact]
+    public async Task Rules_RejectsPrefixesThatDifferOnlyInSeparators()
+    {
+        _rules.PathMap = [new PathMapEntry("/old", "/older")];
+        var r = await Post(
+            "/pxar/rules",
+            ("r2b", "Record"),
+            ("plex_prefix[0]", "/plex/a"), ("shoko_prefix[0]", "/a"),
+            ("plex_prefix[1]", "\\plex\\a\\"), ("shoko_prefix[1]", "/b"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
         Assert.Contains("Each Plex prefix may appear only once.", await Body(r));
         Assert.Equal([new PathMapEntry("/old", "/older")], _rules.PathMap);
+    }
+
+    [Fact]
+    public async Task Rules_ShowsAnErrorWhenTheSaveFails()
+    {
+        _settings.UpdateRulesThrow = new InvalidOperationException("disk is read-only");
+        var r = await Post("/pxar/rules", ("r2b", "Ignore"), ("plex_prefix[0]", "/typed"), ("shoko_prefix[0]", "/there"));
+
+        Assert.Equal(HttpStatusCode.InternalServerError, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("The rules could not be saved. See the Shoko log for details.", page);
+        Assert.Contains("name=\"plex_prefix[0]\" value=\"/typed\"", page);
+        Assert.Contains("<option value=\"Ignore\" selected>", page);
+        Assert.DoesNotContain("disk is read-only", page);
     }
 
     [Fact]
