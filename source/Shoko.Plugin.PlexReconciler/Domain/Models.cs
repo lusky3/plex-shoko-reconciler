@@ -202,6 +202,7 @@ public static class Wire
 /// Report only: the file the action is about. The Shoko path the Plex item matched when the action names a Shoko
 /// file, else the first path of the Plex item.
 /// </param>
+/// <param name="ManualLink">SETs only: the file is a manual link with no AniDB file id, so AniDB gets an episode entry.</param>
 public sealed record ReconcileAction(
     ActionKind Kind,
     Rule Rule,
@@ -218,7 +219,8 @@ public sealed record ReconcileAction(
     int? PlexViewCount = null,
     EquatableArray<string> SourceRatingKeys = default,
     string? Title = null,
-    string? Path = null);
+    string? Path = null,
+    bool ManualLink = false);
 
 /// <summary>A watch the reconciler wrote (or is about to write) that the MyList snapshot may not show yet.</summary>
 public sealed record PendingWatch(int FileId, int? Fid, EquatableArray<int> Eids, DateTimeOffset When);
