@@ -13,20 +13,20 @@
   "releases": [
     {
       "version": "0.1.0",
-      "tag": "v0.1.0-rc.2",
+      "tag": "v0.1.0-rc.3",
       "released_at": "2026-12-08T02:43:34.2402917Z",
       "channel": "Dev",
-      "release_notes": "Second release candidate. Fixes the two startup failures found in rc.1 on Shoko 6.0.1: the settings registration error for the path map, and the Microsoft.Data.Sqlite load failure when opening the ledger. Not yet confirmed on a real Shoko server.",
+      "release_notes": "Third release candidate. Fixes the 401 on the admin page when Shoko shows it in its web UI: the plugin page now signs in with the web UI\u0027s API key through a short-lived session cookie. Not yet confirmed on a real Shoko server.",
       "is_meta": false,
       "dependencies": [],
       "archives": [
         {
           "runtime": "any",
           "abstraction": "6.0.0",
-          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.2/PlexAniDBReconciler-v0.1.0-rc.2-any.zip",
-          "checksum": "sha256:e15453ef523b649faf87a69f80de79660fa8225d6c252b6f8743b99a4030dcf8",
-          "packed_size": 210334,
-          "unpacked_size": 497623
+          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.3/PlexAniDBReconciler-v0.1.0-rc.3-any.zip",
+          "checksum": "sha256:16c783912efeaf98c275c346932f65970ba0b61d7ad32dd13ee0caf8bd24b7dd",
+          "packed_size": 216170,
+          "unpacked_size": 513359
         }
       ]
     }
