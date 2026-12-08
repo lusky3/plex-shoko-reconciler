@@ -20,8 +20,9 @@ stylesheet asks for Sora and falls back to the system UI font), a light theme (S
    input `#1e2027`, text `#cfd8e3`, primary `#44a3ff`, ok `#10c469`, warning `#f9c851`, danger `#ff6c6c`, the top bar
    `#353d4a` and its menu-item tints. The pages declare `color-scheme: dark` and `theme-color` `#282e38` and do not
    follow `prefers-color-scheme`.
-2. **Shell**: a skip link first, a sticky top bar holding the product name (`translate="no"`) and the navigation, then
-   `<main id="main">`. Navigation keeps `aria-current`.
+2. **Shell**: a skip link first, then `<main id="main">`. The pages no longer draw their own top navigation: Shoko's
+   sidebar lists each page (Status, Runs, Reported, Ledger), see `specs/native-shoko-integration.md`. The links that
+   stay are the ones inside pages (run detail, CSV).
 3. **Status page**: four summary tiles (Plex, AniDB MyList, Last run, Next automatic run), then the Plex, AniDB MyList
    and Runs sections as titled cards. The Plex tile says "token stored" only while Plex has not rejected anything; a
    Plex problem makes it "needs attention", and it never says the account is "linked" (a stored token is not a checked

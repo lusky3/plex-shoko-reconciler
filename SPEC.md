@@ -384,7 +384,7 @@ Anonymous. Returns `{ status, loop, snapshot, lastRun, failedRuns, unhealthy }`.
 
 ## 8. Admin UI (`/pxar`)
 
-Server-rendered HTML pages for Shoko admins, shown inside Shoko's Web UI as the plugin page and usable directly. See `specs/audit-b2-admin-ui.md`.
+Server-rendered HTML pages for Shoko admins, shown inside Shoko's Web UI as the plugin page and usable directly. See `specs/audit-b2-admin-ui.md`. How the plugin fits Shoko's Web UI (scheduled actions for Apply and Preview, a hidden rules configuration for the settings the settings form cannot draw, one sidebar page per admin page) is in `specs/native-shoko-integration.md`.
 
 - Every route needs the `PxarAdmin` policy: Shoko's Admin policy (an admin API key) or the `pxar_session` cookie. Shoko has no cookie sessions and shows the plugin page as a plain iframe, which carries no API key, so the plugin page is `/pxar/session`. That anonymous page runs one script (`/pxar/session.js`, under `script-src 'self'`) that reads the signed-in user's API key from the web UI's `sessionStorage` (`state`, `apiSession.apikey`) or `localStorage` (`apiSession`, `apikey`) and sends it in an `apikey` header to `POST /pxar/session`. For an admin that answers 204 and sets `pxar_session`: random, `HttpOnly`, `SameSite=Strict`, `Path=/pxar`, kept in memory for at most 12 hours and dropped after 60 minutes unused. A non-admin gets 403, no key 401, and a cross-site request 403. The script then goes to `/pxar`. `/pxar/trigger` and `/pxar/webhook/plex` do not take the cookie. See `specs/embedded-admin-session.md`.
 - The pages follow Shoko's web UI: its "Shoko Gray" dark theme colors, a top bar, summary tiles and cards, and the Web Interface Guidelines. See `specs/admin-ui-theme.md`.
