@@ -107,6 +107,78 @@ public sealed class ReconcileRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task AppliedManualLinkSetRunsGenericSyncAndRecordsItInDetail()
+    {
+        ManualLinkWatch();
+        var result = await _h.Run();
+        Assert.Equal(1, result.Counts["applied"]);
+        Assert.Equal([1], _h.Shoko.Syncs);
+        Assert.Contains(("R2", "applied", "new_watch", "anidb_generic_queued"), Reasons(result));
+        Assert.Equal("applied", Assert.Single(_h.LedgerRows()).Status);
+    }
+
+    [Fact]
+    public async Task RecognisedFileSetNeverRunsGenericSync()
+    {
+        _h.NewWatch();
+        await _h.Run();
+        Assert.Single(_h.Shoko.Writes);
+        Assert.Empty(_h.Shoko.Syncs);
+    }
+
+    [Fact]
+    public async Task ShokoAlreadyWatchedManualLinkStillSyncs()
+    {
+        ManualLinkWatch();
+        _h.Shoko.Stats[1] = new ShokoUserStats(1, Ts("2025-06-01T00:00:00+00:00"));
+        var result = await _h.Run();
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Contains(("R2", "skipped", "new_watch", "shoko_already_watched"), Reasons(result));
+        Assert.Equal([1], _h.Shoko.Syncs);
+        await _h.Run(); // no ledger row, so the same state plans and syncs again
+        Assert.Equal([1, 1], _h.Shoko.Syncs);
+    }
+
+    [Fact]
+    public async Task DryRunManualLinkNeverSyncs()
+    {
+        ManualLinkWatch();
+        var result = await _h.Run(apply: false);
+        Assert.Contains(("R2", "dry_run"), Reasons(result).Select(r => (r.Rule, r.Status)));
+        Assert.Empty(_h.Shoko.Syncs);
+    }
+
+    [Fact]
+    public async Task GenericSyncFailureKeepsSetApplied()
+    {
+        ManualLinkWatch();
+        _h.Shoko.SyncResult = "anidb_sync_failed";
+        var result = await _h.Run();
+        Assert.Contains(("R2", "applied", "new_watch", "anidb_sync_failed"), Reasons(result));
+        Assert.Single(_h.Shoko.Writes);
+    }
+
+    [Fact]
+    public async Task GenericSyncThatThrowsNeverChangesTheAppliedStatus()
+    {
+        ManualLinkWatch();
+        _h.Shoko.ThrowOnSync = true;
+        var result = await _h.Run();
+        Assert.Contains(("R2", "applied", "new_watch", "anidb_sync_failed"), Reasons(result));
+        Assert.True(_h.Ledger.SeenSuccess(ActionKind.SetFileWatched, 1));
+    }
+
+    [Fact]
+    public async Task FailedShokoWriteNeverSyncs()
+    {
+        ManualLinkWatch();
+        _h.Shoko.ThrowOnWrite[1] = new ShokoException("save failed");
+        var result = await _h.Run();
+        Assert.Contains(Rows(result), r => r["rule"] == "R2" && r["status"] == "failed");
+        Assert.Empty(_h.Shoko.Syncs);
+    }
+
+    [Fact]
     public async Task ShokoChangedWhenTheVideoIsGone()
     {
         _h.NewWatch();

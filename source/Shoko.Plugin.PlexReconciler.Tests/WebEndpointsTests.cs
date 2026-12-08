@@ -45,7 +45,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         _settings = new FakeSettings(_config, _rules);
         var reports = new ReportWriter(_tmp.File("reports"));
         _runner = new ReconcileRunner(
-            _h.Plex, _h.Shoko, _h.Shoko, _h.Ledger, reports, _settings, new FixedTime(RunnerHarness.Now),
+            _h.Plex, _h.Shoko, _h.Shoko, _h.Shoko, _h.Ledger, reports, _settings, new FixedTime(RunnerHarness.Now),
             NullLogger<ReconcileRunner>.Instance);
         _worker = new ReconcileWorker(_runner, _settings, NullLogger<ReconcileWorker>.Instance);
 

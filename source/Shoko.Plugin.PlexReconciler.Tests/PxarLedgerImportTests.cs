@@ -384,7 +384,7 @@ public sealed class PxarLedgerImportTests : IDisposable
         var dropIn = new PxarLedgerDropIn(_tmp.Path, h.Ledger, null);
         dropIn.Run();
         var runner = new ReconcileRunner(
-            h.Plex, h.Shoko, h.Shoko, h.Ledger, new ReportWriter(h.ReportsPath), new FakeSettings(h.Config, h.Rules),
+            h.Plex, h.Shoko, h.Shoko, h.Shoko, h.Ledger, new ReportWriter(h.ReportsPath), new FakeSettings(h.Config, h.Rules),
             h.Clock, Microsoft.Extensions.Logging.Abstractions.NullLogger<ReconcileRunner>.Instance, dropIn);
 
         var rows = Rows(await runner.RunAsync(apply: true, ct: TestContext.Current.CancellationToken));
