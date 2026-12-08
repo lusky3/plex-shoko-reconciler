@@ -67,13 +67,18 @@ public sealed class ReconcileRunnerTests : IDisposable
     [Theory]
     [InlineData("path")]
     [InlineData("manual")]
+    [InlineData("unmanual")]
     [InlineData("eids")]
     public async Task ShokoChangedForEveryDrift(string drift)
     {
-        _h.NewWatch();
+        if (drift == "unmanual")
+            ManualLinkWatch();
+        else
+            _h.NewWatch();
         var file = _h.Shoko.Files[1];
         _h.Shoko.Live[1] = drift switch
         {
+            "unmanual" => file with { ManualLink = false, AniDBFileId = 12345 },
             "path" => file with { AbsolutePaths = new[] { "/shoko/other/e1.mkv" } },
             "manual" => file with { ManualLink = true },
             _ => file with { EpisodeIds = new[] { 50, 51 } },
@@ -81,6 +86,24 @@ public sealed class ReconcileRunnerTests : IDisposable
         var result = await _h.Run();
         Assert.Empty(_h.Shoko.Writes);
         Assert.Equal(1, result.Counts["shoko_changed"]);
+    }
+
+    /// <summary>One new Plex watch of an unwatched episode backed by a manual link (no fid).</summary>
+    private void ManualLinkWatch()
+    {
+        _h.AddFile(1, 12345, 50, "/shoko/a/e1.mkv");
+        _h.Shoko.Files[1] = _h.Shoko.Files[1] with { AniDBFileId = null, ManualLink = true };
+        _h.AddItem("rk1", "/plex/a/e1.mkv", views: 1, last: "2026-02-10T20:00:00+00:00");
+        _h.AddPlay("rk1", "2026-02-10T20:00:00+00:00");
+    }
+
+    [Fact]
+    public async Task ManualLinkSetIsWrittenWhenNothingChanged()
+    {
+        ManualLinkWatch();
+        var result = await _h.Run();
+        Assert.Single(_h.Shoko.Writes);
+        Assert.Equal(1, result.Counts["applied"]);
     }
 
     [Fact]

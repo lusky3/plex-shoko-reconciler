@@ -420,9 +420,8 @@ public sealed class ReconcileRunner(
         /// and episodes, not manually, and still sits at the exact path the Plex item matched.
         /// </summary>
         private static bool ShokoChangedSince(ReconcileAction action, ShokoVideoEntry current) =>
-            current.AniDBFileId is null
-            || current.AniDBFileId != action.Fid
-            || current.ManualLink
+            current.ManualLink != action.ManualLink
+            || (!action.ManualLink && (current.AniDBFileId is null || current.AniDBFileId != action.Fid))
             || !current.EpisodeIds.Order().SequenceEqual(action.Eids.Order())
             || action.MatchedPath is null
             || !current.AbsolutePaths.Contains(action.MatchedPath);
