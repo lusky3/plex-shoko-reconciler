@@ -271,6 +271,9 @@ public static class RunSources
 
     /// <summary>A button on the admin pages.</summary>
     public const string WebUi = "web_ui";
+
+    /// <summary>Run now on one of the plugin's Shoko scheduled actions.</summary>
+    public const string ScheduledAction = "scheduled_action";
 }
 
 /// <summary>Timestamps as the Python reference implementation writes them (<c>datetime.isoformat()</c> in UTC).</summary>

@@ -305,7 +305,7 @@ Queue. Requests (`TriggerRequest`: rating keys or none, apply or dry run, source
 - Otherwise a scoped request takes one of 32 places, or is rejected. A request naming more than 200 rating keys is rejected.
 - `TryEnqueue` reports `Queued`, `Coalesced` or `Rejected`.
 
-Sources in use, as the constants of `RunSources`: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key`, `web_ui`.
+Sources in use, as the constants of `RunSources`: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key`, `web_ui`, `scheduled_action`.
 
 Polling. With `PollMinutes` above 0 the worker queues a full apply run when it starts and then once per interval. The interval is read once at start (a stored value above 7 days is treated as 7 days), which is why a change needs a restart. `WorkerStatus.EffectivePollMinutes` is the interval in use.
 
