@@ -1,10 +1,12 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging.Abstractions;
 using Shoko.Abstractions.Actions;
 using Shoko.Abstractions.ScheduledActions;
 using Shoko.Plugin.PlexReconciler.Actions;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
+using Shoko.Plugin.PlexReconciler.Runtime;
 using Shoko.Plugin.PlexReconciler.Storage;
 using Xunit;
 
@@ -17,11 +19,15 @@ namespace Shoko.Plugin.PlexReconciler.Tests;
 public sealed class ReconcileScheduledActionTests : IDisposable
 {
     private readonly RunnerHarness _h = new();
+    private readonly FakeSettings _settings;
+    private readonly ReconcileWorker _worker;
 
     public ReconcileScheduledActionTests()
     {
         _h.Config.PlexToken = "token";
         _h.Rules.PlexSections = [4];
+        _settings = new FakeSettings(_h.Config, _h.Rules);
+        _worker = new ReconcileWorker(_h.Runner, _settings, NullLogger<ReconcileWorker>.Instance);
     }
 
     public void Dispose() => _h.Dispose();
@@ -31,9 +37,9 @@ public sealed class ReconcileScheduledActionTests : IDisposable
     private static IEnumerable<Type> ScheduledActions() =>
         typeof(Plugin).Assembly.GetTypes().Where(t => t is { IsPublic: true, IsAbstract: false } && typeof(IScheduledAction).IsAssignableFrom(t));
 
-    private ApplyChangesAction Apply() => new(_h.Runner, new FakeSettings(_h.Config, _h.Rules));
+    private ApplyChangesAction Apply() => new(_worker, _settings);
 
-    private PreviewChangesAction Preview() => new(_h.Runner, new FakeSettings(_h.Config, _h.Rules));
+    private PreviewChangesAction Preview() => new(_worker, _settings);
 
     private sealed class Reports : IProgress<decimal>
     {
@@ -202,5 +208,100 @@ public sealed class ReconcileScheduledActionTests : IDisposable
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Apply().Execute(new Reports(), cts.Token));
         Assert.Empty(_h.Shoko.Writes);
+    }
+
+    // The Status page, its auto-refresh and healthz read the worker's status, so a scheduled run must show there.
+    [Fact]
+    public async Task Execute_RecordsTheRunInTheWorkerStatus()
+    {
+        _h.NewWatch();
+        await Apply().Execute(new Reports(), Ct);
+
+        var status = _worker.Status;
+        Assert.Equal(OnlyRunMeta().RunId, status.LastRun?.RunId);
+        Assert.NotNull(status.LastRunAt);
+        Assert.Equal(WorkerStatus.Ok, status.LastStatus);
+        Assert.Equal(0, status.ConsecutiveFailures);
+        Assert.Null(status.RunStartedAt);
+    }
+
+    [Fact]
+    public async Task Execute_CountsAFailedScheduledRun()
+    {
+        _h.Shoko.Unavailable = true;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Preview().Execute(new Reports(), Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Apply().Execute(new Reports(), Ct));
+
+        var status = _worker.Status;
+        Assert.Equal(2, status.ConsecutiveFailures);
+        Assert.Equal(WorkerStatus.SnapshotUnavailable, status.LastStatus);
+        Assert.NotNull(status.LastRunAt);
+        Assert.Null(status.RunStartedAt);
+    }
+
+    [Fact]
+    public async Task Execute_IsReportedAsActiveWhileItRuns()
+    {
+        _h.NewWatch();
+        var inWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _h.Shoko.OnWriteAsync = async _ =>
+        {
+            inWrite.TrySetResult();
+            await release.Task;
+        };
+
+        var apply = Apply().Execute(new Reports(), Ct);
+        await inWrite.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        var active = _worker.Status;
+        Assert.NotNull(active.RunStartedAt);
+        Assert.True(active.ActiveApply);
+        Assert.Equal(RunSources.ScheduledAction, active.ActiveSource);
+
+        release.SetResult();
+        await apply.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        Assert.Null(_worker.Status.RunStartedAt);
+        Assert.Null(_worker.Status.ActiveSource);
+    }
+
+    [Fact]
+    public async Task Execute_ARunThatThrowsIsCountedAndStillFailsTheJob()
+    {
+        _h.Plex.OnList = () => throw new InvalidOperationException("boom");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Apply().Execute(new Reports(), Ct));
+
+        Assert.Equal(1, _worker.Status.ConsecutiveFailures);
+        Assert.Equal(WorkerStatus.ErrorPrefix + nameof(InvalidOperationException), _worker.Status.LastStatus);
+        Assert.Null(_worker.Status.RunStartedAt);
+    }
+
+    // A queued request skipped while a scheduled run is in progress must not hide that run on the Status page.
+    [Fact]
+    public async Task AQueuedRunSkippedDuringAScheduledRunKeepsItActive()
+    {
+        _h.NewWatch();
+        var inWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _h.Shoko.OnWriteAsync = async _ =>
+        {
+            inWrite.TrySetResult();
+            await release.Task;
+        };
+        var apply = Apply().Execute(new Reports(), Ct);
+        await inWrite.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        _h.Config.PlexToken = "";
+        await _worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+
+        Assert.Equal(WorkerStatus.NotConfigured, _worker.Status.LastStatus);
+        Assert.Equal(RunSources.ScheduledAction, _worker.Status.ActiveSource);
+        Assert.NotNull(_worker.Status.RunStartedAt);
+
+        release.SetResult();
+        await apply.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        Assert.Null(_worker.Status.RunStartedAt);
     }
 }

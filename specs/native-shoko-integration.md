@@ -68,20 +68,26 @@ top navigation. The `to` value is checked against a fixed list of keys and never
 
 Task 1
 
-1. `ApplyChangesAction(ReconcileRunner runner, IReconcileSettings settings)` and `PreviewChangesAction` (same
+1. `ApplyChangesAction(ReconcileWorker worker, IReconcileSettings settings)` and `PreviewChangesAction` (same
    constructor) are public sealed classes implementing `IScheduledAction`.
 2. `Category` is `ActionCategory.PluginInferred`; `DefaultTriggers` is empty, `MinimumInterval` is null and
    `ScheduleCountsManualRuns` is false.
 3. `Validate` returns `new ActionValidationResult("Link Plex and choose at least one library on the plugin's Status
    page first.")` when `PlexToken` or `PlexSections` is empty, and null otherwise.
 4. `Execute(progress, token)` calls `progress.Report(0)`, then
-   `await runner.RunAsync(apply, ct: token, source: RunSources.ScheduledAction)`, then `progress.Report(100)`.
+   `await worker.RunAndRecordAsync(apply, RunScope.Full, RunSources.ScheduledAction, token)`, then
+   `progress.Report(100)`. `RunAndRecordAsync` is the same path the worker's queue uses: it marks the run active,
+   calls `runner.RunAsync` and records the result, status and failure count in `WorkerStatus`, so the Status page,
+   its auto-refresh and healthz see scheduled runs. A run that throws is recorded and the exception still reaches
+   Shoko. An Unavailable snapshot is recorded as a failure and then fails the job.
 5. Tests: `ScheduledActions_ArePublicConcreteAndKeepTheirTypeNames`, `NoScheduledAction_HasAPublicSettableProperty`,
    `NoScheduledAction_IsAlsoAnExecutableAction`, `ScheduledActions_OnlyRunByHand`, `Apply_AsksFirst`,
    `Preview_DoesNotAsk`, `Validate_RefusesWhenNotLinked`, `Validate_RefusesWithNoLibrary`,
    `Validate_AllowsWhenConfigured`, `Apply_RunsWithApplyTrueAndSourceScheduledAction`, `Preview_RunsWithApplyFalse`,
    `Execute_ReportsZeroThenHundred`, `Apply_WaitsForARunInProgress` (holds the runner gate with a blocked run in
-   `RunnerHarness` and asserts Apply finishes only after it), `Execute_PassesTheTokenToTheRunner`.
+   `RunnerHarness` and asserts Apply finishes only after it), `Execute_PassesTheTokenToTheRunner`,
+   `Execute_RecordsTheRunInTheWorkerStatus`, `Execute_CountsAFailedScheduledRun`, `Execute_IsReportedAsActiveWhileItRuns`,
+   `Execute_ARunThatThrowsIsCountedAndStillFailsTheJob`, `AQueuedRunSkippedDuringAScheduledRunKeepsItActive`.
 6. A shutdown during Apply reaches `RunAsync` through the token, so remaining writes are skipped as
    `skipped/shutdown`. The source string is snake_case like the existing `RunSources` (`shoko_event`,
    `plex_webhook`).

@@ -14,10 +14,11 @@ namespace Shoko.Plugin.PlexReconciler.Actions;
 /// Shoko never lists it.
 /// </summary>
 /// <remarks>
-/// Manual only: <c>PollMinutes</c> stays the automatic schedule. A run waits on the runner's gate when a poll or
-/// webhook run is in progress, so nothing is written twice.
+/// Manual only: <c>PollMinutes</c> stays the automatic schedule. A run goes through the worker, so the Status page,
+/// its refresh and healthz see it, and waits its turn when a poll or webhook run is in progress, so nothing is
+/// written twice.
 /// </remarks>
-public abstract class ReconcileScheduledAction(ReconcileRunner runner, IReconcileSettings settings, bool apply) : IScheduledAction
+public abstract class ReconcileScheduledAction(ReconcileWorker worker, IReconcileSettings settings, bool apply) : IScheduledAction
 {
     public abstract string Name { get; }
 
@@ -46,7 +47,7 @@ public abstract class ReconcileScheduledAction(ReconcileRunner runner, IReconcil
     public async Task Execute(IProgress<decimal> progress, CancellationToken token)
     {
         progress.Report(0);
-        var result = await runner.RunAsync(apply, ct: token, source: RunSources.ScheduledAction);
+        var result = await worker.RunAndRecordAsync(apply, RunScope.Full, RunSources.ScheduledAction, token);
         if (result.Snapshot == SnapshotState.Unavailable)
         {
             // The run returned normally but did nothing; throwing makes Shoko's queue show the job as failed.
@@ -59,8 +60,8 @@ public abstract class ReconcileScheduledAction(ReconcileRunner runner, IReconcil
 }
 
 /// <summary>Marks items played on Plex and files watched on AniDB, as an apply run does.</summary>
-public sealed class ApplyChangesAction(ReconcileRunner runner, IReconcileSettings settings)
-    : ReconcileScheduledAction(runner, settings, apply: true)
+public sealed class ApplyChangesAction(ReconcileWorker worker, IReconcileSettings settings)
+    : ReconcileScheduledAction(worker, settings, apply: true)
 {
     public override string Name => "Apply Plex and AniDB changes";
 
@@ -74,8 +75,8 @@ public sealed class ApplyChangesAction(ReconcileRunner runner, IReconcileSetting
 }
 
 /// <summary>Plans the same changes as Apply and writes nothing.</summary>
-public sealed class PreviewChangesAction(ReconcileRunner runner, IReconcileSettings settings)
-    : ReconcileScheduledAction(runner, settings, apply: false)
+public sealed class PreviewChangesAction(ReconcileWorker worker, IReconcileSettings settings)
+    : ReconcileScheduledAction(worker, settings, apply: false)
 {
     public override string Name => "Preview Plex and AniDB changes";
 

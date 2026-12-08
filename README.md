@@ -48,7 +48,7 @@ Under Settings > Scheduled Actions, Shoko lists two actions for this plugin:
 - "Apply Plex and AniDB changes" plans and writes. It asks you to confirm first.
 - "Preview Plex and AniDB changes" is a dry run and writes nothing.
 
-Both are manual only: they never run on a timer (automatic runs use the poll interval below) and they show up in the Runs page with the source `scheduled_action`. If Plex isn't linked or no library is chosen, the run is refused and says why. A run that can't read Shoko's data is marked failed in the Scheduled Actions list. The Status page has the same Dry run and Apply buttons.
+Both are manual only: they never run on a timer (automatic runs use the poll interval below) and they show up in the Runs page with the source `scheduled_action`. While one runs, the Status page shows it as the current run, and its result counts in Last run and in the failed-run count `/pxar/healthz` reports, like any other run. If Plex isn't linked or no library is chosen, the run is refused and says why. A run that can't read Shoko's data is marked failed in the Scheduled Actions list. The Status page has the same Dry run and Apply buttons.
 
 ## Settings
 

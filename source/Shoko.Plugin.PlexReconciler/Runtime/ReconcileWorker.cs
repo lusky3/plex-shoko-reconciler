@@ -48,6 +48,9 @@ public sealed class ReconcileWorker(
     private readonly SemaphoreSlim _signal = new(0);
     private bool _completed;
 
+    /// <summary>Held for the whole of <see cref="RunAndRecordAsync"/>, so the active-run fields describe one run.</summary>
+    private readonly SemaphoreSlim _runTurn = new(1, 1);
+
     private WorkerStatus _status = WorkerStatus.Initial;
 
     /// <summary>One consistent snapshot of the health fields; safe to read from any thread.</summary>
@@ -305,7 +308,7 @@ public sealed class ReconcileWorker(
         catch (Exception ex)
         {
             var type = ex.GetType().Name;
-            Finish(null, WorkerStatus.ErrorPrefix + type, SettingsUnreadable(type), failed: true);
+            Finish(null, WorkerStatus.ErrorPrefix + type, SettingsUnreadable(type), failed: true, endsRun: false);
             logger.LogError(ex, "run from {Source} not started: the plugin settings could not be loaded", request.Source);
             return;
         }
@@ -313,17 +316,58 @@ public sealed class ReconcileWorker(
         {
             var what = "Not configured: missing " + string.Join(", ", missing);
             logger.LogInformation("run from {Source} skipped. {Reason}", request.Source, what);
-            Finish(null, WorkerStatus.NotConfigured, what, failed: false);
+            Finish(null, WorkerStatus.NotConfigured, what, failed: false, endsRun: false);
             return;
         }
 
         var scope = IsFullRun(request)
             ? RunScope.Full
             : new RunScope(RatingKeys: new HashSet<string>(request.RatingKeys!, StringComparer.Ordinal));
-        Update(s => s with { RunStartedAt = _clock.GetUtcNow(), ActiveApply = request.Apply, ActiveSource = request.Source });
         try
         {
-            var result = await runner.RunAsync(request.Apply, scope: scope, ct: ct, source: request.Source).ConfigureAwait(false);
+            await RunAndRecordAsync(request.Apply, scope, request.Source, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "run from {Source} failed", request.Source);
+        }
+    }
+
+    /// <summary>
+    /// Runs the runner once and records it in <see cref="Status"/>: active while it runs, then its result, status and
+    /// failure count. The queue's runs and Shoko's scheduled actions both come here, so the Status page, its refresh
+    /// and healthz see every run. Runs take turns, so one run's end never clears another's active state. A thrown
+    /// exception is recorded and then rethrown.
+    /// </summary>
+    public async Task<RunResult> RunAndRecordAsync(bool apply, RunScope scope, string? source, CancellationToken ct)
+    {
+        await _runTurn.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            Update(s => s with { RunStartedAt = _clock.GetUtcNow(), ActiveApply = apply, ActiveSource = source });
+            RunResult result;
+            try
+            {
+                result = await runner.RunAsync(apply, scope: scope, ct: ct, source: source).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                Update(s => s with { RunStartedAt = null, ActiveApply = null, ActiveSource = null });
+                throw;
+            }
+            catch (Exception ex)
+            {
+                var type = ex.GetType().Name;
+                // Only these exception types promise a message without secrets or paths.
+                var safe = ex is PlexException or ShokoException or LedgerUnavailableException;
+                Finish(null, WorkerStatus.ErrorPrefix + type, safe ? ex.Message : type, failed: true, (ex as PlexException)?.Kind);
+                throw;
+            }
+
             var failedWrites = result.Counts.GetValueOrDefault("failed");
             if (result.Snapshot == SnapshotState.Unavailable)
                 Finish(result, WorkerStatus.SnapshotUnavailable, result.Detail.Length > 0 ? result.Detail : "The MyList snapshot is unavailable", failed: true);
@@ -333,19 +377,11 @@ public sealed class ReconcileWorker(
                 Finish(result, WorkerStatus.Failed, $"{failedWrites} write(s) failed; the run report has the details", failed: true);
             else
                 Finish(result, WorkerStatus.Ok, null, failed: false);
+            return result;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        finally
         {
-            Update(s => s with { RunStartedAt = null, ActiveApply = null, ActiveSource = null });
-            throw;
-        }
-        catch (Exception ex)
-        {
-            var type = ex.GetType().Name;
-            // Only these exception types promise a message without secrets or paths.
-            var safe = ex is PlexException or ShokoException or LedgerUnavailableException;
-            Finish(null, WorkerStatus.ErrorPrefix + type, safe ? ex.Message : type, failed: true, (ex as PlexException)?.Kind);
-            logger.LogError(ex, "run from {Source} failed", request.Source);
+            _runTurn.Release();
         }
     }
 
@@ -356,8 +392,13 @@ public sealed class ReconcileWorker(
             + "Repair or delete the row in the ledger database, then run again.";
     }
 
-    /// <summary>Records the end of one attempt as a whole, so the time, result and status always describe the same run.</summary>
-    private void Finish(RunResult? result, string status, string? error, bool failed, PlexFailureKind? plexFailure = null)
+    /// <summary>
+    /// Records the end of one attempt as a whole, so the time, result and status always describe the same run. An
+    /// attempt that never started a run (<paramref name="endsRun"/> false) leaves the active-run fields alone: a
+    /// scheduled action's run may be in progress.
+    /// </summary>
+    private void Finish(
+        RunResult? result, string status, string? error, bool failed, PlexFailureKind? plexFailure = null, bool endsRun = true)
     {
         var now = _clock.GetUtcNow();
         Update(s => s with
@@ -369,9 +410,9 @@ public sealed class ReconcileWorker(
             LastError = error,
             LastPlexFailure = plexFailure,
             Heartbeat = now,
-            RunStartedAt = null,
-            ActiveApply = null,
-            ActiveSource = null,
+            RunStartedAt = endsRun ? null : s.RunStartedAt,
+            ActiveApply = endsRun ? null : s.ActiveApply,
+            ActiveSource = endsRun ? null : s.ActiveSource,
         });
     }
 }
