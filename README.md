@@ -21,9 +21,9 @@ The plugin writes to Shoko, not to AniDB directly: it saves the file's watch dat
 
 ## Install
 
-No release has been published yet (`manifest.json` has an empty `releases` list), so for now you build the plugin yourself. See [Build and test](#build-and-test).
+The first release candidate, [v0.1.0-rc.1](https://github.com/lusky3/plex-shoko-reconciler/releases/tag/v0.1.0-rc.1), is a pre-release and has not yet been tried on a real Shoko server. Download `PlexAniDBReconciler-v0.1.0-rc.1-any.zip` from it, unpack it into Shoko's plugins folder and restart Shoko: plugins register their services when the server starts. You can check the zip against `SHA256SUMS.txt` from the same release.
 
-Once a release exists, the release workflow attaches a zip per runtime to the GitHub release (named `<name>-<tag>-<runtime>.zip`) and commits the updated `manifest.json` to the `metadata` branch. Unpack the zip into Shoko's plugins folder and restart Shoko: plugins register their services when the server starts.
+Each release attaches a zip per runtime (named `<name>-<tag>-<runtime>.zip`) and `SHA256SUMS.txt`, and the release workflow commits the updated `manifest.json` to the `metadata` branch. The `manifest.json` on `main` keeps an empty `releases` list; the real one lives on `metadata`. A GitHub pre-release goes to the `Dev` channel and a full release to `Stable`. You can also build the plugin yourself; see [Build and test](#build-and-test).
 
 To get a zip without publishing a release, run the Release workflow by hand with a tag. A manual run builds the package and uploads it as a workflow artifact only.
 
