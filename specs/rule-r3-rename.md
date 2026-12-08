@@ -9,7 +9,7 @@ The rules were R1, R2, R2b and R4. The numbering came from PXAR, the standalone 
 - The rule is called R3 wherever a user or new data sees it: the `Rule` enum and its wire string, report CSVs, the ledger rows the plugin writes, run summaries, the web pages and their labels, log messages, doc comments, tests, `README.md` and `SPEC.md`. R1, R2 and R4 keep their names.
 - The new name applies from `0.1.0-rc.6`.
 
-Out of scope: the setting key `R2bPolicy` (property, enum type and the legacy-key migration in `Config/ReconcileRules.cs`). It is stored in Shoko's rules file and renaming it would need another migration. Its label is already "Re-watch rule". Historical specs (`specs/audit-*`, `specs/phase-*`) keep the old name because they record the past.
+Out of scope: the setting key `R2bPolicy` (property, enum type and the legacy-key migration in `Config/ReconcileRules.cs`). It is stored in Shoko's rules file and renaming it would need another migration. Its label is already "Re-watch of a newer release". Historical specs (`specs/audit-*`, `specs/phase-*`) keep the old name because they record the past.
 
 ## Compatibility
 

@@ -185,7 +185,7 @@ Freshness. Shoko exposes no time at which the MyList was fetched, so the plugin 
 
 ### 5.3 Decision engine (`ReconcilePlanner`)
 
-The planner is pure: no I/O, no clock, no logging. Its inputs are the Plex items, the play history per rating key, a `PathMatcher`, the `MyListIndex`, the R3 policy, the freshness flag, and two things from the ledger: the rating keys the plugin has marked played, and the file watches it has already applied (the snapshot may not show those yet).
+The planner is pure: no I/O, no clock, no logging. Its inputs are the Plex items, the play history per rating key, a `PathMatcher`, the `MyListIndex`, the re-watch policy (`R2bPolicy`), the freshness flag, and two things from the ledger: the rating keys the plugin has marked played, and the file watches it has already applied (the snapshot may not show those yet).
 
 Per Plex item, the first check that applies decides:
 

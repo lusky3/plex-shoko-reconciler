@@ -314,6 +314,15 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         new Outcome(Act(Rule.R2, "new_watch", "rkGamma", ActionKind.SetFileWatched), Status.Applied),
         new Outcome(Act(Rule.R4, "other_reason", "rkDelta"), Status.Skipped));
 
+    [Fact]
+    public async Task TheRuleFilterSelectsR3WhenTheUrlSaysTheOldNameR2b()
+    {
+        PublishFilterRun();
+        var page = await Get($"/pxar/runs/{RunA}?rule=R2b");
+        Assert.Contains("<option value=\"R3\" selected>R3</option>", page);
+        Assert.DoesNotContain("value=\"R2b\"", page);
+    }
+
     [Theory]
     [InlineData("rule=R4", new[] { "rkAlpha", "rkDelta" })]
     [InlineData("status=applied", new[] { "rkGamma" })]
