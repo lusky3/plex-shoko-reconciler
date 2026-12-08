@@ -43,6 +43,6 @@ stylesheet asks for Sora and falls back to the system UI font), a light theme (S
 
 In `PxarUiEndpointsTests` and `PxarSessionTests`: the stylesheet declares the dark scheme, the theme's colors and
 focus and reduced-motion rules and has no `transition: all`, `outline: none` or `prefers-color-scheme`; every page has
-the skip link before the navigation and `<main id="main">`; the action group is a `<div>`; the Plex tile turns to
+the skip link before `<main id="main">`; the action group is a `<div>`; the Plex tile turns to
 "needs attention" when Plex rejects the token; single-question pages are cards; the sign-in page is dark and its
 message is a polite live region.
