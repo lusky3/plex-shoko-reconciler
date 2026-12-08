@@ -31,17 +31,26 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
 
     public string Name => "Plex AniDB Reconciler";
 
-    /// <summary>The embedded admin UI (<see cref="PxarUiEndpoints"/>), offered to Shoko admins.</summary>
+    /// <summary>
+    /// The embedded admin UI (<see cref="PxarUiEndpoints"/>), offered to Shoko admins as one sidebar entry per page.
+    /// The addresses differ by <c>?to=</c> because Shoko de-duplicates pages by name and by address; the sign-in page
+    /// sends each on to its own page.
+    /// </summary>
     public IReadOnlyList<PluginPage> GetPages() =>
     [
-        new PluginPage
-        {
-            Name = "Plex AniDB Reconciler",
-            Url = PxarSessionEndpoints.PagePath,
-            CanEmbed = true,
-            Visibility = PluginPageVisibility.Admin,
-        },
+        Page("Status", "status"),
+        Page("Runs", "runs"),
+        Page("Reported", "reported"),
+        Page("Ledger", "ledger"),
     ];
+
+    private static PluginPage Page(string name, string to) => new()
+    {
+        Name = name,
+        Url = PxarSessionEndpoints.PagePath + "?to=" + to,
+        CanEmbed = true,
+        Visibility = PluginPageVisibility.Admin,
+    };
 
     public static void RegisterServices(IServiceCollection services, IApplicationPaths applicationPaths)
     {

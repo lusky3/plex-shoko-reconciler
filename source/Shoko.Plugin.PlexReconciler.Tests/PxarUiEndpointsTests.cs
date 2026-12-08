@@ -660,36 +660,48 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     // ---- layout, accessibility and naming --------------------------------------------------------------------
 
     [Theory]
-    [InlineData("/pxar", "Status", "page")]
-    [InlineData("/pxar/run/apply", "Status", "true")]
-    [InlineData("/pxar/link/servers", "Status", "true")]
-    [InlineData("/pxar/link/sections", "Status", "true")]
-    [InlineData("/pxar/link/unlink", "Status", "true")]
-    [InlineData("/pxar/runs", "Runs", "page")]
-    [InlineData("/pxar/runs/" + RunA, "Runs", "true")]
-    [InlineData("/pxar/reported", "Reported", "page")]
-    [InlineData("/pxar/ledger", "Ledger", "page")]
-    public async Task EveryPageHasLandmarksATitleAndMarksWhereItIs(string url, string section, string current)
+    [InlineData("/pxar")]
+    [InlineData("/pxar/run/apply")]
+    [InlineData("/pxar/link/servers")]
+    [InlineData("/pxar/link/sections")]
+    [InlineData("/pxar/link/unlink")]
+    [InlineData("/pxar/runs")]
+    [InlineData("/pxar/runs/" + RunA)]
+    [InlineData("/pxar/reported")]
+    [InlineData("/pxar/ledger")]
+    public async Task EveryPageHasLandmarksATitleAndAHeading(string url)
     {
         Publish(RunA, true, "ok");
         var page = await Get(url);
-        Assert.Contains("<nav aria-label=\"Plex AniDB Reconciler\">", page);
         Assert.Contains("<main id=\"main\">", page);
         Assert.Contains("</main>", page);
         Assert.Contains(" - Plex AniDB Reconciler</title>", page);
-        Assert.Contains($" aria-current=\"{current}\">{section}</a>", page);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(page, "aria-current="));
+        Assert.Contains("<h1>", page);
         Assert.DoesNotContain("<th>", page);
         Assert.DoesNotContain("<th scope=\"col\"></th>", page);
     }
 
     [Fact]
-    public async Task ErrorPagesNameTheirSection()
+    public async Task Layout_HasNoTopNavigation()
+    {
+        Publish(RunA, true, "ok");
+        foreach (var url in new[] { "/pxar", "/pxar/runs", "/pxar/runs/" + RunA, "/pxar/reported", "/pxar/ledger", "/pxar/link/servers" })
+        {
+            var page = await Get(url);
+            Assert.DoesNotContain("<nav", page);
+            Assert.DoesNotContain("<header", page);
+            Assert.DoesNotContain("topnav", page);
+            Assert.DoesNotContain("aria-current=", page);
+        }
+    }
+
+    [Fact]
+    public async Task ErrorPagesKeepTheirInPageLinks()
     {
         var notFound = await Body(await Send(HttpMethod.Get, "/pxar/runs/nope"));
-        Assert.Contains(" aria-current=\"true\">Runs</a>", notFound);
+        Assert.Contains("<a href=\"/pxar\">Back to status</a>", notFound);
         var badRun = await Body(await Post("/pxar/run?apply=maybe"));
-        Assert.Contains(" aria-current=\"true\">Status</a>", badRun);
+        Assert.Contains("<a href=\"/pxar\">Back to status</a>", badRun);
     }
 
     [Fact]
@@ -703,7 +715,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("--primary:#44a3ff", page);
         Assert.Contains("--panel:#2c333e", page);
         Assert.DoesNotContain("prefers-color-scheme", page);
-        Assert.Contains("[aria-current]{", page);
+        Assert.DoesNotContain(".topnav", page);
         Assert.Contains(":focus-visible{outline:", page);
         Assert.Contains(".bad{color:", page);
         Assert.Contains(".ok{color:", page);
@@ -721,7 +733,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
             var page = await Get(url);
             Assert.Contains("<a class=\"skip\" href=\"#main\">Skip to content</a>", page);
             Assert.Contains("<main id=\"main\">", page);
-            Assert.True(page.IndexOf("class=\"skip\"", StringComparison.Ordinal) < page.IndexOf("<nav", StringComparison.Ordinal), url);
+            Assert.True(page.IndexOf("class=\"skip\"", StringComparison.Ordinal) < page.IndexOf("<main", StringComparison.Ordinal), url);
         }
     }
 

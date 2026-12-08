@@ -185,13 +185,14 @@ public sealed class PlexReconcilerConfigTests
     }
 
     [Fact]
-    public void PluginExposesTheSingleAdminPage()
+    public void PluginExposesOneDistinctAdminPagePerView()
     {
-        var page = Assert.Single(new Plugin().GetPages());
-        Assert.Equal(new Plugin().Name, page.Name);
-        Assert.Equal("Plex AniDB Reconciler", page.Name);
-        Assert.Equal("/pxar/session", page.Url);
-        Assert.True(page.CanEmbed);
-        Assert.Equal(PluginPageVisibility.Admin, page.Visibility);
+        var pages = new Plugin().GetPages();
+        // Shoko de-duplicates pages by name and by address, so each must be unique to keep all four in the sidebar.
+        Assert.Equal(pages.Count, pages.Select(p => p.Name).Distinct().Count());
+        Assert.Equal(pages.Count, pages.Select(p => p.Url).Distinct().Count());
+        Assert.All(pages, p => Assert.StartsWith("/pxar/session?to=", p.Url, StringComparison.Ordinal));
+        Assert.All(pages, p => Assert.True(p.CanEmbed));
+        Assert.All(pages, p => Assert.Equal(PluginPageVisibility.Admin, p.Visibility));
     }
 }

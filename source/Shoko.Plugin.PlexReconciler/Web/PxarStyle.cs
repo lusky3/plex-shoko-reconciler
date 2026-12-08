@@ -19,7 +19,7 @@ public static partial class PxarStyle
         --page:#282e38;--panel:#2c333e;--panel-alt:#282e38;--border:#21242b;--input:#1e2027;--thead:#22262f;
         --text:#cfd8e3;--muted:#9eabbd;--primary:#44a3ff;--primary-hover:#64b3ff;--on-accent:#010f1c;
         --ok:#10c469;--warn:#f9c851;--bad:#ff6c6c;--bad-hover:#fa7676;--other:#b981ff;
-        --nav:#353d4a;--item:#85c3ff1a;--item-hover:#bacfe41a;--item-text:#a9d5ff;
+        --item:#85c3ff1a;--item-hover:#bacfe41a;--item-text:#a9d5ff;
         --secondary:#353d4a;--secondary-border:#282c34;--secondary-hover:#404a59;--selected:#283654;
         --radius:.5rem;--radius-lg:.75rem;--shadow:0 4px 4px #00000040;
         --font:Sora,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
@@ -45,14 +45,6 @@ public static partial class PxarStyle
 
         .skip{position:absolute;left:.75rem;top:-4rem;z-index:10;padding:.5rem 1rem;border-radius:var(--radius);background:var(--primary);color:var(--on-accent);font-weight:500;text-decoration:none}
         .skip:focus-visible{top:.75rem}
-
-        .topnav{position:sticky;top:0;z-index:5;background:var(--nav);border-bottom:1px solid var(--border);box-shadow:var(--shadow)}
-        .bar{max-width:80rem;margin:0 auto;padding:.5rem 1rem;display:flex;flex-wrap:wrap;align-items:center;gap:.25rem 1.5rem}
-        .brand{font-weight:600;color:var(--text);letter-spacing:.01em}
-        .topnav nav{display:flex;flex-wrap:wrap;gap:.25rem}
-        .topnav nav a{padding:.4rem .85rem;border-radius:var(--radius);color:var(--item-text);text-decoration:none;font-weight:500;transition:background-color .15s,color .15s}
-        .topnav nav a:hover{background:var(--item-hover);color:var(--text)}
-        .topnav nav a[aria-current]{background:var(--item);color:var(--primary)}
 
         main{max-width:80rem;margin:0 auto;padding:1.5rem 1rem 3rem;padding-left:max(1rem,env(safe-area-inset-left));padding-right:max(1rem,env(safe-area-inset-right))}
 

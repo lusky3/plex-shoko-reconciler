@@ -22,14 +22,6 @@ public static class PxarHtmlRenderer
     /// <summary>How often the status page reloads while a run is active or waiting.</summary>
     public const int RefreshSeconds = 10;
 
-    private static readonly (NavPage Page, string Path, string Label)[] Nav =
-    [
-        (NavPage.Status, "/pxar", "Status"),
-        (NavPage.Runs, "/pxar/runs", "Runs"),
-        (NavPage.Reported, "/pxar/reported", "Reported"),
-        (NavPage.Ledger, "/pxar/ledger", "Ledger"),
-    ];
-
     private static readonly Markup BackToStatus = Raw("<a href=\"/pxar\">Back to status</a>");
     private static readonly Markup Cancel = Raw("<a href=\"/pxar\">Cancel</a>");
 
@@ -76,13 +68,13 @@ public static class PxarHtmlRenderer
 
     // ---- page parts ----------------------------------------------------------------------------------------------
 
-    /// <param name="section">The navigation entry the page is, or belongs to.</param>
-    /// <param name="isSectionPage">True for the navigation entry's own page, false for a page under it.</param>
+    /// <remarks>
+    /// No top navigation: Shoko's sidebar has one entry per page (<see cref="Plugin.GetPages"/>). <paramref name="section"/>
+    /// and <paramref name="isSectionPage"/> only say which of those entries the page belongs to.
+    /// </remarks>
     /// <param name="refresh">Reload the status page every <see cref="RefreshSeconds"/> seconds.</param>
     public static string Layout(string title, string body, NavPage section, bool isSectionPage = false, bool refresh = false)
     {
-        var nav = string.Concat(Nav.Select(n =>
-            $"<a href=\"{E(n.Path)}\"{(n.Page == section ? $" aria-current=\"{(isSectionPage ? "page" : "true")}\"" : "")}>{E(n.Label)}</a>"));
         // The target drops the query, so a "queued" notice is not repeated on every reload.
         var meta = refresh
             ? $"<meta http-equiv=\"refresh\" content=\"{RefreshSeconds.ToString(CultureInfo.InvariantCulture)};url=/pxar\">"
@@ -92,8 +84,7 @@ public static class PxarHtmlRenderer
             + $"<meta name=\"color-scheme\" content=\"dark\"><meta name=\"theme-color\" content=\"{PxarStyle.PageColor}\">" + meta
             + $"<title>{E(title)} - {ProductName}</title><style>{PxarStyle.Css}</style></head><body>"
             + "<a class=\"skip\" href=\"#main\">Skip to content</a>"
-            + $"<header class=\"topnav\"><div class=\"bar\"><span class=\"brand\" translate=\"no\">{ProductName}</span>"
-            + $"<nav aria-label=\"{ProductName}\">{nav}</nav></div></header><main id=\"main\">{body}</main></body></html>\n";
+            + $"<main id=\"main\">{body}</main></body></html>\n";
     }
 
     /// <summary>A card for a page that asks one thing: a confirmation, a message, a short form.</summary>

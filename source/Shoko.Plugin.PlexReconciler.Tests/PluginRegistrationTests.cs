@@ -5,6 +5,7 @@ using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Config.Services;
 using Shoko.Abstractions.Metadata.Anidb.Services;
 using Shoko.Abstractions.Plugin;
+using Shoko.Abstractions.Plugin.Enums;
 using Shoko.Abstractions.User.Events;
 using Shoko.Abstractions.User.Services;
 using Shoko.Abstractions.Video.Services;
@@ -82,6 +83,19 @@ public sealed class PluginRegistrationTests : IDisposable
     [Theory]
     [MemberData(nameof(RegisteredServices))]
     public void EveryRegisteredServiceResolves(Type service) => Assert.NotNull(_provider.GetRequiredService(service));
+
+    [Fact]
+    public void Pages_AreStatusRunsReportedLedger()
+    {
+        var pages = new Plugin().GetPages();
+
+        Assert.Equal(["Status", "Runs", "Reported", "Ledger"], pages.Select(p => p.Name));
+        Assert.Equal(
+            ["/pxar/session?to=status", "/pxar/session?to=runs", "/pxar/session?to=reported", "/pxar/session?to=ledger"],
+            pages.Select(p => p.Url));
+        Assert.All(pages, p => Assert.True(p.CanEmbed));
+        Assert.All(pages, p => Assert.Equal(PluginPageVisibility.Admin, p.Visibility));
+    }
 
     [Fact]
     public void TheHostedServiceIsTheWorkerTheRoutesUse() =>
