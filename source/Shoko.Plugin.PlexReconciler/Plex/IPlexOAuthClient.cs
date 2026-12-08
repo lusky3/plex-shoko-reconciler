@@ -1,7 +1,18 @@
 namespace Shoko.Plugin.PlexReconciler.Plex;
 
 /// <summary>A started plex.tv PIN: the user opens <paramref name="AuthUrl"/> and approves <paramref name="Code"/>.</summary>
-public sealed record PlexPin(long PinId, string Code, string AuthUrl);
+public sealed record PlexPin(long PinId, string Code, string AuthUrl)
+{
+    /// <summary>When plex.tv says the PIN stops working; <c>null</c> when it did not say.</summary>
+    public DateTimeOffset? ExpiresAt { get; init; }
+
+    /// <summary>How long plex.tv said the PIN works, counted from when it was started; <c>null</c> when it did not say.</summary>
+    public TimeSpan? ExpiresIn { get; init; }
+}
+
+/// <summary>plex.tv no longer knows the PIN: it expired or was never approved in time. A new PIN is needed.</summary>
+public sealed class PlexPinExpiredException(string message, Exception? inner = null)
+    : PlexException(message, inner, statusCode: 404);
 
 /// <summary>One address a Plex server answers on.</summary>
 public sealed record PlexServerConnection(string Uri, bool Local);
@@ -15,7 +26,9 @@ public interface IPlexOAuthClient
     Task<PlexPin> StartPinAsync(string clientId, CancellationToken ct = default);
 
     /// <summary>The auth token once the user approved the PIN; <c>null</c> while it is still pending.</summary>
+    /// <exception cref="PlexPinExpiredException">plex.tv no longer knows the PIN.</exception>
     Task<string?> PollPinAsync(long pinId, string clientId, CancellationToken ct = default);
 
+    /// <summary>The Plex Media Servers the account owns. Servers shared by other accounts are left out.</summary>
     Task<IReadOnlyList<PlexServer>> GetResourcesAsync(string token, string clientId, CancellationToken ct = default);
 }

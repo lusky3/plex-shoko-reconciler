@@ -92,6 +92,20 @@ public sealed class ShokoAdapterTests
         Assert.False(snapshot.Fresh);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(26)]
+    [InlineData(int.MaxValue)]
+    public async Task NonEmptyMyListIsFreshWhateverTheMaxAge(int maxAgeHours)
+    {
+        // Shoko exposes no fetch time, so the age is unknown; an absurd setting must not overflow and fail the run
+        _config.SnapshotMaxAgeHours = maxAgeHours;
+        var mylist = Mylist(new MylistEntry { FileID = 123, EpisodeID = 50, AnimeID = 7 });
+        var snapshot = await Reader(mylist, new Mock<IVideoService>()).ReadAsync(TestContext.Current.CancellationToken);
+        Assert.True(snapshot.Fresh);
+        Assert.Equal(Now, snapshot.FetchedAt);
+    }
+
     [Fact]
     public async Task MyListFailureBecomesShokoException()
     {

@@ -1,0 +1,119 @@
+using Shoko.Plugin.PlexReconciler.Domain;
+
+namespace Shoko.Plugin.PlexReconciler.Web;
+
+/// <summary>What the pages call a wire value, and one line on what it means.</summary>
+public sealed record Label(string Name, string Description);
+
+/// <summary>
+/// Words for the wire values of reports, run meta files and the ledger. The wire values themselves stay in CSV, JSON
+/// and URLs; the pages show these beside them.
+/// </summary>
+public static class PxarLabels
+{
+    public const string DryRun = "Dry run";
+    public const string Apply = "Apply";
+
+    public static readonly IReadOnlyList<(string Rule, string Description)> Rules =
+    [
+        ("R1", "Watched on AniDB. Will be marked played in Plex."),
+        ("R2", "Watched in Plex. Will be recorded on the Shoko file."),
+        ("R2b", "A re-watch of a different release."),
+        ("R4", "Could not be decided. Reported only."),
+    ];
+
+    /// <summary>In the order the pages list them.</summary>
+    public static readonly IReadOnlyList<(string Wire, Label Label)> Statuses =
+    [
+        (Status.Applied.Value(), new Label("Applied", "The change was made.")),
+        (Status.Failed.Value(), new Label("Failed", "The change was tried and did not succeed. The detail says why.")),
+        (Status.DryRun.Value(), new Label(DryRun, "Nothing was changed. An apply run would make this change.")),
+        (Status.Reported.Value(), new Label("Reported", "Needs your attention. Nothing was changed.")),
+        (Status.Capped.Value(), new Label("Held back", "Over the Max writes per run setting. A later run makes the change.")),
+        (Status.Skipped.Value(), new Label("Skipped", "Not written in this run. The detail says why.")),
+        (Status.SkippedLedger.Value(), new Label("Already done", "The ledger shows this plugin already made the change.")),
+    ];
+
+    private static readonly Dictionary<string, Label> StatusLabels =
+        Statuses.ToDictionary(s => s.Wire, s => s.Label, StringComparer.Ordinal);
+
+    private static readonly Dictionary<string, Label> ReasonLabels = new(StringComparer.Ordinal)
+    {
+        [Reasons.NoShokoMatch] = new("No Shoko file at this path",
+            "Shoko has no file at the path Plex reports. If Plex and Shoko see the files under different folders, set the Path map setting."),
+        [Reasons.AmbiguousPath] = new("Path matches several Shoko files",
+            "The Plex path matches more than one Shoko file, so none was chosen. A more specific Path map entry can settle it."),
+        [Reasons.FallbackMatch] = new("Matched by folder and file name only",
+            "Only the folder and file name match a Shoko file. That can be another show's episode of the same name, so nothing is written. Check the Path map setting."),
+        [Reasons.Unrecognised] = new("Not recognised by AniDB", "Shoko has the file but AniDB has not identified it."),
+        [Reasons.ManualLink] = new("Linked by hand", "The file was linked to its episode by hand in Shoko, so AniDB has no file to mark."),
+        [Reasons.NoEpisodes] = new("No episode linked", "Shoko has no episode for this file."),
+        [Reasons.EidMismatch] = new("AniDB and Shoko disagree", "AniDB and Shoko link the file to different episodes, so nothing is written for it."),
+        [Reasons.MultiVersion] = new("Several files in one Plex item", "The Plex item combines several files, so a play cannot be tied to one of them."),
+        [Reasons.NotInSnapshot] = new("Not in the MyList", "The file is not in the AniDB MyList that Shoko holds."),
+        [Reasons.PartialEpisode] = new("Part of an episode", "The file covers only part of an episode, so one play does not mean the episode was watched."),
+        [Reasons.PlexMarkedByReconciler] = new("Marked played by this plugin",
+            "Plex shows the item as played because this plugin marked it. That is not a watch of this file, so no date goes to AniDB."),
+        [Reasons.NoDate] = new("No watch date in Plex", "Plex shows the item as played but has no date for it."),
+        [Reasons.UnknownFileAge] = new("File import date unknown", "Shoko does not know when it imported the file, so a Plex date cannot be tied to it."),
+        [Reasons.PredatesFile] = new("Watched before the file existed", "The Plex watch date is older than the file in Shoko, so it was a watch of another file."),
+        [Reasons.StaleSnapshot] = new("MyList stale or empty", "The watch date is held back until the MyList is available. Run 'Sync MyList' in Shoko."),
+        [Reasons.IgnorePolicy] = new("Re-watch ignored by setting", "The 'Re-watch of a newer release' setting is Ignore."),
+        [Reasons.NoPlayback] = new("No play in Plex history", "Plex history has no play of this release."),
+        [Reasons.MultiplePrerequisites] = new("Waiting for earlier writes", "Several other writes have to be made first. A later run decides."),
+        [Reasons.AniDbEpisodeWatched] = new("Episode watched on AniDB", "AniDB has the episode as watched and Plex does not."),
+        [Reasons.NewWatch] = new("New watch in Plex", "Plex has a watch that AniDB does not."),
+        [Reasons.RewatchNewRelease] = new("Re-watch of a newer release", "Plex has a watch of a newer release of an episode AniDB already has as watched."),
+        [Reasons.PrerequisiteNotApplied] = new("Earlier write not made", "The write this one depends on was not made in this run."),
+        [Reasons.Shutdown] = new("Shoko was shutting down", "The run stopped before this write. The next run makes it."),
+        [Reasons.ShokoAlreadyWatched] = new("Already watched in Shoko", "Shoko already has a watch date for the file. It is never overwritten."),
+        [Reasons.LedgerRowUnreadable] = new("Held back: ledger row unreadable",
+            "A row of this plugin's ledger cannot be read, so no watch date was written in this run. The status page names the row."),
+        [Reasons.LedgerWriteFailed] = new("Written, but not recorded",
+            "The change was made and this plugin's ledger then failed, so the run stopped. The ledger has no row for this change."),
+        [Reasons.ShokoChanged] = new("File changed in Shoko", "The file changed in Shoko between planning and writing, so nothing was written."),
+        [Reasons.SnapshotUnavailable] = new("MyList unavailable", "Shoko could not load the AniDB MyList."),
+    };
+
+    private static readonly Dictionary<string, string> Kinds = new(StringComparer.Ordinal)
+    {
+        [ActionKind.MarkPlexPlayed.Value()] = "Mark played in Plex",
+        [ActionKind.SetFileWatched.Value()] = "Set watched in Shoko",
+        [ActionKind.Report.Value()] = "Reported only",
+    };
+
+    private static readonly Dictionary<string, string> Sources = new(StringComparer.Ordinal)
+    {
+        [RunSources.WebUi] = "web UI",
+        [RunSources.Poll] = "automatic poll",
+        [RunSources.PlexWebhook] = "Plex webhook",
+        [RunSources.TriggerToken] = "trigger URL",
+        [RunSources.TriggerApiKey] = "trigger with API key",
+        [RunSources.ShokoEvent] = "Shoko watch event",
+    };
+
+    /// <summary>The label of a status wire value; <c>null</c> for one this version does not know.</summary>
+    public static Label? ForStatus(string wire) => StatusLabels.GetValueOrDefault(wire);
+
+    /// <summary>The label of a reason or detail wire value; <c>null</c> for one this version does not know.</summary>
+    public static Label? ForReason(string wire) => ReasonLabels.GetValueOrDefault(wire);
+
+    /// <summary>The name of a count key: a status, <c>shoko_changed</c>, or the key itself when unknown.</summary>
+    public static string ForCount(string key) => ForStatus(key)?.Name ?? ForReason(key)?.Name ?? key;
+
+    /// <summary>What an action kind does, as a phrase; the wire value itself when unknown.</summary>
+    public static string ForKind(string wire) => Kinds.GetValueOrDefault(wire, wire);
+
+    /// <summary>What asked for a run, in words; the recorded value itself when unknown.</summary>
+    public static string ForSource(string source) => Sources.GetValueOrDefault(source, source);
+
+    /// <summary>"Dry run" for the run mode <c>plan</c>, "Apply" for <c>apply</c>.</summary>
+    public static string ForMode(string mode) => mode == RunModes.Apply ? Apply : DryRun;
+}
+
+/// <summary>The <c>mode</c> values of a run meta file.</summary>
+public static class RunModes
+{
+    public const string Apply = "apply";
+    public const string DryRun = "plan";
+}

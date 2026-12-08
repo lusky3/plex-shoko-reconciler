@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Shoko.Plugin.PlexReconciler.Domain;
 
 namespace Shoko.Plugin.PlexReconciler.Storage;
@@ -52,27 +54,42 @@ public sealed class ReportRow(IReadOnlyList<string> cells)
 /// Read side of the report directory for the web UI: run metas, run summaries and the rows of one run. Only run ids
 /// of the exact <see cref="ReconcileRunner"/> format are ever turned into a path.
 /// </summary>
-public sealed partial class ReportReader(ReportWriter writer)
+public sealed partial class ReportReader(ReportWriter writer, ILogger<ReportReader>? logger = null)
 {
-    private readonly Dictionary<string, (long Length, DateTime Written, RunSummary? Summary)> _cache = [];
+    private readonly Dictionary<string, (long Length, DateTime Written, RunSummary Summary)> _cache = [];
     private readonly object _gate = new();
+    private readonly ILogger _logger = logger ?? (ILogger)NullLogger.Instance;
+
+    /// <summary>Lists the meta files of a report directory (a seam so tests can make the listing fail).</summary>
+    internal Func<string, IEnumerable<string>> ListMetaFiles { get; init; } =
+        directory => Directory.EnumerateFiles(directory, "*.json");
+
+    /// <summary>How many run summaries are cached.</summary>
+    internal int CachedRuns
+    {
+        get
+        {
+            lock (_gate)
+                return _cache.Count;
+        }
+    }
 
     [GeneratedRegex(@"\A[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}\z", RegexOptions.CultureInvariant)]
     private static partial Regex RunIdPattern();
 
     public static bool IsValidRunId(string? runId) => runId is not null && RunIdPattern().IsMatch(runId);
 
-    private string CsvPath(string runId) => Path.Combine(writer.Directory, runId + ".csv");
+    private string CsvPath(string runId) => Path.Combine(writer.ReportsDirectory, runId + ".csv");
 
     /// <summary>Runs that have a meta file and a published CSV, newest first.</summary>
     public IReadOnlyList<RunSummary> Runs()
     {
-        if (!Directory.Exists(writer.Directory))
+        if (!Directory.Exists(writer.ReportsDirectory))
             return [];
         string[] ids;
         try
         {
-            ids = Directory.EnumerateFiles(writer.Directory, "*.json")
+            ids = ListMetaFiles(writer.ReportsDirectory)
                 .Select(p => Path.GetFileNameWithoutExtension(p))
                 .Where(IsValidRunId)
                 .OrderDescending(StringComparer.Ordinal)
@@ -80,9 +97,23 @@ public sealed partial class ReportReader(ReportWriter writer)
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            // Without this the UI shows "No runs yet." for a directory it cannot read.
+            _logger.LogWarning("run reports not listed: cannot read the report directory ({Error})", ex.GetType().Name);
             return [];
         }
+        Forget(ids);
         return ids.Select(Summary).OfType<RunSummary>().ToList();
+    }
+
+    /// <summary>Drops the cached summaries of runs that are no longer listed (pruned or removed by hand).</summary>
+    private void Forget(string[] listed)
+    {
+        var keep = listed.ToHashSet(StringComparer.Ordinal);
+        lock (_gate)
+        {
+            foreach (var gone in _cache.Keys.Where(id => !keep.Contains(id)).ToList())
+                _cache.Remove(gone);
+        }
     }
 
     /// <summary>The summary of one run, or <c>null</c> for an invalid id or a run without a readable meta and CSV.</summary>
@@ -109,6 +140,10 @@ public sealed partial class ReportReader(ReportWriter writer)
                 return hit.Summary;
         }
         var summary = Build(runId, metaPath);
+        // A failed read is not cached: the cache key is the CSV's size and write time, which a meta file that
+        // becomes readable later (or a read error that passes) does not change.
+        if (summary is null)
+            return null;
         lock (_gate)
             _cache[runId] = (info.Length, info.LastWriteTimeUtc, summary);
         return summary;
@@ -214,17 +249,10 @@ public sealed partial class ReportReader(ReportWriter writer)
     public static string ToCsv(IEnumerable<ReportRow> rows)
     {
         var sb = new StringBuilder();
-        AppendLine(sb, ReportWriter.Columns);
+        ReportWriter.AppendCsvRow(sb, ReportWriter.Columns);
         foreach (var row in rows)
-            AppendLine(sb, ReportWriter.Columns.Select((_, i) =>
-                ReportWriter.IsNumericColumn(i) ? row.Value(i) : ReportWriter.CsvSafe(row.Value(i))));
+            ReportWriter.AppendGuardedCsvRow(sb, ReportWriter.Columns.Select((_, column) => row.Value(column)));
         return sb.ToString();
-    }
-
-    private static void AppendLine(StringBuilder sb, IEnumerable<string> cells)
-    {
-        sb.AppendJoin(',', cells.Select(ReportWriter.CsvField));
-        sb.Append("\r\n");
     }
 
     /// <summary>Reported-item counts of the latest full run against the previous one (reasons that dropped to 0 stay).</summary>

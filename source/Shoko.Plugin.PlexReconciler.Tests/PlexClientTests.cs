@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Web;
@@ -7,6 +9,76 @@ using Moq;
 using Shoko.Plugin.PlexReconciler.Plex;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
+
+/// <summary>
+/// A loopback HTTP server that answers every request with a 302 to its own <see cref="TargetPath"/>, and that path
+/// with an empty 200. <see cref="RequestHeads"/> shows whether a client followed the redirect and which headers it
+/// sent along.
+/// </summary>
+internal sealed class RedirectingServer : IAsyncDisposable
+{
+    public const string TargetPath = "/redirect-target";
+
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    private readonly CancellationTokenSource _stop = new();
+    private readonly Task _loop;
+
+    public RedirectingServer()
+    {
+        _listener.Start();
+        BaseUrl = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+        _loop = ServeAsync();
+    }
+
+    public string BaseUrl { get; }
+
+    /// <summary>Request line and headers of every request received, in order.</summary>
+    public ConcurrentQueue<string> RequestHeads { get; } = new();
+
+    private async Task ServeAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                using var connection = await _listener.AcceptTcpClientAsync(_stop.Token);
+                await using var stream = connection.GetStream();
+                var head = await ReadHeadAsync(stream, _stop.Token);
+                RequestHeads.Enqueue(head);
+                var response = head.Contains($" {TargetPath} ", StringComparison.Ordinal)
+                    ? "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                    : $"HTTP/1.1 302 Found\r\nLocation: {BaseUrl}{TargetPath}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(response), _stop.Token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // stopped by DisposeAsync
+        }
+    }
+
+    private static async Task<string> ReadHeadAsync(NetworkStream stream, CancellationToken ct)
+    {
+        var head = new StringBuilder();
+        var buffer = new byte[1024];
+        while (!head.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+        {
+            var read = await stream.ReadAsync(buffer, ct);
+            if (read == 0)
+                break;
+            head.Append(Encoding.ASCII.GetString(buffer, 0, read));
+        }
+        return head.ToString();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _stop.CancelAsync();
+        await _loop;
+        _listener.Stop();
+        _stop.Dispose();
+    }
+}
 
 public sealed class PlexClientTests
 {
@@ -192,6 +264,45 @@ public sealed class PlexClientTests
     }
 
     [Fact]
+    public async Task ListEpisodesBuildsADisplayTitleFromTheEpisodeMetadata()
+    {
+        const string payload = """
+            {
+              "MediaContainer": {
+                "Metadata": [
+                  { "ratingKey": "1", "grandparentTitle": "Show", "parentIndex": 1, "index": 5, "title": "Pilot" },
+                  { "ratingKey": "2" },
+                  { "ratingKey": "3", "grandparentTitle": "Show", "parentIndex": "2", "index": "12" },
+                  { "ratingKey": "4", "grandparentTitle": 5, "parentIndex": [1], "index": true, "title": { "a": 1 } },
+                  { "ratingKey": "5", "title": "Only a title" },
+                  { "ratingKey": "6", "grandparentTitle": "Show", "index": 5 },
+                  { "ratingKey": "7", "grandparentTitle": "  ", "parentIndex": 3.5, "index": -1, "title": " Padded " },
+                  { "ratingKey": "8", "grandparentTitle": null, "parentIndex": 0, "index": 123456789012, "title": "=HYPERLINK(1)" },
+                  { "ratingKey": "9", "grandparentTitle": "Show", "parentIndex": 10, "index": 100, "title": "" }
+                ]
+              }
+            }
+            """;
+        var handler = new FakeHttpMessageHandler(JsonResponse(payload));
+
+        var items = await MakeClient(handler).ListEpisodesAsync(4, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [
+                "Show S01E05 Pilot",
+                null,
+                "Show S02E12",
+                null,
+                "Only a title",
+                "Show E05",
+                "Padded",
+                "S00 =HYPERLINK(1)",
+                "Show S10E100",
+            ],
+            items.Select(i => i.Title));
+    }
+
+    [Fact]
     public async Task ListEpisodesPaginates()
     {
         static HttpResponseMessage Page(int start, int n) => JsonResponse(new
@@ -230,6 +341,62 @@ public sealed class PlexClientTests
 
         Assert.Equal(2, items.Count);
         Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ListEpisodesKeepsPagingWhenTheServerCapsPagesBelowTheRequestedSize()
+    {
+        const int serverCap = 2;
+        const int total = 5;
+        var handler = new FakeHttpMessageHandler(req =>
+        {
+            var start = int.Parse(req.Headers.GetValues("X-Plex-Container-Start").Single());
+            var count = Math.Min(serverCap, total - start);
+            return JsonResponse(new
+            {
+                MediaContainer = new
+                {
+                    size = count,
+                    totalSize = total,
+                    Metadata = Enumerable.Range(start, count).Select(i => new { ratingKey = i.ToString() }).ToArray(),
+                },
+            });
+        });
+
+        var items = await MakeClient(handler).ListEpisodesAsync(5, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["0", "1", "2", "3", "4"], items.Select(i => i.RatingKey));
+        Assert.Equal(["0", "2", "4"], handler.Requests.Select(r => Header(r, "X-Plex-Container-Start")));
+    }
+
+    [Fact]
+    public async Task ListEpisodesStopsOnShortPageWithoutTotal()
+    {
+        var page = JsonResponse(new
+        {
+            MediaContainer = new { Metadata = new[] { new { ratingKey = "1" }, new { ratingKey = "2" } } },
+        });
+        var handler = new FakeHttpMessageHandler(page);
+
+        var items = await MakeClient(handler).ListEpisodesAsync(5, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, items.Count);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ListEpisodesStopsOnEmptyPageEvenWhenTotalSizeSaysMoreRemain()
+    {
+        var first = JsonResponse(new
+        {
+            MediaContainer = new { totalSize = 5, Metadata = new[] { new { ratingKey = "1" }, new { ratingKey = "2" } } },
+        });
+        var handler = new FakeHttpMessageHandler(first, JsonResponse("""{"MediaContainer": {"totalSize": 5}}"""));
+
+        var items = await MakeClient(handler).ListEpisodesAsync(5, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, items.Count);
+        Assert.Equal(2, handler.Requests.Count);
     }
 
     [Fact]
@@ -445,6 +612,7 @@ public sealed class PlexClientTests
             MakeClient(handler).GetSectionsAsync(TestContext.Current.CancellationToken));
 
         Assert.Equal("Plex GET /library/sections returned HTTP 403", ex.Message);
+        Assert.Equal((PlexFailureKind.Other, 403), (ex.Kind, ex.StatusCode));
         Assert.DoesNotContain(Token, ex.Message);
     }
 
@@ -520,6 +688,7 @@ public sealed class PlexClientTests
             MakeClient(handler).MarkPlayedAsync("1", TestContext.Current.CancellationToken));
 
         Assert.Equal("Plex GET /:/scrobble returned HTTP 401", ex.Message);
+        Assert.Equal((PlexFailureKind.TokenRejected, 401), (ex.Kind, ex.StatusCode));
         Assert.DoesNotContain(Token, ex.Message);
         Assert.DoesNotContain(Token, ex.ToString());
     }
@@ -557,6 +726,7 @@ public sealed class PlexClientTests
             MakeClient(handler).MarkPlayedAsync("1", TestContext.Current.CancellationToken));
 
         Assert.Equal("Plex GET /:/scrobble failed: HttpRequestException", ex.Message);
+        Assert.Equal((PlexFailureKind.NoAnswer, (int?)null), (ex.Kind, ex.StatusCode));
         Assert.DoesNotContain(Token, ex.Message);
         Assert.DoesNotContain(Token, ex.ToString());
     }
@@ -636,27 +806,48 @@ public sealed class PlexClientTests
     [Fact]
     public async Task WriteTimeoutIsEnforcedSeparatelyFromReadTimeout()
     {
+        var writeTimeout = TimeSpan.FromMilliseconds(50);
         var handler = new FakeHttpMessageHandler(async (req, ct) =>
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(150), ct);
-            return req.RequestUri!.AbsolutePath == "/library/sections"
-                ? JsonResponse("""{"MediaContainer": {"Directory": []}}""")
-                : new HttpResponseMessage(HttpStatusCode.OK);
+            if (req.RequestUri!.AbsolutePath == "/library/sections")
+            {
+                // Longer than the write timeout: the read below only succeeds if that timeout is not applied to it.
+                await Task.Delay(writeTimeout * 4, ct);
+                return JsonResponse("""{"MediaContainer": {"Directory": []}}""");
+            }
+
+            // The write never answers, so only its timeout can end it.
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
         });
 
-        var client = MakeClient(
-            handler,
-            readTimeout: TimeSpan.FromSeconds(2),
-            writeTimeout: TimeSpan.FromMilliseconds(50));
+        var client = MakeClient(handler, readTimeout: TimeSpan.FromMinutes(5), writeTimeout: writeTimeout);
 
-        // Read succeeds under the 2s read timeout even though delay exceeds the 50ms write timeout.
         var sections = await client.GetSectionsAsync(TestContext.Current.CancellationToken);
         Assert.Empty(sections);
 
-        // Write times out under the 50ms write timeout and surfaces as PlexException.
         var ex = await Assert.ThrowsAsync<PlexException>(() =>
             client.MarkPlayedAsync("100", TestContext.Current.CancellationToken));
-        Assert.Contains("timed out", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Plex GET /:/scrobble timed out", ex.Message);
+        Assert.Equal(PlexFailureKind.NoAnswer, ex.Kind);
+        Assert.IsAssignableFrom<OperationCanceledException>(ex.InnerException);
+    }
+
+    [Fact]
+    public async Task MalformedBodyKeepsTheParserExceptionAsInner()
+    {
+        var handler = new FakeHttpMessageHandler(
+            JsonResponse("""{"MediaContainer": {"Metadata": [{"ratingKey": "1", "viewCount": "two"}]}}"""),
+            JsonResponse("{invalid json"));
+        var client = MakeClient(handler);
+
+        var shape = await Assert.ThrowsAsync<PlexException>(() =>
+            client.ListEpisodesAsync(4, TestContext.Current.CancellationToken));
+        var syntax = await Assert.ThrowsAsync<PlexException>(() =>
+            client.ListEpisodesAsync(4, TestContext.Current.CancellationToken));
+
+        Assert.IsType<FormatException>(shape.InnerException);
+        Assert.IsAssignableFrom<JsonException>(syntax.InnerException);
     }
 
     [Fact]
@@ -711,6 +902,46 @@ public sealed class PlexClientTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             MakeClient(handler).MarkPlayedAsync("100", cts.Token));
         Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.MovedPermanently, 301)]
+    [InlineData(HttpStatusCode.Found, 302)]
+    [InlineData(HttpStatusCode.TemporaryRedirect, 307)]
+    public async Task RedirectResponsesRaisePlexExceptionWithTheStatus(HttpStatusCode status, int code)
+    {
+        var redirect = new HttpResponseMessage(status);
+        redirect.Headers.Location = new Uri("http://elsewhere.example/library/sections");
+        var handler = new FakeHttpMessageHandler(redirect);
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            $"Plex GET /library/sections returned HTTP {code}: the Plex URL redirects to another address, and the Plex token is "
+            + "not sent along a redirect. Set the Plex URL to the server's final address.",
+            ex.Message);
+        Assert.DoesNotContain("elsewhere.example", ex.ToString());
+        Assert.Equal((PlexFailureKind.Redirect, code), (ex.Kind, ex.StatusCode));
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task RegisteredClientDoesNotFollowRedirectsSoTheTokenStaysWithTheConfiguredServer()
+    {
+        await using var server = new RedirectingServer();
+        var services = new ServiceCollection();
+        services.AddPlexClient(_ => new PlexConnection(server.BaseUrl, Token, ClientId));
+        await using var provider = services.BuildServiceProvider();
+        var plex = provider.GetRequiredService<IPlexClient>();
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            plex.GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.StartsWith("Plex GET /library/sections returned HTTP 302: the Plex URL redirects", ex.Message);
+        Assert.Equal(PlexFailureKind.Redirect, ex.Kind);
+        var head = Assert.Single(server.RequestHeads);
+        Assert.StartsWith("GET /library/sections ", head);
     }
 
     [Fact]

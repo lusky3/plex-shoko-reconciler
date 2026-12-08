@@ -36,7 +36,7 @@ public sealed class WatchState
                 }
             }
         }
-        var watched = new HashSet<int>(snapshot.WatchedEidsView);
+        var watched = new HashSet<int>(snapshot.WatchedEids);
         watched.UnionWith(_views.Keys);
         _watchedEids = watched;
     }
@@ -106,8 +106,17 @@ public sealed class WatchState
 /// <summary>Pure decision engine: snapshots in, actions out. No I/O, no clock, no logging.</summary>
 public static class ReconcilePlanner
 {
-    /// <summary>The Shoko files behind a Plex item, or the R4 reports explaining why there are none usable.</summary>
-    private sealed record Resolution(IReadOnlyList<Match>? Matches, IReadOnlyList<ReconcileAction>? Reports);
+    /// <summary>
+    /// The Shoko files behind a Plex item, or the R4 reports explaining why there are none usable. Exactly one of the
+    /// two lists has entries.
+    /// </summary>
+    private sealed record Resolution(IReadOnlyList<Match> Matches, IReadOnlyList<ReconcileAction> Reports)
+    {
+        public bool Blocked => Reports.Count > 0;
+    }
+
+    /// <summary>One planning pass, merged: at most one SET per file, and everything else (reports and R1 marks).</summary>
+    private sealed record Merged(List<ReconcileAction> Sets, List<ReconcileAction> Others);
 
     /// <summary>
     /// Per-pass inputs of <see cref="PlanItem"/>. <see cref="WatchState"/>: snapshot + writes already applied
@@ -136,50 +145,74 @@ public static class ReconcilePlanner
         R2bPolicy r2bPolicy,
         bool snapshotFresh,
         IReadOnlySet<string>? r1Marked = null,
-        IEnumerable<PendingWatch>? pending = null)
+        IEnumerable<PendingWatch>? pending = null) =>
+        Plan(items, history, matcher, mylist, r2bPolicy, snapshotFresh, r1Marked, pending, out _);
+
+    /// <param name="passes">How often the items were planned: once, plus once per pass that found R2 conflicts.</param>
+    internal static IReadOnlyList<ReconcileAction> Plan(
+        IReadOnlyList<PlexItem> items,
+        IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>> history,
+        PathMatcher matcher,
+        MyListIndex mylist,
+        R2bPolicy r2bPolicy,
+        bool snapshotFresh,
+        IReadOnlySet<string>? r1Marked,
+        IEnumerable<PendingWatch>? pending,
+        out int passes)
     {
         if (!Enum.IsDefined(r2bPolicy))
             throw new ArgumentException("r2b_policy must be 'record' or 'ignore'", nameof(r2bPolicy));
         var pendingList = pending?.ToList() ?? [];
         var watchState = new WatchState(mylist, pendingList);
+        var marked = r1Marked ?? new HashSet<string>();
         var resolved = items.Select(item => (Item: item, Resolution: Resolve(item, matcher))).ToList();
-        var committed = new List<ReconcileAction>();
-        List<ReconcileAction> kept;
-        List<ReconcileAction> bestSet;
+
+        PlanContext ContextWith(IEnumerable<PendingWatch> planned) => new(
+            history,
+            mylist,
+            watchState,
+            new WatchState(mylist, pendingList, planned),
+            r2bPolicy,
+            snapshotFresh,
+            marked);
+
+        return InReportOrder(PlanSettlingR2Conflicts(resolved, ContextWith, out passes));
+    }
+
+    /// <summary>
+    /// Two different files of one episode must not both get R2 in one run: Plex history cannot tell which file was
+    /// played, so both would claim the same first-watch date. Each pass keeps the earliest of every such conflict as
+    /// R2, treats it as written and plans again, so the others go through the gated R2b path (only plays after that
+    /// date and after the file's import count).
+    /// </summary>
+    private static List<ReconcileAction> PlanSettlingR2Conflicts(
+        List<(PlexItem Item, Resolution Resolution)> resolved,
+        Func<IEnumerable<PendingWatch>, PlanContext> contextWith,
+        out int passes)
+    {
+        var settled = new List<ReconcileAction>();
+        passes = 0;
         while (true)
         {
-            var planned = committed
-                .Where(a => a.When is not null)
-                .Select(a => new PendingWatch(a.FileId ?? 0, a.Fid, a.Eids, a.When!.Value));
-            var ctx = new PlanContext(
-                history,
-                mylist,
-                watchState,
-                new WatchState(mylist, pendingList, planned),
-                r2bPolicy,
-                snapshotFresh,
-                r1Marked ?? new HashSet<string>());
-            var actions = resolved.SelectMany(r => PlanItem(r.Item, r.Resolution, ctx)).ToList();
-            (kept, bestSet) = Merge(actions);
-            // Two different files of one episode must not both get R2 in one run: Plex history cannot tell which
-            // file was played, so both would claim the same first-watch date. Keep the earliest as R2, treat it as
-            // written and re-plan, so the others go through the gated R2b path (only plays after that date and
-            // after the file's import count).
-            var winners = R2ConflictWinners(bestSet);
+            passes++;
+            var ctx = contextWith(settled.Select(a => new PendingWatch(a.FileId ?? 0, a.Fid, a.Eids, a.When!.Value)));
+            var merged = Merge(resolved.SelectMany(r => PlanItem(r.Item, r.Resolution, ctx)).ToList());
+            var winners = R2ConflictWinners(merged.Sets);
             if (winners.Count == 0)
-                break;
-            committed.AddRange(winners);
+                return [.. merged.Others, .. merged.Sets, .. settled];
+            settled.AddRange(winners);
         }
-        kept.AddRange(bestSet);
-        kept.AddRange(committed);
-        return kept
+    }
+
+    /// <summary>By rating key, reports without a file first, then by file id, rule and reason.</summary>
+    private static List<ReconcileAction> InReportOrder(IEnumerable<ReconcileAction> actions) =>
+        actions
             .OrderBy(a => a.RatingKey ?? "", StringComparer.Ordinal)
             .ThenBy(a => a.FileId is not null)
             .ThenBy(a => a.FileId ?? 0)
             .ThenBy(a => a.Rule.Value(), StringComparer.Ordinal)
             .ThenBy(a => a.Reason, StringComparer.Ordinal)
             .ToList();
-    }
 
     private static ReconcileAction Report(
         Rule rule, string reason, string ratingKey, ShokoVideoEntry? file = null, DateTimeOffset? when = null) =>
@@ -193,7 +226,8 @@ public static class ReconcilePlanner
             when,
             reason,
             AnimeId: file?.AnimeId,
-            ReleaseGroup: file?.ReleaseGroup);
+            ReleaseGroup: file?.ReleaseGroup,
+            Path: file?.AbsolutePaths.FirstOrDefault());
 
     private static ReconcileAction Set(
         Rule rule,
@@ -219,36 +253,36 @@ public static class ReconcilePlanner
             ReleaseGroup: file.ReleaseGroup,
             PlexViewCount: plexViewCount);
 
-    private static Resolution Reports(params ReconcileAction[] reports) => new(null, reports);
+    private static Resolution Reports(params ReconcileAction[] reports) => new([], reports);
 
     /// <summary>Independent of watch state, so Plan() resolves each item once.</summary>
     private static Resolution Resolve(PlexItem item, PathMatcher matcher)
     {
         var ratingKey = item.RatingKey;
         var found = item.Paths.Select(matcher.Lookup).ToList();
-        if (found.Any(m => m is null))
-            return Reports(Report(Rule.R4, "no_shoko_match", ratingKey));
+        if (found.Any(m => m is NoMatch))
+            return Reports(Report(Rule.R4, Reasons.NoShokoMatch, ratingKey));
         if (found.Any(m => m is Ambiguous))
-            return Reports(Report(Rule.R4, "ambiguous_path", ratingKey));
+            return Reports(Report(Rule.R4, Reasons.AmbiguousPath, ratingKey));
         var matches = found.OfType<Match>().ToList();
         var fallback = matches.Where(m => m.Path is null).Select(m => m.File).DistinctBy(f => f.VideoId).ToList();
         if (fallback.Count > 0)
         {
             // parent-dir + filename only: may be another show's same-named episode, so never act on it
-            return Reports(fallback.Select(f => Report(Rule.R4, "fallback_match", ratingKey, f)).ToArray());
+            return Reports(fallback.Select(f => Report(Rule.R4, Reasons.FallbackMatch, ratingKey, f)).ToArray());
         }
         var files = matches.Select(m => m.File).ToList();
         if (files.Count == 0 || files.Any(f => f.AniDBFileId is null))
-            return Reports(Report(Rule.R4, "unrecognised", ratingKey));
+            return Reports(Report(Rule.R4, Reasons.Unrecognised, ratingKey));
         if (files.Any(f => f.ManualLink))
-            return Reports(Report(Rule.R4, "manual_link", ratingKey));
+            return Reports(Report(Rule.R4, Reasons.ManualLink, ratingKey));
         if (files.Any(f => f.EpisodeIds.Count == 0))
-            return Reports(Report(Rule.R4, "no_episodes", ratingKey));
-        return new Resolution(matches, null);
+            return Reports(Report(Rule.R4, Reasons.NoEpisodes, ratingKey));
+        return new Resolution(matches, []);
     }
 
     private static bool EidMismatch(ShokoVideoEntry file, MyListIndex snapshot) =>
-        snapshot.TryGetEidsForFidView(file.AniDBFileId) is { Count: > 0 } anidbEids
+        snapshot.EidsForFid(file.AniDBFileId) is { Count: > 0 } anidbEids
         && !anidbEids.SetEquals(file.EpisodeIds);
 
     private static List<ReconcileAction> PlanR1(string ratingKey, EquatableArray<int> eids, WatchState watchState)
@@ -264,12 +298,12 @@ public static class ReconcilePlanner
                 Fid: null,
                 eids,
                 When: null,
-                "anidb_episode_watched",
+                Reasons.AniDbEpisodeWatched,
                 PlexViewCount: 0); // R1 is only planned for unwatched Plex items
             return [mark];
         }
         if (eids.Any(watched.Contains))
-            return [Report(Rule.R4, "partial_episode", ratingKey)];
+            return [Report(Rule.R4, Reasons.PartialEpisode, ratingKey)];
         return [];
     }
 
@@ -287,24 +321,24 @@ public static class ReconcilePlanner
             // Without a history row the only date is Plex lastViewedAt, and for an item the reconciler marked
             // played itself (R1) that is the reconciler's own scrobble time, not a real watch of this file: never
             // send it to AniDB.
-            return Report(Rule.R4, "plex_marked_by_reconciler", ratingKey, file);
+            return Report(Rule.R4, Reasons.PlexMarkedByReconciler, ratingKey, file);
         }
         else
         {
             if (item.LastViewedAt is not { } lastViewed)
-                return Report(Rule.R4, "no_date", ratingKey, file);
+                return Report(Rule.R4, Reasons.NoDate, ratingKey, file);
             when = lastViewed;
             // lastViewedAt has no file identity and may be a scrobble (this tool's R1 from a lost ledger, or a
             // manual mark) from before Shoko knew this file: only a date on or after the file's import can be its
             // watch.
             if (file.CreatedAt is not { } created)
-                return Report(Rule.R4, "unknown_file_age", ratingKey, file, when);
+                return Report(Rule.R4, Reasons.UnknownFileAge, ratingKey, file, when);
             if (when < created)
-                return Report(Rule.R4, "predates_file", ratingKey, file, when);
+                return Report(Rule.R4, Reasons.PredatesFile, ratingKey, file, when);
         }
         if (!ctx.SnapshotFresh)
-            return Report(Rule.R4, "stale_snapshot", ratingKey, file, when);
-        return Set(Rule.R2, "new_watch", ratingKey, file, when, path, item.ViewCount);
+            return Report(Rule.R4, Reasons.StaleSnapshot, ratingKey, file, when);
+        return Set(Rule.R2, Reasons.NewWatch, ratingKey, file, when, path, item.ViewCount);
     }
 
     private static ReconcileAction PlanR2b(
@@ -312,24 +346,24 @@ public static class ReconcilePlanner
     {
         var ratingKey = item.RatingKey;
         if (file.CreatedAt is not { } created)
-            return Report(Rule.R2b, "unknown_file_age", ratingKey, file);
+            return Report(Rule.R2b, Reasons.UnknownFileAge, ratingKey, file);
         if (ctx.R2bPolicy != R2bPolicy.Record)
-            return Report(Rule.R2b, "ignore_policy", ratingKey, file);
+            return Report(Rule.R2b, Reasons.IgnorePolicy, ratingKey, file);
         var cutoff = ctx.WatchStateWithPlanned.MaxWatch(file.EpisodeIds);
         var plays = playsAll.Where(t => cutoff is not null && t > cutoff && t > created).ToList();
         if (plays.Count == 0)
-            return Report(Rule.R2b, "no_playback", ratingKey, file);
+            return Report(Rule.R2b, Reasons.NoPlayback, ratingKey, file);
         var first = plays.Min();
         if (!ctx.SnapshotFresh)
-            return Report(Rule.R2b, "stale_snapshot", ratingKey, file, first);
+            return Report(Rule.R2b, Reasons.StaleSnapshot, ratingKey, file, first);
         var prereqs = ctx.WatchStateWithPlanned.PlannedPrerequisites(file.EpisodeIds);
         if (prereqs.Count > 1)
         {
             // would need several R2s of this run to land first: decide next run, once they are written
-            return Report(Rule.R2b, "multiple_prerequisites", ratingKey, file, first);
+            return Report(Rule.R2b, Reasons.MultiplePrerequisites, ratingKey, file, first);
         }
         int? prerequisite = prereqs.Count == 1 ? prereqs.Single() : null;
-        return Set(Rule.R2b, "rewatch_new_release", ratingKey, file, first, path, item.ViewCount, prerequisite);
+        return Set(Rule.R2b, Reasons.RewatchNewRelease, ratingKey, file, first, path, item.ViewCount, prerequisite);
     }
 
     private static ReconcileAction? PlanFile(PlexItem item, ShokoVideoEntry file, string? path, PlanContext ctx)
@@ -339,22 +373,38 @@ public static class ReconcilePlanner
         if (state.FidWatched(file.AniDBFileId))
             return null;
         if (!ctx.Snapshot.HasFid(file.AniDBFileId))
-            return Report(Rule.R4, "not_in_snapshot", ratingKey, file);
+            return Report(Rule.R4, Reasons.NotInSnapshot, ratingKey, file);
         var watched = state.WatchedEids();
         var watchedOfFile = file.EpisodeIds.Count(watched.Contains);
         var playsAll = ctx.History.GetValueOrDefault(ratingKey) ?? [];
         if (watchedOfFile == 0)
             return PlanR2(item, file, path, playsAll, ctx);
         if (watchedOfFile < file.EpisodeIds.Count)
-            return Report(Rule.R4, "partial_episode", ratingKey, file);
+            return Report(Rule.R4, Reasons.PartialEpisode, ratingKey, file);
         return PlanR2b(item, file, path, playsAll, ctx);
     }
 
-    private static List<ReconcileAction> PlanItem(PlexItem item, Resolution resolution, PlanContext ctx)
+    private static List<ReconcileAction> PlanItem(PlexItem item, Resolution resolution, PlanContext ctx) =>
+        Decide(item, resolution, ctx).Select(action => Describe(action, item, resolution)).ToList();
+
+    /// <summary>
+    /// Fills the report-only title and path. The path is the Shoko path the item matched for an action about a Shoko
+    /// file (for a file found only by the fallback, its first path), else the item's own first path.
+    /// </summary>
+    private static ReconcileAction Describe(ReconcileAction action, PlexItem item, Resolution resolution) => action with
     {
-        if (resolution.Reports is { } reports)
-            return [.. reports];
-        var matches = resolution.Matches!;
+        Title = item.Title,
+        Path = action.MatchedPath
+            ?? resolution.Matches.FirstOrDefault(m => m.File.VideoId == action.FileId)?.Path
+            ?? action.Path
+            ?? item.Paths.FirstOrDefault(),
+    };
+
+    private static List<ReconcileAction> Decide(PlexItem item, Resolution resolution, PlanContext ctx)
+    {
+        if (resolution.Blocked)
+            return [.. resolution.Reports];
+        var matches = resolution.Matches;
         var ratingKey = item.RatingKey;
         var files = matches.Select(m => m.File).ToList();
         var matched = new Dictionary<int, string?>();
@@ -365,12 +415,15 @@ public static class ReconcilePlanner
         // for this item, not even the Plex-only R1
         var mismatched = files.Where(f => EidMismatch(f, ctx.Snapshot)).DistinctBy(f => f.VideoId).ToList();
         if (mismatched.Count > 0)
-            return mismatched.Select(f => Report(Rule.R4, "eid_mismatch", ratingKey, f)).ToList();
-        if (item.ViewCount == 0)
+            return mismatched.Select(f => Report(Rule.R4, Reasons.EidMismatch, ratingKey, f)).ToList();
+        // Unwatched means never played: viewCount 0 with a history play is an item the user un-marked, which R1 must
+        // not mark again and whose play still counts for R2/R2b.
+        var neverPlayed = item.ViewCount == 0 && ctx.History.GetValueOrDefault(ratingKey) is not { Count: > 0 };
+        if (neverPlayed)
             return PlanR1(ratingKey, files.SelectMany(f => f.EpisodeIds).Distinct().Order().ToArray(), ctx.WatchState);
         var distinct = files.DistinctBy(f => f.VideoId).ToList();
         if (distinct.Count > 1)
-            return distinct.Select(f => Report(Rule.R4, "multi_version", ratingKey, f)).ToList();
+            return distinct.Select(f => Report(Rule.R4, Reasons.MultiVersion, ratingKey, f)).ToList();
         return files
             .Select(f => PlanFile(item, f, matched[f.VideoId], ctx))
             .OfType<ReconcileAction>()
@@ -389,9 +442,9 @@ public static class ReconcilePlanner
     }
 
     /// <summary>One SET per file_id (earliest date, remembering every item that planned one), one R1 per rating key.</summary>
-    private static (List<ReconcileAction> Kept, List<ReconcileAction> BestSet) Merge(List<ReconcileAction> actions)
+    private static Merged Merge(List<ReconcileAction> actions)
     {
-        var kept = new List<ReconcileAction>();
+        var others = new List<ReconcileAction>();
         var bestSet = new Dictionary<int, ReconcileAction>();
         var order = new List<int>();
         var sources = new Dictionary<int, SortedSet<string>>();
@@ -415,20 +468,20 @@ public static class ReconcilePlanner
             }
             else if (action.Kind != ActionKind.MarkPlexPlayed)
             {
-                kept.Add(action);
+                others.Add(action);
             }
             else if (seenR1.Add(action.RatingKey))
             {
-                kept.Add(action);
+                others.Add(action);
             }
         }
-        var merged = order
+        var sets = order
             .Select(fileId => bestSet[fileId] with
             {
                 SourceRatingKeys = sources.TryGetValue(fileId, out var keys) ? keys.ToArray() : EquatableArray<string>.Empty,
             })
             .ToList();
-        return (kept, merged);
+        return new Merged(sets, others);
     }
 
     /// <summary>

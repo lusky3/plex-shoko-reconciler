@@ -13,9 +13,30 @@ internal sealed class FixedTime(DateTimeOffset now) : TimeProvider
     public override DateTimeOffset GetUtcNow() => now;
 }
 
+/// <summary>A clock the test moves by hand.</summary>
+internal sealed class ManualTime(DateTimeOffset start) : TimeProvider
+{
+    public DateTimeOffset Now { get; set; } = start;
+
+    public override DateTimeOffset GetUtcNow() => Now;
+}
+
 internal sealed class FakeSettings(PlexReconcilerConfig config) : IReconcileSettings
 {
-    public PlexReconcilerConfig Current => config;
+    /// <summary>When set, reading the settings fails the way an unloadable stored configuration does.</summary>
+    public Exception? Throw { get; set; }
+
+    /// <summary>Runs on every read, before <see cref="Throw"/> is looked at.</summary>
+    public Action? OnRead { get; set; }
+
+    public PlexReconcilerConfig Current
+    {
+        get
+        {
+            OnRead?.Invoke();
+            return Throw is { } failure ? throw failure : config;
+        }
+    }
 
     public void Update(Action<PlexReconcilerConfig> change) => change(config);
 }
@@ -27,8 +48,18 @@ internal sealed class FakePlex : IPlexClient
     public Dictionary<string, List<DateTimeOffset>> History { get; } = [];
     public List<string> Scrobbles { get; } = [];
     public HashSet<string> FailFor { get; } = [];
+    public Dictionary<string, Exception> ThrowFor { get; } = [];
     public Action<string>? OnScrobble { get; set; }
     public int Reads { get; private set; }
+
+    /// <summary>Runs at the start of every episode listing.</summary>
+    public Action? OnList { get; set; }
+
+    /// <summary>
+    /// When set, a scrobble changes the item the way Plex does: viewCount goes up and lastViewedAt becomes this
+    /// clock's time (whole seconds), with no history row. Later runs then see the item as played.
+    /// </summary>
+    public TimeProvider? ScrobbleClock { get; set; }
 
     public Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<PlexSection>>([]);
@@ -36,20 +67,32 @@ internal sealed class FakePlex : IPlexClient
     public Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct)
     {
         Reads++;
+        OnList?.Invoke();
         ct.ThrowIfCancellationRequested();
         return Task.FromResult<IReadOnlyList<PlexItem>>(Items.Where(i => i.Section == section).ToList());
     }
 
-    public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>>(
-            History.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<DateTimeOffset>)kv.Value));
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct)
+    {
+        var inSection = Items.Where(i => i.Section == section).Select(i => i.RatingKey).ToHashSet();
+        return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>>(
+            History.Where(kv => inSection.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => (IReadOnlyList<DateTimeOffset>)kv.Value));
+    }
 
     public Task MarkPlayedAsync(string ratingKey, CancellationToken ct)
     {
         OnScrobble?.Invoke(ratingKey);
         if (FailFor.Contains(ratingKey))
             throw new PlexException("scrobble failed");
+        if (ThrowFor.TryGetValue(ratingKey, out var unexpected))
+            throw unexpected;
         Scrobbles.Add(ratingKey);
+        if (ScrobbleClock is { } clock)
+        {
+            var index = Items.FindIndex(i => i.RatingKey == ratingKey);
+            var seen = DateTimeOffset.FromUnixTimeSeconds(clock.GetUtcNow().ToUnixTimeSeconds());
+            Items[index] = Items[index] with { ViewCount = Items[index].ViewCount + 1, LastViewedAt = seen };
+        }
         return Task.CompletedTask;
     }
 }
@@ -65,7 +108,15 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter
     public Dictionary<int, ShokoUserStats> Stats { get; } = [];
     public List<(int FileId, DateTimeOffset When)> Writes { get; } = [];
     public Action<int>? OnWrite { get; set; }
+
+    /// <summary>Awaited inside the write, so a test can hold a run there.</summary>
+    public Func<int, Task>? OnWriteAsync { get; set; }
     public HashSet<int> GoneAfterRead { get; } = [];
+
+    /// <summary>Per file id: an exception the named call throws in place of its normal result.</summary>
+    public Dictionary<int, Exception> ThrowOnGetVideo { get; } = [];
+    public Dictionary<int, Exception> ThrowOnReadStats { get; } = [];
+    public Dictionary<int, Exception> ThrowOnWrite { get; } = [];
 
     public Task<ShokoSnapshot> ReadAsync(CancellationToken ct)
     {
@@ -74,15 +125,28 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter
         return Task.FromResult(new ShokoSnapshot([.. Files.Values], new MyListIndex(MyList), DateTimeOffset.UtcNow, Fresh));
     }
 
-    public ShokoVideoEntry? GetVideo(int videoId) => GoneAfterRead.Contains(videoId) ? null : Live.TryGetValue(videoId, out var v) ? v : Files.GetValueOrDefault(videoId);
+    public ShokoVideoEntry? GetVideo(int videoId)
+    {
+        if (ThrowOnGetVideo.TryGetValue(videoId, out var unexpected))
+            throw unexpected;
+        return GoneAfterRead.Contains(videoId) ? null : Live.TryGetValue(videoId, out var v) ? v : Files.GetValueOrDefault(videoId);
+    }
 
-    public ShokoUserStats ReadStats(int videoId) => Stats.GetValueOrDefault(videoId) ?? new ShokoUserStats(0, null);
+    public ShokoUserStats ReadStats(int videoId)
+    {
+        if (ThrowOnReadStats.TryGetValue(videoId, out var unexpected))
+            throw unexpected;
+        return Stats.GetValueOrDefault(videoId) ?? new ShokoUserStats(0, null);
+    }
 
-    public Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct)
+    public async Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct)
     {
         OnWrite?.Invoke(videoId);
+        if (OnWriteAsync is { } hold)
+            await hold(videoId);
+        if (ThrowOnWrite.TryGetValue(videoId, out var unexpected))
+            throw unexpected;
         Writes.Add((videoId, ShokoWatchWriter.TruncateToSeconds(when)));
-        return Task.CompletedTask;
     }
 }
 
@@ -100,24 +164,42 @@ internal sealed class RunnerHarness : IDisposable
             PathMap = [new PathMapEntry("/plex", "/shoko")],
         };
         LedgerPath = _tmp.File("ledger.sqlite");
-        Ledger = new LedgerStore(LedgerPath);
-        Runner = new ReconcileRunner(
-            Plex,
-            Shoko,
-            Shoko,
-            Ledger,
-            new ReportWriter(_tmp.File("reports")),
-            new FakeSettings(Config),
-            new FixedTime(Now),
-            NullLogger<ReconcileRunner>.Instance);
+        ReportsPath = _tmp.File("reports");
+        (Ledger, Runner) = Open();
     }
 
     public PlexReconcilerConfig Config { get; }
     public FakePlex Plex { get; } = new();
     public FakeShoko Shoko { get; } = new();
+    public ManualTime Clock { get; } = new(Now);
     public string LedgerPath { get; }
-    public LedgerStore Ledger { get; }
-    public ReconcileRunner Runner { get; }
+    public string ReportsPath { get; }
+    public LedgerStore Ledger { get; private set; }
+    public ReconcileRunner Runner { get; private set; }
+
+    private (LedgerStore, ReconcileRunner) Open()
+    {
+        var ledger = new LedgerStore(LedgerPath);
+        var runner = new ReconcileRunner(
+            Plex,
+            Shoko,
+            Shoko,
+            ledger,
+            new ReportWriter(ReportsPath),
+            new FakeSettings(Config),
+            Clock,
+            NullLogger<ReconcileRunner>.Instance);
+        return (ledger, runner);
+    }
+
+    /// <summary>The ledger file is lost (a wiped data directory): later runs start from an empty one.</summary>
+    public void LoseLedger()
+    {
+        Ledger.Dispose();
+        foreach (var file in Directory.GetFiles(Path.GetDirectoryName(LedgerPath)!, Path.GetFileName(LedgerPath) + "*"))
+            File.Delete(file);
+        (Ledger, Runner) = Open();
+    }
 
     /// <summary>Raw (kind, status, before, after) ledger columns, in write order.</summary>
     public List<(string Kind, string Status, string? Before, string? After)> LedgerRows()
@@ -134,6 +216,17 @@ internal sealed class RunnerHarness : IDisposable
         return rows;
     }
 
+    /// <summary>Changes the ledger file behind the store's back, the way a hand edit or a carried-over file would.</summary>
+    public void ExecLedger(string sql)
+    {
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection(
+            new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = LedgerPath, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
     public static DateTimeOffset Ts(string iso) => DateTimeOffset.Parse(iso, System.Globalization.CultureInfo.InvariantCulture);
 
     public static MyListSnapshotEntry Ml(int fid, int eid, string? viewed = null) =>
@@ -143,7 +236,10 @@ internal sealed class RunnerHarness : IDisposable
         Shoko.Files[shokoId] = new ShokoVideoEntry(shokoId, fid, new[] { eid }, false, new[] { path }, Ts(created), 700, $"G{fid}");
 
     public void AddItem(string ratingKey, string path, int views = 0, string? last = null) =>
-        Plex.Items.Add(new PlexItem(ratingKey, 4, new[] { path }, views, last is null ? null : Ts(last)));
+        AddItem(ratingKey, [path], views, last);
+
+    public void AddItem(string ratingKey, string[] paths, int views = 0, string? last = null) =>
+        Plex.Items.Add(new PlexItem(ratingKey, 4, paths, views, last is null ? null : Ts(last)));
 
     public void AddPlay(string ratingKey, string when)
     {
@@ -161,8 +257,12 @@ internal sealed class RunnerHarness : IDisposable
         AddPlay(key, play);
     }
 
-    public Task<RunResult> Run(bool apply = true, int? limit = null, RunScope? scope = null, CancellationToken? ct = null) =>
-        Runner.RunAsync(apply, limit, scope, ct ?? TestContext.Current.CancellationToken);
+    public Task<RunResult> Run(
+        bool apply = true, int? limit = null, RunScope? scope = null, CancellationToken? ct = null, string? source = null) =>
+        Runner.RunAsync(apply, limit, scope, ct ?? TestContext.Current.CancellationToken, source);
+
+    /// <summary>The meta file published next to a run's CSV.</summary>
+    public static RunMeta? Meta(RunResult result) => ReportWriter.LoadRunMeta(Path.ChangeExtension(result.ReportPath, ".json"));
 
     public static List<Dictionary<string, string>> Rows(RunResult result) => Csv.Read(result.ReportPath);
 

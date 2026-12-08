@@ -7,8 +7,9 @@ public static class PlexServiceCollectionExtensions
 {
     /// <summary>
     /// Registers the named <see cref="HttpClient"/> (<see cref="PlexClient.HttpClientName"/>) with an infinite client
-    /// timeout so <see cref="PlexClient"/> enforces separate per-request read (60s) and write (25s) timeouts, and
-    /// registers <see cref="IPlexClient"/> backed by <see cref="IHttpClientFactory"/>.
+    /// timeout so <see cref="PlexClient"/> enforces its own per-request timeouts
+    /// (<see cref="PlexClient.DefaultReadTimeout"/> and <see cref="PlexClient.DefaultWriteTimeout"/>), and registers
+    /// <see cref="IPlexClient"/> backed by <see cref="IHttpClientFactory"/>.
     /// </summary>
     public static IHttpClientBuilder AddPlexClient(this IServiceCollection services)
     {
@@ -16,7 +17,7 @@ public static class PlexServiceCollectionExtensions
         var builder = services.AddHttpClient(PlexClient.HttpClientName, client =>
         {
             client.Timeout = Timeout.InfiniteTimeSpan;
-        });
+        }).ConfigurePrimaryHttpMessageHandler(CreatePrimaryHandler);
         services.TryAddSingleton<IPlexClient>(sp => new PlexClient(
             sp.GetRequiredService<IHttpClientFactory>(),
             sp.GetRequiredService<Func<PlexConnection>>()));
@@ -45,6 +46,13 @@ public static class PlexServiceCollectionExtensions
         {
             client.BaseAddress = PlexOAuthClient.BaseAddress;
             client.Timeout = PlexOAuthClient.DefaultTimeout;
-        });
+        }).ConfigurePrimaryHttpMessageHandler(CreatePrimaryHandler);
     }
+
+    /// <summary>
+    /// Redirects are not followed: a redirect would carry the <c>X-Plex-Token</c> header to whatever host the
+    /// response names. A 3xx answer surfaces as a <see cref="PlexException"/> of kind
+    /// <see cref="PlexFailureKind.Redirect"/> instead.
+    /// </summary>
+    private static SocketsHttpHandler CreatePrimaryHandler() => new() { AllowAutoRedirect = false };
 }

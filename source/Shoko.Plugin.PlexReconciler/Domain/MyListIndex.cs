@@ -5,6 +5,7 @@ public sealed class MyListIndex
 {
     private readonly HashSet<int> _watchedFids = [];
     private readonly HashSet<int> _watchedEids = [];
+    private readonly HashSet<int> _undatedEids = [];
     private readonly HashSet<int> _allFids = [];
     private readonly Dictionary<int, List<DateTimeOffset>> _views = [];
     private readonly Dictionary<int, HashSet<int>> _fidEids = [];
@@ -14,12 +15,12 @@ public sealed class MyListIndex
     {
         foreach (var entry in entries)
         {
-            if (entry.Fid is { } fileId and not 0)
+            if (entry.Fid is { } fid and not 0)
             {
-                _allFids.Add(fileId);
-                _fileStates[fileId] = MergeState(_fileStates.GetValueOrDefault(fileId), entry);
+                _allFids.Add(fid);
+                _fileStates[fid] = MergeState(_fileStates.GetValueOrDefault(fid), entry);
                 if (entry.Eid is { } linked)
-                    GetOrAdd(_fidEids, fileId).Add(linked);
+                    GetOrAdd(_fidEids, fid).Add(linked);
             }
             if (!entry.IsViewed && entry.ViewedAt is null)
                 continue;
@@ -30,6 +31,8 @@ public sealed class MyListIndex
                 _watchedEids.Add(eid);
                 if (entry.ViewedAt is { } viewedAt)
                     GetOrAdd(_views, eid).Add(viewedAt);
+                else
+                    _undatedEids.Add(eid);
             }
         }
     }
@@ -58,27 +61,23 @@ public sealed class MyListIndex
 
     public bool FidWatched(int? fid) => fid is { } f and not 0 && _watchedFids.Contains(f);
 
-    /// <summary>Episodes AniDB links this file to (every snapshot entry for the fid with an EpisodeID).</summary>
-    public IReadOnlySet<int> EidsForFid(int? fid) =>
-        fid is { } f and not 0 && _fidEids.TryGetValue(f, out var eids) ? eids.ToHashSet() : new HashSet<int>();
-
-    internal IReadOnlySet<int>? TryGetEidsForFidView(int? fid) =>
+    /// <summary>
+    /// Episodes AniDB links this file to (every snapshot entry for the fid with an EpisodeID), or null when the
+    /// snapshot links it to none.
+    /// </summary>
+    internal IReadOnlySet<int>? EidsForFid(int? fid) =>
         fid is { } f and not 0 && _fidEids.TryGetValue(f, out var eids) ? eids : null;
 
     /// <summary>State, latest view date and anime id of a file in the snapshot (for reports), or null.</summary>
     public MyListFileState? FileState(int? fid) => fid is { } f and not 0 ? _fileStates.GetValueOrDefault(f) : null;
 
-    public IReadOnlyList<DateTimeOffset> EpisodeWatchedAt(int eid) =>
-        _views.TryGetValue(eid, out var dates) ? [.. dates] : [];
+    /// <summary>Episodes with at least one watched entry, dated or not.</summary>
+    internal IReadOnlySet<int> WatchedEids => _watchedEids;
 
-    public IReadOnlySet<int> WatchedEids() => _watchedEids.ToHashSet();
+    /// <summary>Any watched entry of the episode lacks a view date, whether or not another entry has one.</summary>
+    internal bool HasUndatedWatch(int eid) => _undatedEids.Contains(eid);
 
-    internal IReadOnlySet<int> WatchedEidsView => _watchedEids;
-
-    internal bool EpisodeWatched(int eid) => _watchedEids.Contains(eid);
-
-    internal bool HasUndatedWatch(int eid) => _watchedEids.Contains(eid) && !_views.ContainsKey(eid);
-
+    /// <summary>The latest dated watch of the episode, or null when it has none.</summary>
     internal DateTimeOffset? MaxWatchForEpisode(int eid)
     {
         if (!_views.TryGetValue(eid, out var dates) || dates.Count == 0)
@@ -92,18 +91,6 @@ public sealed class MyListIndex
         return max;
     }
 
-    /// <summary>
-    /// The latest watch date over these episodes, or null when none has one. Also null when any of them is watched
-    /// without a date: an undated watch could be the latest, so no cutoff can be trusted.
-    /// </summary>
-    public DateTimeOffset? MaxWatch(IEnumerable<int> eids)
-    {
-        var list = eids.ToList();
-        if (list.Any(eid => _watchedEids.Contains(eid) && !_views.ContainsKey(eid)))
-            return null;
-        var dates = list.SelectMany(eid => _views.GetValueOrDefault(eid) ?? []).ToList();
-        return dates.Count == 0 ? null : dates.Max();
-    }
 }
 
 /// <summary>Whether the MyList snapshot is recent enough to drive R2/R2b writes.</summary>

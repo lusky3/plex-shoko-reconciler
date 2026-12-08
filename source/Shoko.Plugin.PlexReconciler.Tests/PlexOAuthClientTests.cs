@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using Microsoft.Extensions.DependencyInjection;
 using Shoko.Plugin.PlexReconciler.Plex;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
@@ -69,15 +70,79 @@ public sealed class PlexOAuthClientTests
     }
 
     [Fact]
+    public async Task PollOfAPinPlexNoLongerKnowsThrowsPinExpired()
+    {
+        var (client, _) = Make("""{"errors":[{"code":1020,"message":"Code not found or expired"}]}""", HttpStatusCode.NotFound);
+
+        var ex = await Assert.ThrowsAsync<PlexPinExpiredException>(
+            () => client.PollPinAsync(7, "cid", TestContext.Current.CancellationToken));
+
+        Assert.IsAssignableFrom<PlexException>(ex);
+        Assert.Equal("plex.tv GET api/v2/pins/7 failed with HTTP 404", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    public async Task PollFailuresOtherThan404AreNotPinExpired(HttpStatusCode status)
+    {
+        var (client, _) = Make("{}", status);
+
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.PollPinAsync(7, "cid", TestContext.Current.CancellationToken));
+
+        Assert.IsNotType<PlexPinExpiredException>(ex);
+    }
+
+    [Fact]
+    public async Task A404OutsideThePinPollIsAPlainFailure()
+    {
+        var (client, _) = Make("{}", HttpStatusCode.NotFound);
+
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.GetResourcesAsync("tok", "cid", TestContext.Current.CancellationToken));
+
+        Assert.IsNotType<PlexPinExpiredException>(ex);
+    }
+
+    [Fact]
+    public async Task StartPinReturnsTheExpiryPlexSupplies()
+    {
+        var (client, _) = Make("""{"id":1,"code":"C","expiresIn":1800,"expiresAt":"2026-03-01T12:30:00Z"}""");
+
+        var pin = await client.StartPinAsync("cid", TestContext.Current.CancellationToken);
+
+        Assert.Equal(TimeSpan.FromMinutes(30), pin.ExpiresIn);
+        Assert.Equal(new DateTimeOffset(2026, 3, 1, 12, 30, 0, TimeSpan.Zero), pin.ExpiresAt);
+    }
+
+    [Theory]
+    [InlineData("""{"id":1,"code":"C"}""")]
+    [InlineData("""{"id":1,"code":"C","expiresIn":"soon","expiresAt":42}""")]
+    [InlineData("""{"id":1,"code":"C","expiresIn":-5,"expiresAt":"not a date"}""")]
+    [InlineData("""{"id":1,"code":"C","expiresIn":null,"expiresAt":null}""")]
+    public async Task StartPinWithoutAUsableExpiryStillStarts(string body)
+    {
+        var (client, _) = Make(body);
+
+        var pin = await client.StartPinAsync("cid", TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, pin.PinId);
+        Assert.Null(pin.ExpiresIn);
+        Assert.Null(pin.ExpiresAt);
+    }
+
+    [Fact]
     public async Task ResourcesSendTokenAndKeepOnlyServers()
     {
         var (client, handler) = Make("""
             [
-              {"name":"Home","provides":"server","connections":[
+              {"name":"Home","provides":"server","owned":true,"connections":[
                 {"uri":"http://10.0.0.2:32400","local":true},
                 {"uri":"https://relay.plex.direct:443","local":false}]},
-              {"name":"Phone","provides":"player,client","connections":[{"uri":"http://10.0.0.9","local":true}]},
-              {"name":"Both","provides":"client, server","connections":[]}
+              {"name":"Phone","provides":"player,client","owned":true,"connections":[{"uri":"http://10.0.0.9","local":true}]},
+              {"name":"Both","provides":"client, server","owned":true,"connections":[]}
             ]
             """);
 
@@ -93,6 +158,43 @@ public sealed class PlexOAuthClientTests
     }
 
     [Fact]
+    public async Task ResourcesLeaveOutServersTheAccountDoesNotOwn()
+    {
+        // The account token goes to whichever server is picked, so a server shared by someone else must not be offered.
+        var (client, _) = Make("""
+            [
+              {"name":"Mine","provides":"server","owned":true,"connections":[{"uri":"http://10.0.0.2:32400","local":true}]},
+              {"name":"Shared","provides":"server","owned":false,"connections":[{"uri":"https://friend.example:32400","local":false}]},
+              {"name":"NoOwnedField","provides":"server","connections":[{"uri":"https://unknown.example:32400","local":false}]},
+              {"name":"OwnedAsText","provides":"server","owned":"true","connections":[]},
+              {"name":"OwnedAsNumber","provides":"server","owned":1,"connections":[]},
+              {"name":"OwnedNull","provides":"server","owned":null,"connections":[]}
+            ]
+            """);
+
+        var servers = await client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken);
+
+        Assert.Equal(["Mine"], servers.Select(s => s.Name));
+    }
+
+    [Theory]
+    [InlineData("""{"id":"123","code":"AB12"}""")]
+    [InlineData("""{"id":null,"code":"AB12"}""")]
+    [InlineData("""{"id":1.5,"code":"AB12"}""")]
+    [InlineData("""{"id":true,"code":"AB12"}""")]
+    [InlineData("""{"code":"AB12"}""")]
+    [InlineData("""{"id":7}""")]
+    [InlineData("""{"id":7,"code":""}""")]
+    [InlineData("""[1]""")]
+    public async Task StartPinRejectsAnUnexpectedPayloadWithAPlexException(string body)
+    {
+        var (client, _) = Make(body);
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.StartPinAsync("cid", TestContext.Current.CancellationToken));
+        Assert.Contains("unexpected payload", ex.Message);
+    }
+
+    [Fact]
     public async Task HttpErrorsThrowWithoutLeakingTheToken()
     {
         var (client, _) = Make("nope", HttpStatusCode.Unauthorized);
@@ -100,6 +202,47 @@ public sealed class PlexOAuthClientTests
             () => client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken));
         Assert.DoesNotContain("secret-token", ex.Message);
         Assert.Contains("401", ex.Message);
+        Assert.Equal((PlexFailureKind.TokenRejected, 401), (ex.Kind, ex.StatusCode));
+    }
+
+    [Fact]
+    public async Task AHandBuiltHttpClientIsLeftUnchangedAndStillReachesPlexTv()
+    {
+        var handler = new StubHandler(_ => (HttpStatusCode.OK, """{"id":1,"code":"C"}"""));
+        using var http = new HttpClient(handler);
+
+        await new PlexOAuthClient(http).StartPinAsync("cid", TestContext.Current.CancellationToken);
+
+        Assert.Null(http.BaseAddress);
+        Assert.Equal("plex.tv", Assert.Single(handler.Requests).RequestUri!.Host);
+    }
+
+    [Fact]
+    public async Task RedirectResponsesThrowWithTheStatus()
+    {
+        var (client, handler) = Make("", HttpStatusCode.Found);
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken));
+        Assert.Equal("plex.tv GET api/v2/resources failed with HTTP 302", ex.Message);
+        Assert.Equal((PlexFailureKind.Redirect, 302), (ex.Kind, ex.StatusCode));
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task RegisteredClientDoesNotFollowRedirectsSoTheTokenStaysWithPlexTv()
+    {
+        await using var server = new RedirectingServer();
+        var services = new ServiceCollection();
+        services.AddPlexOAuthClient().ConfigureHttpClient(http => http.BaseAddress = new Uri(server.BaseUrl + "/"));
+        await using var provider = services.BuildServiceProvider();
+        var client = provider.GetRequiredService<IPlexOAuthClient>();
+
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken));
+
+        Assert.Equal("plex.tv GET api/v2/resources failed with HTTP 302", ex.Message);
+        var head = Assert.Single(server.RequestHeads);
+        Assert.StartsWith("GET /api/v2/resources?", head);
     }
 
     private sealed class ThrowingHandler(Exception error) : HttpMessageHandler

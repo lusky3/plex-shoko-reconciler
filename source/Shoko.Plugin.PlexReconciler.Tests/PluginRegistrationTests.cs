@@ -1,0 +1,100 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Moq;
+using Shoko.Abstractions.Config;
+using Shoko.Abstractions.Config.Services;
+using Shoko.Abstractions.Metadata.Anidb.Services;
+using Shoko.Abstractions.Plugin;
+using Shoko.Abstractions.User.Events;
+using Shoko.Abstractions.User.Services;
+using Shoko.Abstractions.Video.Services;
+using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Plex;
+using Shoko.Plugin.PlexReconciler.Runtime;
+using Shoko.Plugin.PlexReconciler.Shoko;
+using Shoko.Plugin.PlexReconciler.Storage;
+using Shoko.Plugin.PlexReconciler.Web;
+
+namespace Shoko.Plugin.PlexReconciler.Tests;
+
+/// <summary>The container Shoko builds from <see cref="Plugin.RegisterServices(IServiceCollection, IApplicationPaths)"/>, with doubles for what Shoko supplies.</summary>
+public sealed class PluginRegistrationTests : IDisposable
+{
+    private readonly TempDirectory _tmp = new();
+    private readonly PlexReconcilerConfig _config = new() { PlexUrl = "http://plex:32400", PlexToken = "plex-token" };
+    private readonly Mock<IUserDataService> _userData = new();
+    private readonly ServiceProvider _provider;
+
+    public PluginRegistrationTests()
+    {
+        var paths = new Mock<IApplicationPaths>();
+        paths.SetupGet(p => p.DataPath).Returns(_tmp.Path);
+        var configuration = new Mock<IConfigurationService>();
+        configuration.Setup(c => c.Load<PlexReconcilerConfig>(It.IsAny<bool>())).Returns(_config);
+        configuration.Setup(c => c.Load(It.IsAny<ConfigurationInfo>(), It.IsAny<bool>())).Returns(_config);
+        configuration.Setup(c => c.CreateProvider<PlexReconcilerConfig>())
+            .Returns(() => new ConfigurationProvider<PlexReconcilerConfig>(configuration.Object));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(configuration.Object);
+        services.AddSingleton(Mock.Of<IVideoService>());
+        services.AddSingleton(Mock.Of<IMylistService>());
+        services.AddSingleton(Mock.Of<IUserService>());
+        services.AddSingleton(_userData.Object);
+        Plugin.RegisterServices(services, paths.Object);
+        _provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+    }
+
+    public void Dispose()
+    {
+        _provider.Dispose();
+        _tmp.Dispose();
+    }
+
+    public static TheoryData<Type> RegisteredServices =>
+    [
+        typeof(TimeProvider),
+        typeof(IReconcileSettings),
+        typeof(IPlexClient),
+        typeof(IPlexOAuthClient),
+        typeof(LedgerStore),
+        typeof(ReportWriter),
+        typeof(ReportReader),
+        typeof(IShokoSnapshotReader),
+        typeof(IShokoWatchWriter),
+        typeof(ShokoWatchWriter),
+        typeof(ReconcileRunner),
+        typeof(ReconcileWorker),
+        typeof(PlexLinkService),
+        typeof(IPlexServerProbe),
+    ];
+
+    [Theory]
+    [MemberData(nameof(RegisteredServices))]
+    public void EveryRegisteredServiceResolves(Type service) => Assert.NotNull(_provider.GetRequiredService(service));
+
+    [Fact]
+    public void TheHostedServiceIsTheWorkerTheRoutesUse() =>
+        Assert.Same(_provider.GetRequiredService<ReconcileWorker>(), Assert.Single(_provider.GetServices<IHostedService>()));
+
+    [Fact]
+    public void SettingsComeFromShokosConfigurationProvider() =>
+        Assert.Same(_config, _provider.GetRequiredService<IReconcileSettings>().Current);
+
+    [Fact]
+    public void DataFilesLiveUnderThePluginsOwnDirectory()
+    {
+        var directory = Path.Combine(_tmp.Path, "plugins", Plugin.PluginId.ToString());
+        Assert.True(Directory.Exists(directory));
+        Assert.Equal(Path.Combine(directory, "reports"), _provider.GetRequiredService<ReportWriter>().ReportsDirectory);
+    }
+
+    [Fact]
+    public void SetupSubscribesToShokosWatchEvents()
+    {
+        new Plugin().Setup(_provider);
+
+        _userData.VerifyAdd(u => u.VideoUserDataSaved += It.IsAny<EventHandler<VideoUserDataSavedEventArgs>>(), Times.Once());
+    }
+}

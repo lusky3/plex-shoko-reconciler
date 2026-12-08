@@ -20,8 +20,8 @@ internal static class Plans
     public static ShokoVideoEntry Shoko(int fileId, int? fid, int[] eids, string path, bool manual = false, DateTimeOffset? created = null, bool noCreated = false) =>
         new(fileId, fid, eids, manual, new[] { path }, noCreated ? null : created ?? T0);
 
-    public static PlexItem Item(string rk, string[] paths, int views = 1, DateTimeOffset? last = null, int section = 4) =>
-        new(rk, section, paths, views, last);
+    public static PlexItem Item(string rk, string[] paths, int views = 1, DateTimeOffset? last = null, int section = 4, string? title = null) =>
+        new(rk, section, paths, views, last, title);
 
     public static PlexItem Item(string rk, string path, int views = 1, DateTimeOffset? last = null, int section = 4) =>
         Item(rk, [path], views, last, section);
@@ -79,6 +79,70 @@ internal sealed class Scenario
 
 public class ReconcilePlannerTests
 {
+    // ---- display title and path (report columns only) ----
+
+    [Fact]
+    public void ASetCarriesThePlexTitleAndTheMatchedShokoPath()
+    {
+        var scenario = Scenario.Simple(
+            items: [Plans.Item("a", ["/plex/x.mkv"], last: Plans.T2, title: "Show S01E05 Pilot")],
+            files: [Plans.Shoko(1, 12345, [50], "/shoko/x.mkv")]);
+
+        var set = Assert.Single(scenario.Run(map: [new PathMapEntry("/plex", "/shoko")]));
+
+        Assert.Equal(ActionKind.SetFileWatched, set.Kind);
+        Assert.Equal(("Show S01E05 Pilot", "/shoko/x.mkv"), (set.Title, set.Path));
+    }
+
+    [Fact]
+    public void AnItemWithoutAShokoFileIsReportedWithItsPlexPath()
+    {
+        var scenario = Scenario.Simple(
+            items: [Plans.Item("a", ["/elsewhere/first.mkv", "/elsewhere/second.mkv"], last: Plans.T2, title: "Show S01E05")]);
+
+        var report = Assert.Single(scenario.Run());
+
+        Assert.Equal(Reasons.NoShokoMatch, report.Reason);
+        Assert.Equal(("Show S01E05", "/elsewhere/first.mkv"), (report.Title, report.Path));
+    }
+
+    [Fact]
+    public void AnR1MarkCarriesTheTitleAndThePlexPath()
+    {
+        var scenario = Scenario.Simple(
+            items: [Plans.Item("a", ["/plex/x.mkv"], views: 0, title: "Show S01E05")],
+            files: [Plans.Shoko(1, 12345, [50], "/shoko/x.mkv")],
+            entries: [Plans.Entry(999, 50, Plans.T1)]);
+
+        var mark = Assert.Single(scenario.Run(map: [new PathMapEntry("/plex", "/shoko")]));
+
+        Assert.Equal(ActionKind.MarkPlexPlayed, mark.Kind);
+        Assert.Equal(("Show S01E05", "/plex/x.mkv"), (mark.Title, mark.Path));
+    }
+
+    [Fact]
+    public void AReportAboutAShokoFileCarriesThatFilesPath()
+    {
+        // Only the parent directory and file name agree, so the file is reported and never written.
+        var scenario = Scenario.Simple(
+            items: [Plans.Item("a", ["/plex/Show/x.mkv"], last: Plans.T2, title: "Show S01E05")],
+            files: [Plans.Shoko(1, 12345, [50], "/other/Show/x.mkv")]);
+
+        var report = Assert.Single(scenario.Run());
+
+        Assert.Equal(Reasons.FallbackMatch, report.Reason);
+        Assert.Equal(("Show S01E05", "/other/Show/x.mkv"), (report.Title, report.Path));
+    }
+
+    [Fact]
+    public void AnItemWithoutMetadataHasNoTitleAndStillAPath()
+    {
+        var set = Assert.Single(Scenario.Simple().Run());
+
+        Assert.Null(set.Title);
+        Assert.Equal("/p/x.mkv", set.Path);
+    }
+
     private static readonly DateTimeOffset T1 = Plans.T1, T2 = Plans.T2, T3 = Plans.T3, T2025 = Plans.T2025, T0 = Plans.T0;
 
     private static MyListSnapshotEntry Entry(int? fid, int? eid, DateTimeOffset? when) => Plans.Entry(fid, eid, when);
@@ -356,6 +420,45 @@ public class ReconcilePlannerTests
         Assert.Equal([(ActionKind.MarkPlexPlayed, Rule.R1)], SR1AlreadyFidWatched().Run().Select(a => (a.Kind, a.Rule)));
     }
 
+    // --- viewCount 0 with a history play: the user un-marked an item they did play, so it is not "unwatched" ---
+
+    [Fact]
+    public void UnmarkedItemWithHistoryIsNotMarkedPlayedAgain()
+    {
+        var acts = Simple(
+            items: [Item("a", "/p/x.mkv", views: 0)],
+            entries: [Entry(12345, 50, T1)],
+            history: History(("a", [T2]))).Run();
+        Assert.Empty(acts); // no R1; the file itself is watched on AniDB, so no SET either
+    }
+
+    [Fact]
+    public void UnmarkedItemWithHistoryGoesThroughTheRewatchGateNotR1()
+    {
+        var sc = SReupload(); // episode watched on AniDB through another release at T1
+        sc.History = History(("a", [T2]));
+        var acts = sc.Run();
+        Assert.DoesNotContain(acts, a => a.Kind == ActionKind.MarkPlexPlayed);
+        var set = Assert.Single(Sets(acts));
+        Assert.Equal((Rule.R2b, (DateTimeOffset?)T2, (int?)0), (set.Rule, set.When, set.PlexViewCount));
+    }
+
+    [Fact]
+    public void UnmarkedItemWithHistoryRecordsThePlayWhenAnidbIsUnwatched()
+    {
+        var acts = Simple(items: [Item("a", "/p/x.mkv", views: 0)], history: History(("a", [T2, T1]))).Run();
+        var set = Assert.Single(acts);
+        Assert.Equal((ActionKind.SetFileWatched, Rule.R2, (DateTimeOffset?)T1), (set.Kind, set.Rule, set.When));
+    }
+
+    [Fact]
+    public void UnwatchedItemWithAnEmptyHistoryRowStillFollowsR1()
+    {
+        var sc = SReupload();
+        sc.History = History(("a", []));
+        Assert.Equal([ActionKind.MarkPlexPlayed], sc.Run().Select(a => a.Kind));
+    }
+
     [Fact]
     public void OutputSortedByRatingKeyThenFileId()
     {
@@ -561,15 +664,14 @@ public class ReconcilePlannerTests
     [Fact]
     public void PlanRejectsUnknownR2bPolicy()
     {
-        var ex = Assert.Throws<ArgumentException>(() => Wire.ParseR2bPolicy("recrod"));
-        Assert.Contains("r2b_policy", ex.Message);
         var sc = SNewWatch();
-        Assert.Throws<ArgumentException>(() =>
+        var ex = Assert.Throws<ArgumentException>(() =>
             ReconcilePlanner.Plan(sc.Items, sc.History, new PathMatcher(sc.Files, []), sc.MyList(), (R2bPolicy)42, true));
+        Assert.Contains("r2b_policy", ex.Message);
     }
 
     [Fact]
-    public void ManyConflictsPlanQuickly()
+    public void ManyConflictsAreSettledInOneReplanningPass()
     {
         // Replanning settles every independent same-episode conflict per pass (not one per pass).
         const int n = 1500;
@@ -592,10 +694,9 @@ public class ReconcilePlannerTests
             }
         }
         var sc = new Scenario { Items = items, Files = files, Entries = entries, History = history };
-        var stopwatch = Stopwatch.StartNew();
-        var acts = sc.Run();
-        stopwatch.Stop();
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(1), $"plan took {stopwatch.Elapsed.TotalSeconds:F2}s");
+        var acts = ReconcilePlanner.Plan(
+            sc.Items, sc.History, new PathMatcher(sc.Files, []), sc.MyList(), sc.Policy, sc.Fresh, null, null, out var passes);
+        Assert.Equal(2, passes); // one pass that finds all 1500 conflicts, one that finds none left
         // per episode: the earlier file gets R2, the later one an R2b gated on the earlier date
         var expected = Enumerable.Range(0, n).SelectMany(_ => new[] { (Rule.R2, (DateTimeOffset?)T1), (Rule.R2b, (DateTimeOffset?)T2) });
         Assert.Equal(expected, Sets(acts).Select(a => (a.Rule, a.When)));
@@ -787,6 +888,51 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
+    public void R2bBlockedWhenOneEpisodeHasBothADatedAndAnUndatedWatch()
+    {
+        // the undated watch of episode 50 could be later than the dated one, so T1 is no safe cutoff
+        var acts = Simple(
+            entries: [Entry(999, 50, T1), new MyListSnapshotEntry(998, 50, 1, null, "HDD", IsViewed: true)],
+            history: History(("a", [T2]))).Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R2b, "no_playback")], Reports(acts));
+    }
+
+    [Fact]
+    public void WatchStateMaxWatchIsTheLatestDateOverTheEpisodes()
+    {
+        var state = new WatchState(new MyListIndex([Entry(1, 50, T1), Entry(2, 50, T2), Entry(3, 51, T1)]), []);
+        Assert.Equal(T2, state.MaxWatch([50, 51]));
+        Assert.Null(state.MaxWatch([52]));
+    }
+
+    [Fact]
+    public void WatchStateMaxWatchIsNullWhenAnyWatchedEpisodeIsUndated()
+    {
+        var index = new MyListIndex([Entry(1, 50, T1), new MyListSnapshotEntry(2, 51, 1, null, "HDD", IsViewed: true)]);
+        var state = new WatchState(index, []);
+        Assert.Null(state.MaxWatch([50, 51]));
+        Assert.Equal(T1, state.MaxWatch([50]));
+    }
+
+    [Fact]
+    public void WatchStateMaxWatchCountsPendingWatches()
+    {
+        var state = new WatchState(new MyListIndex([Entry(1, 50, T1)]), [new PendingWatch(9, 900, new[] { 50 }, T3)]);
+        Assert.Equal(T3, state.MaxWatch([50]));
+    }
+
+    [Fact]
+    public void WatchStateMaxWatchIsNullForAnEpisodeWithADatedAndAnUndatedEntry()
+    {
+        var index = new MyListIndex([Entry(1, 50, T1), new MyListSnapshotEntry(2, 50, 1, null, "HDD", IsViewed: true), Entry(3, 51, T2)]);
+        var state = new WatchState(index, []);
+        Assert.Null(state.MaxWatch([50]));
+        Assert.Null(state.MaxWatch([51, 50]));
+        Assert.Equal(T2, state.MaxWatch([51]));
+    }
+
+    [Fact]
     public void WatchStatePlannedPrerequisitesMatchesOnlyPlannedWatches()
     {
         var state = new WatchState(
@@ -806,9 +952,11 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
-    public void WatchStatePlannedPrerequisitesScalesLinearly()
+    public void WatchStatePlannedPrerequisitesStaysUnderTenSecondsFor200000PlannedWatches()
     {
-        const int n = 5000;
+        // 200000 lookups over 200000 planned watches: indexed lookups take well under a second, a scan per lookup
+        // (4 * 10^10 steps) takes minutes, so the generous bound still tells them apart
+        const int n = 200_000;
         var planned = Enumerable.Range(0, n)
             .Select(i => new PendingWatch(i + 1, i + 1, new[] { 10_000 + i }, T1))
             .ToList();
@@ -822,6 +970,6 @@ public class ReconcilePlannerTests
         }
         stopwatch.Stop();
 
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromMilliseconds(250), $"PlannedPrerequisites took {stopwatch.Elapsed.TotalMilliseconds:F1}ms");
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10), $"PlannedPrerequisites took {stopwatch.Elapsed.TotalSeconds:F1}s");
     }
 }

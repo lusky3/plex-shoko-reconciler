@@ -1,68 +1,227 @@
-# Software Factory Template
+# Plex AniDB Reconciler (Shoko plugin)
 
-Reusable repository template for running an automated AI Agent Software Factory across GitHub Actions, Paperclip, and T3 Code.
+A Shoko Server 6 plugin that keeps Plex and AniDB watch state in step, in both directions:
 
-## Architecture Overview
+- When AniDB has every episode of a file as watched and the Plex item has never been played, the plugin marks the Plex item played (rule R1).
+- When Plex shows a play and AniDB has the episode unwatched, the plugin saves the watch date on the exact Shoko file that Plex played (rule R2). A play of a different release of an episode that is already watched gets its own date (rule R2b).
+- Anything it can't decide safely is listed in the run report and not written (rule R4).
 
-This template pairs a deterministic GitHub Actions pipeline with an always-on Tailscale control plane (`agent-factory` LXC 128 on `eos` running Paperclip and T3 Code):
+It never marks anything unwatched on Plex, Shoko or AniDB, and it never overwrites a watch date Shoko already has.
 
-1. **Idea to Specification (`agent:spec` label):** When a maintainer applies `agent:spec` to an issue, Claude Code drafts a structured specification under `specs/issue-<N>.md` along with acceptance tests in `tests/` and opens a pull request for human sign-off.
-2. **Specification to Implementation (`agent:build` label):** Once the specification is approved, applying `agent:build` dispatches Claude Code to implement the feature until the full verification gate (`pnpm run check`) passes.
-3. **Automated Bug Reproduction and Fix (`agent:fix` label):** Applying `agent:fix` to a bug issue requires the agent to write a failing regression test first before implementing the fix.
-4. **Cross-Model Adversarial Review (`factory-adversarial-review.yml`):** Non-draft pull requests receive an independent review from a second model family (Gemini CLI in GitHub Actions when `GEMINI_API_KEY` is configured, or Antigravity `agy` on `agent-factory`).
-5. **Anti-Cheating Guardrails (`scripts/factory-guardrails.mjs`):** Blocks pull requests that reduce net test count (without `human:allow-test-removal`), introduce `.skip` / `.only` / `@ts-ignore` / `oxlint-disable` / `@SuppressWarnings`, or modify protected workflow and guardrail files from an automated branch.
-6. **Self-Healing Dependency Maintenance (`renovate.json` + `factory-renovate-healer.yml`):** Renovate pins exact versions with a 3-day `minimumReleaseAge` and auto-merges minor/patch updates when CI passes. If a dependency upgrade fails CI, `factory-renovate-healer.yml` wakes Claude Code (capped at 2 attempts before applying `needs-human`) to adapt call sites without downgrading packages or deleting tests.
+The plugin writes to Shoko, not to AniDB directly: it saves the file's watch data for one Shoko user through Shoko's plugin API. Passing that on to the AniDB MyList is Shoko's own job and follows Shoko's AniDB settings.
 
-## Quick Setup for New Repositories
+"PXAR" is the name of the earlier standalone Python tool (`plex-anidb-reconciler`) that this plugin replaces. It survives as the short name in the plugin's URLs (`/pxar/...`) and in the `X-Pxar-Token` header.
 
-1. **Create a repository from this template:**
+## Prerequisites
 
-   ``` bash
-   gh repo create lusky3/<new-repo> --template lusky3/software-factory-template --private --clone
-   cd <new-repo>
-   bash scripts/bootstrap-repo-labels.sh
-   ```
+- Shoko Server 6. The plugin targets .NET 10 and `Shoko.Abstractions` 6.0.0; Shoko 5 is not supported.
+- A Shoko admin account. The plugin page and its API need Shoko's Admin policy.
+- A Plex Media Server that the Shoko host can reach over HTTP or HTTPS, and the Plex account that owns it. Play history is read for the server owner's account only.
+- Plex Pass, only if you want Plex webhooks. Everything else works without it.
 
-2. **Configure subscription-backed Claude Code authentication (`$0` extra API cost):**
-   Run `claude setup-token` locally using your Claude Code Team subscription and save the resulting OAuth token as a repository or account Actions secret named `CLAUDE_CODE_OAUTH_TOKEN`.
+## Install
 
-3. **Optional - Configure `GEMINI_API_KEY` for GitHub-hosted adversarial review:**
-   Add `GEMINI_API_KEY` to Repository Settings -> Secrets and variables -> Actions if you want `factory-adversarial-review.yml` to run on GitHub-hosted runners. Otherwise, the workflow logs a clean step summary note and you can run adversarial reviews through Antigravity (`agy`) on `agent-factory`.
+No release has been published yet (`manifest.json` has an empty `releases` list), so for now you build the plugin yourself. See [Build and test](#build-and-test).
 
-4. **Connect to the `agent-factory` Control Plane (`eos` LXC 128 over Tailscale):**
+Once a release exists, the release workflow attaches a zip per runtime to the GitHub release (named `<name>-<tag>-<runtime>.zip`) and commits the updated `manifest.json` to the `metadata` branch. Unpack the zip into Shoko's plugins folder and restart Shoko: plugins register their services when the server starts.
 
-   - **Paperclip (`http://100.114.52.112:3100`):** Feature Wall, backlog, issue monitors, budget caps, and scheduled routines.
-   - **T3 Code (`http://100.114.52.112:3773`):** Multi-repo worktree threads, mobile/desktop/web pairing, and durable Effect v4 workflows (`idea-to-pr` and `bug-to-pr`) driving Claude Code (`claude`) and Antigravity (`agy`).
+To get a zip without publishing a release, run the Release workflow by hand with a tag. A manual run builds the package and uploads it as a workflow artifact only.
 
-## Shoko Plugin (`Shoko.Plugin.PlexReconciler`)
+## First run
 
-The .NET 10 Shoko Server plugin port of PXAR lives in `source/` (see `SPEC.md` and `specs/`). Build and test it with:
+Nothing runs on its own after a fresh install. Polling and the Shoko event trigger are off by default, and a run is skipped until a Plex token, a Plex URL and at least one library are set.
+
+1. Open the "Plex AniDB Reconciler" page in Shoko's Web UI. It is only offered to admins. It opens on its Status page.
+2. Press "Link with Plex". The next page has a link, "Open plex.tv and approve the link", that opens plex.tv in a new tab. Approve there, come back and press "Check link status". The page does not check by itself. If you start another sign-in request, in this tab or another, the older page says it was replaced.
+3. Choose a server and press "Use this address". Only servers the linked account owns are offered, because the account token is sent to the server you pick. The address is tested before it is saved.
+4. Tick the libraries that hold anime and save. The picker refuses an empty selection, and with no library no run starts.
+5. If Plex and Shoko see the same files under different folders (for example Plex `/data/anime` and Shoko `/mnt/anime`), add a path map entry in the plugin's settings.
+6. On the Status page, press "Dry run (changes nothing)". A dry run plans everything and writes nothing. The page reloads every 10 seconds while a run is active or waiting.
+7. Read the result on the Runs page. Each row is one Plex item or Shoko file with the rule, the status and the reason. Rows with status `dry_run` are what an apply run would write; rows with status `reported` need your attention and are never written.
+8. When the dry run looks right, follow "Apply changes..." on the Status page. It leads to a confirmation page that says what apply does and how many writes the newest full dry run would make; "Apply now" there starts the run. Apply plans again at that moment, so the result can differ from the dry run if something changed in between.
+9. Optionally turn on polling, the Shoko event trigger or a webhook (below). All three start apply runs without asking.
+
+## Settings
+
+The settings are on the plugin's entry in Shoko's settings page.
+
+| Setting | Property | Default | What it does |
+| --- | --- | --- | --- |
+| Plex URL | `PlexUrl` | empty | Base URL of the Plex Media Server, for example `http://plex:32400`. Set by the server picker, or by hand. |
+| Plex token | `PlexToken` | empty | The `X-Plex-Token`. Set by linking with Plex, or paste one. Masked in the settings page. |
+| Plex client identifier | `PlexClientIdentifier` | a new GUID | Sent to plex.tv and the Plex server as `X-Plex-Client-Identifier`. No need to change it. |
+| Plex libraries | `PlexSections` | none | Ids of the Plex libraries to scan, each at least 1. Set by the library picker. Nothing runs while it is empty. |
+| Path map | `PathMap` | none | Pairs of a Plex path prefix and the Shoko prefix it stands for. The longest matching Plex prefix wins, and only on a folder boundary. An entry with an empty prefix on either side is ignored. |
+| Re-watch of a newer release | `R2bPolicy` | `Record` | `Record`: a re-watch of a different release gets its own watch date (R2b). `Ignore`: such re-watches are only listed in the report. |
+| Snapshot max age (hours) | `SnapshotMaxAgeHours` | 26 | Currently has no effect. Shoko doesn't expose when it fetched the MyList, so the plugin can't measure its age. What holds back R2 and R2b writes is an empty MyList. Accepts 1 or more. |
+| Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko together. The rest are reported as `capped` and wait for the next run. 0 allows none. |
+| Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs. 0 turns polling off. Values above 10080 (7 days) are treated as 7 days. When on, a run also starts when Shoko starts. A change needs a Shoko restart. |
+| Run when Shoko marks a file watched | `EnableR1EventTrigger` | off | Queues a full apply run whenever a file is saved as watched in Shoko. The plugin's own writes don't trigger it. |
+| Webhook token | `WebhookToken` | random, 32 hex characters | Shared secret for the Plex webhook and `/pxar/trigger`. Empty or only spaces: the webhook is disabled and `/pxar/trigger` accepts only a Shoko admin API key. Masked in the settings page, so set your own value if you need to paste it somewhere. |
+| Shoko user id | `ShokoUserId` | empty | The Shoko user whose watch data is read and written. Empty uses the first admin user. |
+
+## Rules
+
+There is no R3; the numbering comes from PXAR.
+
+| Rule | When | What happens |
+| --- | --- | --- |
+| R1 | The Plex item has never been played (view count 0 and no play in Plex's history) and AniDB has every episode of its file as watched. | The Plex item is marked played. |
+| R2 | The Plex item has been played and AniDB has none of the file's episodes as watched. | The watch date is saved on that Shoko file. The date is the earliest play in Plex's history, or Plex's "last viewed" date when there is no history. |
+| R2b | The Plex item has been played, AniDB already has the episodes as watched, but not this file. | If the policy is `Record` and Plex has a play later than the latest known watch and later than the file's import, that play's date is saved on the file. Otherwise the item is reported. |
+| R4 | The plugin can't tell which file or which date is right. | Reported only. Nothing is written. |
+
+A Plex item that was played and then marked unwatched (view count 0, but with history) is not treated as unplayed: R1 won't mark it again, and its plays still count for R2 and R2b.
+
+### Reasons you are likely to see
+
+In the `reason` column of a reported row:
+
+- `no_shoko_match`: no Shoko file has the Plex item's path. Add or fix a path map entry.
+- `fallback_match`: the file was only found by its folder name and file name, which could be another show's file of the same name. Add a path map entry so the full path matches.
+- `ambiguous_path`: more than one Shoko file fits the path. Fix the path map or remove the duplicate.
+- `unrecognised`: Shoko has no AniDB file id for the file.
+- `manual_link`: the file was linked to its episode by hand in Shoko. The plugin doesn't write for manual links.
+- `no_episodes`: Shoko links the file to no AniDB episode.
+- `eid_mismatch`: AniDB and Shoko link the file to different episodes. Nothing is written for the item until they agree.
+- `multi_version`: one played Plex item holds several files that are different Shoko files, so the plugin can't tell which one was played.
+- `partial_episode`: the file covers several episodes and AniDB has only some of them as watched.
+- `not_in_snapshot`: the file is not in the AniDB MyList that Shoko holds.
+- `stale_snapshot`: the MyList Shoko returned was empty, so nothing is written from Plex to Shoko. Get Shoko to sync the MyList, then run again.
+- `plex_marked_by_reconciler`: the item has no play in Plex's history and the plugin marked it played itself, so its "last viewed" date is not a real watch.
+- `no_date`, `unknown_file_age`, `predates_file`: Plex has no usable date for the watch, Shoko has no import date for the file, or the only date is older than the file's import.
+- `ignore_policy`: a re-watch that the "Re-watch of a newer release" setting says to ignore.
+- `no_playback`: a re-watch candidate with no play after the latest known watch and the file's import.
+- `multiple_prerequisites`: a re-watch that needs several other writes of the same run first. It is decided on a later run.
+
+In the `status` and `detail` columns:
+
+- `capped`: the run reached "Max writes per run". The row is written on a later run, or raise the setting.
+- `skipped_ledger`: the ledger says this write was already made.
+- `failed` with `shoko_changed`: the file changed in Shoko between planning and writing. It is planned again on the next run.
+- `skipped` with `shoko_already_watched`: Shoko already has a watch date for the file. It is left alone.
+- `skipped` with `prerequisite_not_applied`: a re-watch whose first watch was not written in this run.
+- `skipped` with `shutdown`: Shoko was stopping. Planned again on the next run.
+- `skipped` with `ledger_row_unreadable`: a row of the plugin's ledger can't be read, so the run wrote no watch date to Shoko at all. The Status page names the row. See [Safety notes](#safety-notes).
+- `applied` with `ledger_write_failed`: the change was made, then the ledger failed and the run stopped. The ledger has no row for this change.
+
+## Triggers and API
+
+All routes are on the Shoko server, under `/pxar`. Error responses are JSON `{ "error": "...", "code": "..." }`; `code` is stable for scripts.
+
+### Shared token
+
+`/pxar/webhook/plex` and `/pxar/trigger` take the webhook token as `?token=<token>` or as the `X-Pxar-Token` header. Use the header where you can; it stays out of URL logs. Plex can only send the query form.
+
+### `POST /pxar/webhook/plex`
+
+For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/pxar/webhook/plex?token=<token>`.
+
+- Needs the token. With an empty "Webhook token" setting the route answers 401 to everything: the webhook is disabled, not open.
+- Only `media.scrobble` events for a selected library queue a run: an apply run scoped to that one item. Other events are accepted and ignored.
+- Answers 202 with `{ "queued": ..., "coalesced": ... }`, or `{ "queued": false, "ignored": true, "reason": "..." }`. The reason is `not_a_scrobble`, `other_library` (a library that is not selected), or `not_configured` (no library is selected yet, so nothing is queued).
+- 400 for a body that is not the multipart form Plex sends, 413 for one over 2 MiB, 429 (with `Retry-After`) when the run queue is full.
+
+### `POST /pxar/trigger`
+
+For Tautulli and scripts.
+
+- Auth: the token, or a Shoko admin API key sent the way Shoko's own API takes it. No credentials: 401. A valid key of a non-admin user: 403.
+- A request authorised as a Shoko admin (not by the token) is refused with 403 `cross_origin` when a browser says another site started it: `Sec-Fetch-Site: cross-site`, or an `Origin` or `Referer` on another host or port. Scripts and `curl` send none of these headers and are not affected.
+- `apply=false` in the query queues a dry run. The default is an apply run.
+- Scope: `rating_key` in the query (repeatable), or a JSON body with `rating_key` and/or `rating_keys` (an array). With no rating key, or an empty one, it queues a full run. At most 200 different rating keys per request; reading stops at the first one over the limit.
+- Answers 202 with `{ "queued", "coalesced", "scope", "apply", "ratingKeys" }`. `scope` is `full` or `scoped`. `coalesced` is true when a waiting request already covers this one.
+- 400 for an invalid `apply`, a rating key that is not a plain number, more than 200 rating keys (`too_many_rating_keys`), or a body that is not valid JSON or not a JSON object; 413 for a body over 1 MiB; 429 (with `Retry-After`) when the run queue is full.
+
+Example of a scripted dry run:
 
 ``` bash
-dotnet build -c Release Shoko.Plugin.PlexReconciler.slnx
+curl -X POST -H "X-Pxar-Token: <token>" "<shoko-address>/pxar/trigger?apply=false"
+```
+
+### Run API
+
+Both need a Shoko admin and return JSON.
+
+- `GET /pxar/api/runs`: the stored runs, newest first, with mode, scope, snapshot state, `source` (what started the run: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key` or `web_ui`; null when not recorded) and counts per status.
+- `GET /pxar/api/runs/{id}`: one run and its rows. 404 for an unknown id.
+
+### `GET /pxar/healthz`
+
+Needs no login. Answers 200 while the background worker is alive and fewer than 3 runs in a row have failed, otherwise 503. The body has `status`, `loop`, `snapshot`, `lastRun`, `failedRuns` and `unhealthy`.
+
+### Plex link API
+
+The admin pages use their own form routes. For scripts there are JSON routes under `/pxar/auth/plex`, all for a Shoko admin and all refused when another site started the request:
+
+- `POST /pxar/auth/plex/start`: starts a sign-in request and returns `{ "pinId", "code", "authUrl" }`.
+- `POST /pxar/auth/plex/poll?pinId=<id>`: asks plex.tv whether the request was approved and, if so, stores the token. `{ "linked": true }` or `{ "linked": false }`; 410 `pin_expired` when the request ran out of time; 409 `unknown_pin` for any other id.
+- `GET /pxar/auth/plex/poll?pinId=<id>`: the same answers from what the server already knows. It asks plex.tv nothing and stores nothing, so only the POST completes a link.
+- `GET /pxar/auth/plex/resources`: the servers the linked account owns.
+- `POST /pxar/auth/plex/unlink`: removes the stored token.
+
+## Where things live
+
+Everything the plugin stores is in its own folder under Shoko's data directory:
+
+``` text
+<Shoko data directory>/plugins/d043353b-3a04-449b-9dd8-71d7c039987b/
+├── ledger.sqlite
+└── reports/
+    ├── <run id>.csv
+    ├── <run id>.json
+    └── <run id>.html
+```
+
+- `reports/` gets three files per run: the rows as CSV, a small JSON file describing the run, and a static HTML copy of the rows. Run ids look like `20261207T180411Z-ab12cd`. Only the newest 200 runs are kept.
+- The CSV columns are `rule`, `kind`, `status`, `rating_key`, `file_id`, `fid`, `eids`, `when`, `reason`, `detail`, `aid`, `release_group`, `anidb_state`, `anidb_viewdate`, `title`, `path`. Cells that a spreadsheet would run as a formula are prefixed with an apostrophe.
+- `ledger.sqlite` records every write the plugin made or tried: one row per applied or failed write, with the state before and after. Planned, skipped and reported items are only in the reports.
+
+## Safety notes
+
+- A dry run changes nothing on Plex or Shoko and adds no ledger row. It does write a report.
+- An apply run makes at most "Max writes per run" changes. Failed writes count against the limit too, so a run stays bounded while Plex or Shoko is down. The one exception is a file that fails the last check before writing (`shoko_changed`): nothing was sent, so it doesn't count.
+- Before each Shoko write the plugin reads the file again. If its AniDB file, its episodes or its path changed since planning, or it is now linked by hand, the write is dropped. If Shoko already has a watch date for it, the write is skipped.
+- The ledger is what stops a write from being repeated, and what stops a date the plugin itself put on Plex from coming back as a watch. An item the plugin marked played, or may have, is remembered even when the Plex call failed or timed out.
+- If the ledger file can't be opened (corrupt, locked, read-only or inaccessible), no run starts: nothing is read from Plex, nothing is written and no report is made. The plugin never recreates or replaces the file. Shoko still starts, and runs work again once the file can be opened.
+- If one of the ledger's applied watch rows can't be read (a hand-edited or carried-over ledger), runs still start but write no watch date to Shoko: without that row the plugin can't tell a re-watch of a newer release from a first watch. Those rows are listed as `skipped` with `ledger_row_unreadable`, the run counts as failed, and the Status page names the row id. Marking Plex items played (R1) goes on. Repair or delete the row in `ledger.sqlite` to resume.
+- If the plugin's settings can't be loaded, the worker keeps running, reports that on the Status page and tries again on the next request.
+- Runs never overlap. Requests wait in a bounded queue and run one at a time.
+- Webhooks, the poll timer and the Shoko event trigger start apply runs. Leave them off until a dry run looks right.
+
+## Upgrading
+
+From a build made before the code audit of this repository (see `specs/audit-*.md`):
+
+- New defaults apply to fresh installs only. Polling now defaults to off and "Run when Shoko marks a file watched" to off; an existing install keeps the values it has stored.
+- An empty "Webhook token" now disables the Plex webhook (it used to switch the check off). Set a token if you use the webhook.
+- `/pxar/trigger` with a Shoko API key now needs the key of an admin. The webhook token works as before.
+- The plugin no longer follows redirects from Plex, so that the Plex token is never sent to another address. If "Plex URL" redirects (for example an `http://` address behind a proxy that answers 301 to `https://`), runs fail and the Status page says that the Plex URL redirects. Choose the server's final address with "Choose server", or type it into the setting.
+- Plex servers shared with the linked account by someone else are no longer offered in the server picker. Only servers the account owns are.
+- Report CSV files have two more columns at the end, `title` and `path`. Older reports still open; those cells are empty.
+- A stored path map row with an empty prefix, and a poll interval above 7 days, still load. The row is ignored and the interval is treated as 7 days.
+
+## Build and test
+
+You need the .NET SDK named in `global.json` (10.0.100 or a later 10.0 feature band), and Node.js 24 with pnpm 10.33.0 for the repository checks.
+
+``` bash
+dotnet build -c Release Shoko.Plugin.PlexReconciler.slnx -warnaserror
 dotnet test --solution Shoko.Plugin.PlexReconciler.slnx
 ```
 
-## Local Verification Commands
-
 ``` bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm run check
 ```
 
-`pnpm run check` executes:
+`pnpm run check` runs `oxlint`, `tsc --noEmit`, `vitest run --coverage` and `node scripts/factory-guardrails.mjs`.
 
-- `pnpm run lint` (`oxlint`)
-- `pnpm run typecheck` (`tsc --noEmit`)
-- `pnpm run test` (`vitest run --coverage`)
-- `pnpm run guardrails` (`node scripts/factory-guardrails.mjs`)
+The release zip is produced by `dotnet shoko-build` (from `Shoko.BuildTools`, restored with `dotnet tool restore`). The exact command is in `.github/workflows/release.yml`.
 
-## Credits and Open-Source Dependencies
+## More
 
-- [Claude Code Action](https://github.com/anthropics/claude-code-action) (MIT)
-- [Run Gemini CLI Action](https://github.com/google-github-actions/run-gemini-cli) (Apache-2.0)
-- [Paperclip](https://github.com/paperclipai/paperclip) (MIT)
-- [T3 Code](https://github.com/pingdotgg/t3code) (MIT)
-- [Vitest](https://github.com/vitest-dev/vitest) (MIT)
-- [Oxlint](https://github.com/oxc-project/oxc) (MIT)
-- [TypeScript](https://github.com/microsoft/TypeScript) (Apache-2.0)
+- `SPEC.md` is the design document: how the rules, the runner, the HTTP routes and the storage behave.
+- `specs/` holds the per-change specifications.
+- `docs/factory.md` describes the issue labels and GitHub workflows this repository uses for agent-written changes.
+- `AGENTS.md` has the rules for anyone, human or agent, changing this repository.

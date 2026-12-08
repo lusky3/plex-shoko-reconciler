@@ -33,6 +33,8 @@ public class ReportWriter
         "release_group",
         "anidb_state",
         "anidb_viewdate",
+        "title",
+        "path",
     ];
 
     /// <summary>A CSV being written; renamed to <c>&lt;run_id&gt;.csv</c> once the run's other files exist.</summary>
@@ -40,12 +42,13 @@ public class ReportWriter
 
     public const int DefaultKeep = 200;
 
-    private static readonly string[] FormulaPrefixes = ["=", "+", "-", "@", "\t", "\r"];
+    private const string FormulaPrefixes = "=+-@\t\r";
 
-    internal static bool IsNumericColumn(int index) => NumericColumns.Contains(index);
+    /// <summary>Columns that hold integers: numbers, never formulas, so the formula guard skips them.</summary>
+    private static readonly string[] IntegerColumns = ["file_id", "fid", "aid"];
 
-    /// <summary>Integer columns (file_id, fid, aid): numbers, never formulas, so the formula guard skips them.</summary>
-    private static readonly HashSet<int> NumericColumns = [4, 5, 10];
+    private static readonly HashSet<int> IntegerColumnIndexes =
+        Columns.Index().Where(c => IntegerColumns.Contains(c.Item)).Select(c => c.Index).ToHashSet();
 
     private const string HtmlStyle =
         "body{font-family:system-ui,sans-serif;margin:1rem;color:#1a1a1a;background:#fff}"
@@ -61,12 +64,13 @@ public class ReportWriter
 
     public ReportWriter(string directory, int keep = DefaultKeep, ILogger<ReportWriter>? logger = null)
     {
-        Directory = directory;
+        ReportsDirectory = directory;
         Keep = keep;
         _logger = logger ?? (ILogger)NullLogger.Instance;
     }
 
-    public string Directory { get; }
+    /// <summary>The directory that holds every run's CSV, meta and HTML file.</summary>
+    public string ReportsDirectory { get; }
 
     /// <summary>How many runs of each report format <see cref="Prune"/> keeps.</summary>
     public int Keep { get; }
@@ -77,14 +81,15 @@ public class ReportWriter
     /// <summary>
     /// Write the CSV, the run meta and the HTML twin of a run, then keep only the newest <see cref="Keep"/> of each.
     /// The CSV goes to a temporary name and is renamed into place after the meta file exists, so a reader that lists
-    /// <c>*.csv</c> (the web UI) never sees a half-written report or one without its meta. The HTML comes last: if
-    /// it fails, the CSV is already there.
+    /// <c>*.csv</c> (the web UI) never sees a half-written report or one without its meta. The HTML comes last and
+    /// is optional: by then the run's writes are ledgered and its CSV is published, so a failure to write it is
+    /// logged and the publish still succeeds.
     /// </summary>
     /// <returns>The path of the published CSV.</returns>
     public string Publish(RunMeta meta, IReadOnlyList<Outcome> outcomes, FileStateLookup? fileState = null)
     {
         fileState ??= NoFileState;
-        var reportPath = Path.Combine(Directory, meta.RunId + ".csv");
+        var reportPath = Path.Combine(ReportsDirectory, meta.RunId + ".csv");
         var partial = reportPath + PartialSuffix;
         try
         {
@@ -97,8 +102,18 @@ public class ReportWriter
             if (File.Exists(partial))
                 RemoveFile(partial);
         }
-        WriteHtml(outcomes, Path.ChangeExtension(reportPath, ".html"), fileState);
-        Prune();
+        try
+        {
+            WriteHtml(outcomes, Path.ChangeExtension(reportPath, ".html"), fileState);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("HTML report of run {RunId} not written ({Error})", meta.RunId, ex.GetType().Name);
+        }
+        finally
+        {
+            Prune();
+        }
         return reportPath;
     }
 
@@ -118,7 +133,8 @@ public class ReportWriter
 
     /// <summary>
     /// One report row in <see cref="Columns"/> order. State and view date come from the MyList snapshot for the
-    /// action's fid; aid from Shoko, else from the snapshot.
+    /// action's fid; aid from Shoko, else from the snapshot. Title and path say which episode and file the row is
+    /// about; a report written before they existed has shorter rows.
     /// </summary>
     public static IReadOnlyList<string> ReportRow(Outcome outcome, FileStateLookup fileState)
     {
@@ -141,18 +157,28 @@ public class ReportWriter
             action.ReleaseGroup ?? "",
             anidb?.State ?? "",
             IsoTime.Utc(anidb?.ViewedAt),
+            action.Title ?? "",
+            action.Path ?? "",
         ];
     }
 
-    /// <summary>Spreadsheet apps run cells starting with = + - @ (or tab/CR) as formulas: prefix them with '.</summary>
-    public static string CsvSafe(string value) =>
-        FormulaPrefixes.Any(p => value.StartsWith(p, StringComparison.Ordinal)) ? "'" + value : value;
+    /// <summary>
+    /// Spreadsheet apps run cells starting with = + - @ (or tab/CR) as formulas: prefix them with '. A value that
+    /// already starts with ' before such a character gets one more, so <see cref="CsvCellValue"/> can tell a guard
+    /// from an apostrophe that belongs to the value.
+    /// </summary>
+    public static string CsvSafe(string value) => NeedsFormulaGuard(value) ? "'" + value : value;
 
     /// <summary>The original value of a report cell: undoes the ' that <see cref="CsvSafe"/> put in front of formula-like text.</summary>
     public static string CsvCellValue(string cell) =>
-        cell.StartsWith('\'') && FormulaPrefixes.Any(p => cell.AsSpan(1).StartsWith(p, StringComparison.Ordinal))
-            ? cell[1..]
-            : cell;
+        cell.StartsWith('\'') && NeedsFormulaGuard(cell.AsSpan(1)) ? cell[1..] : cell;
+
+    /// <summary>Whether the text, after any leading apostrophes, starts with a formula character.</summary>
+    private static bool NeedsFormulaGuard(ReadOnlySpan<char> value)
+    {
+        var rest = value.TrimStart('\'');
+        return rest.Length > 0 && FormulaPrefixes.Contains(rest[0]);
+    }
 
     // ---- CSV -------------------------------------------------------------------------------------------------
 
@@ -160,11 +186,18 @@ public class ReportWriter
     internal static string CsvField(string value) =>
         value.IndexOfAny([',', '"', '\r', '\n']) >= 0 ? "\"" + value.Replace("\"", "\"\"") + "\"" : value;
 
-    private static void AppendCsvRow(StringBuilder sb, IEnumerable<string> cells)
+    internal static void AppendCsvRow(StringBuilder sb, IEnumerable<string> cells)
     {
         sb.AppendJoin(',', cells.Select(CsvField));
         sb.Append("\r\n");
     }
+
+    /// <summary>
+    /// Appends one data row: <paramref name="values"/> are the original values in <see cref="Columns"/> order, and
+    /// every column but the integer ones gets the formula guard.
+    /// </summary>
+    internal static void AppendGuardedCsvRow(StringBuilder sb, IEnumerable<string> values) =>
+        AppendCsvRow(sb, values.Select((value, column) => IntegerColumnIndexes.Contains(column) ? value : CsvSafe(value)));
 
     public static void WriteCsv(IReadOnlyList<Outcome> outcomes, string path, FileStateLookup? fileState = null)
     {
@@ -172,7 +205,7 @@ public class ReportWriter
         var sb = new StringBuilder();
         AppendCsvRow(sb, Columns);
         foreach (var outcome in outcomes)
-            AppendCsvRow(sb, ReportRow(outcome, fileState).Select((v, i) => NumericColumns.Contains(i) ? v : CsvSafe(v)));
+            AppendGuardedCsvRow(sb, ReportRow(outcome, fileState));
         CreateParent(path);
         File.WriteAllText(path, sb.ToString(), Utf8);
     }
@@ -246,6 +279,8 @@ public class ReportWriter
             ["rules"] = meta.Rules is { } rules ? rules.ToList() : null,
             ["file_id"] = meta.FileId,
         };
+        if (meta.Source is not null)
+            data["source"] = meta.Source;
         CreateParent(path);
         File.WriteAllText(path, PythonJson.Dumps(data) + "\n", Utf8);
     }
@@ -282,7 +317,9 @@ public class ReportWriter
                     return null;
                 fileId = id;
             }
-            return new RunMeta(runId, mode, full.Value, s.GetString()!, rules, fileId);
+            // Added later and informational: a file without a usable source is still a meta file.
+            var source = root.TryGetProperty("source", out var so) && so.ValueKind == JsonValueKind.String ? so.GetString() : null;
+            return new RunMeta(runId, mode, full.Value, s.GetString()!, rules, fileId, source);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -309,16 +346,16 @@ public class ReportWriter
         List<string> reports;
         try
         {
-            if (!System.IO.Directory.Exists(Directory))
+            if (!Directory.Exists(ReportsDirectory))
                 return;
-            reports = System.IO.Directory.EnumerateFiles(Directory)
+            reports = Directory.EnumerateFiles(ReportsDirectory)
                 .Where(p => Path.GetFileName(p) is var name && !name.StartsWith('.') && name.EndsWith(suffix, StringComparison.Ordinal))
                 .Order(StringComparer.Ordinal)
                 .ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogDebug("reports not pruned: cannot list them ({Error})", ex.GetType().Name);
+            _logger.LogWarning("reports not pruned: cannot list them ({Error})", ex.GetType().Name);
             return;
         }
         foreach (var old in reports.Take(Math.Max(reports.Count - keep, 0)))
@@ -329,7 +366,7 @@ public class ReportWriter
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                _logger.LogDebug("old report not removed ({Error})", ex.GetType().Name);
+                _logger.LogWarning("old report not removed ({Error})", ex.GetType().Name);
             }
         }
     }
@@ -338,6 +375,6 @@ public class ReportWriter
     {
         var parent = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(parent))
-            System.IO.Directory.CreateDirectory(parent);
+            Directory.CreateDirectory(parent);
     }
 }

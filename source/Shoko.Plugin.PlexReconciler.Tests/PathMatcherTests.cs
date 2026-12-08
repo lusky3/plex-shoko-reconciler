@@ -60,7 +60,7 @@ public class PathMatcherTests
     public void FallbackCollisionReturnsAmbiguous()
     {
         ShokoVideoEntry a = Sf(5, "/r1/Season 01/x.mkv"), b = Sf(3, "/r2/Season 01/x.mkv");
-        Assert.Equal(new Ambiguous(new[] { 3, 5 }), new PathMatcher([a, b], Map).Lookup("/nowhere/Season 01/x.mkv"));
+        Assert.Equal(new Ambiguous(), new PathMatcher([a, b], Map).Lookup("/nowhere/Season 01/x.mkv"));
     }
 
     [Fact]
@@ -81,14 +81,14 @@ public class PathMatcherTests
     public void NoMatchReturnsNull()
     {
         var f = Sf(1, "/r1/Season 01/x.mkv");
-        Assert.Null(new PathMatcher([f], Map).Lookup("/plex/anime/Q/y.mkv"));
+        Assert.Equal(new NoMatch(), new PathMatcher([f], Map).Lookup("/plex/anime/Q/y.mkv"));
     }
 
     [Fact]
     public void DuplicateExactPathIsAmbiguous()
     {
         ShokoVideoEntry a = Sf(7, "/shoko/anime/A/x.mkv"), b = Sf(3, "/shoko/anime/A/x.mkv");
-        Assert.Equal(new Ambiguous(new[] { 3, 7 }), new PathMatcher([a, b], []).Lookup("/shoko/anime/A/x.mkv"));
+        Assert.Equal(new Ambiguous(), new PathMatcher([a, b], []).Lookup("/shoko/anime/A/x.mkv"));
     }
 
     // --- Lookup() says whether a hit was exact (after PathMap) or the parent+filename fallback ---
@@ -112,7 +112,77 @@ public class PathMatcherTests
     {
         ShokoVideoEntry a = Sf(5, "/r1/Season 01/x.mkv"), b = Sf(3, "/r2/Season 01/x.mkv");
         var m = new PathMatcher([a, b], Map);
-        Assert.Equal(new Ambiguous(new[] { 3, 5 }), m.Lookup("/nowhere/Season 01/x.mkv"));
-        Assert.Null(m.Lookup("/nowhere/Season 02/y.mkv"));
+        Assert.Equal(new Ambiguous(), m.Lookup("/nowhere/Season 01/x.mkv"));
+        Assert.Equal(new NoMatch(), m.Lookup("/nowhere/Season 02/y.mkv"));
+    }
+
+    // --- Windows-style paths: backslashes are separators on either side ---
+
+    [Fact]
+    public void BackslashPlexPathAndPrefixMatchASlashShokoPath()
+    {
+        var f = Sf(1, "/anime/Show/e1.mkv");
+        var other = Sf(2, "/elsewhere/Show/e1.mkv"); // same fallback key: only the exact hit can pick one
+        var m = new PathMatcher([f, other], [new(@"D:\Anime", "/anime")]);
+        Assert.Equal(new Match(f, "/anime/Show/e1.mkv"), m.Lookup(@"D:\Anime\Show\e1.mkv"));
+    }
+
+    [Fact]
+    public void BackslashPrefixWithTrailingSeparatorMatches()
+    {
+        var f = Sf(1, "/anime/Show/e1.mkv");
+        var other = Sf(2, "/elsewhere/Show/e1.mkv");
+        var m = new PathMatcher([f, other], [new(@"D:\Anime\", "/anime/")]);
+        Assert.Equal(new Match(f, "/anime/Show/e1.mkv"), m.Lookup(@"D:\Anime\Show\e1.mkv"));
+    }
+
+    [Fact]
+    public void BackslashShokoPathKeepsItsOriginalStringAsTheMatchedPath()
+    {
+        // the runner compares Match.Path with the file's AbsolutePaths, so it must stay exactly as Shoko gave it
+        var f = Sf(1, @"E:\Shoko\Show\e1.mkv");
+        var other = Sf(2, @"F:\Other\Show\e1.mkv");
+        var m = new PathMatcher([f, other], [new("/plex", @"E:\Shoko")]);
+        Assert.Equal(new Match(f, @"E:\Shoko\Show\e1.mkv"), m.Lookup("/plex/Show/e1.mkv"));
+    }
+
+    [Fact]
+    public void BackslashPrefixOnlyRewritesOnAComponentBoundary()
+    {
+        var f = Sf(1, "/anime/X/e1.mkv");
+        var other = Sf(2, "/elsewhere/X/e1.mkv");
+        var m = new PathMatcher([f, other], [new(@"D:\Anime", "/anime")]);
+        Assert.IsType<Ambiguous>(m.Lookup(@"D:\AnimeX\X\e1.mkv")); // not rewritten: only the fallback key fits
+    }
+
+    [Fact]
+    public void FallbackKeyWorksForBackslashPaths()
+    {
+        var f = Sf(4, @"E:\Shoko\Season 01\x.mkv");
+        Assert.Equal(new Match(f, null), new PathMatcher([f], []).Lookup(@"D:\Plex\Season 01\x.mkv"));
+        Assert.Equal(new Match(f, null), new PathMatcher([f], []).Lookup("/plex/season 01/X.mkv"));
+    }
+
+    [Theory]
+    [InlineData(null, "/shoko/anime")]
+    [InlineData("", "/shoko/anime")]
+    [InlineData("  ", "/shoko/anime")]
+    [InlineData("/plex/anime", null)]
+    [InlineData("/plex/anime", "")]
+    public void MapEntryWithoutAPrefixIsSkipped(string? plexPrefix, string? shokoPrefix)
+    {
+        var f = Sf(1, "/shoko/anime/A/x.mkv");
+        var other = Sf(2, "/elsewhere/A/x.mkv");
+        var m = new PathMatcher([f, other], [new(plexPrefix!, shokoPrefix!), .. Map]);
+        Assert.Equal(new Match(f, "/shoko/anime/A/x.mkv"), m.Lookup("/plex/anime/A/x.mkv"));
+        Assert.Equal(new Match(f, "/shoko/anime/A/x.mkv"), m.Lookup("/shoko/anime/A/x.mkv")); // nothing rewrote it
+    }
+
+    [Fact]
+    public void RootPrefixStillMaps()
+    {
+        var f = Sf(1, "/mnt/a/x.mkv");
+        var other = Sf(2, "/elsewhere/a/x.mkv");
+        Assert.Equal(new Match(f, "/mnt/a/x.mkv"), new PathMatcher([f, other], [new("/", "/mnt")]).Lookup("/a/x.mkv"));
     }
 }

@@ -1,8 +1,14 @@
+using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Runtime;
 
 namespace Shoko.Plugin.PlexReconciler.Web;
 
-/// <summary>The <c>/pxar/healthz</c> verdict (PXAR semantics): loop liveness plus a consecutive-failure ceiling.</summary>
+/// <summary>
+/// The <c>/pxar/healthz</c> verdict. The route answers 200 while the worker loop is alive and fewer than
+/// <see cref="PxarHealth.MaxFailedRuns"/> runs in a row have failed; otherwise 503. The loop is alive while it is
+/// running and either its heartbeat is recent (within twice the poll interval plus five minutes) or its active run is
+/// younger than <see cref="PxarHealth.RunStaleMinutes"/>. A run skipped as not configured is not a failed run.
+/// </summary>
 public sealed record HealthReport(
     string Status,
     string Loop,
@@ -24,6 +30,7 @@ public static class PxarHealth
     /// <summary>Consecutive failed runs after which the service reports unhealthy.</summary>
     public const int MaxFailedRuns = 3;
 
+    /// <param name="pollMinutes">The poll interval the loop runs with (<see cref="WorkerStatus.EffectivePollMinutes"/>).</param>
     public static HealthReport Evaluate(WorkerStatus s, int pollMinutes, DateTimeOffset now)
     {
         var loopOk = s.LoopRunning && s.Heartbeat is { } beat
@@ -39,7 +46,7 @@ public static class PxarHealth
         return new HealthReport(
             s.LastStatus ?? "starting",
             loopOk ? "ok" : "stale",
-            s.LastRun?.Snapshot.ToString().ToLowerInvariant(),
+            s.LastRun?.Snapshot.Value(),
             last,
             s.ConsecutiveFailures,
             unhealthy);

@@ -1,9 +1,24 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Storage;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
+
+/// <summary>Collects what a component logs: level and formatted message.</summary>
+internal sealed class CapturingLogger<T> : ILogger<T>
+{
+    public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+    public IDisposable? BeginScope<TState>(TState state)
+        where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+        Entries.Add((logLevel, formatter(state, exception)));
+}
 
 public sealed class LedgerStoreTests : IDisposable
 {
@@ -19,9 +34,9 @@ public sealed class LedgerStoreTests : IDisposable
     private readonly List<LedgerStore> _opened = [];
 
     /// <summary>Open ledgers through this so every connection is closed at teardown.</summary>
-    private LedgerStore Open(string path)
+    private LedgerStore Open(string path, ILogger<LedgerStore>? logger = null, TimeProvider? time = null)
     {
-        var ledger = new LedgerStore(path);
+        var ledger = new LedgerStore(path, logger, time);
         _opened.Add(ledger);
         return ledger;
     }
@@ -99,9 +114,10 @@ public sealed class LedgerStoreTests : IDisposable
     public void OldNonAuditRowsAreDroppedOnOpen()
     {
         var p = _tmp.File("l.sqlite");
-        Open(p).Dispose();
+        using (var first = Open(p))
+            Assert.Equal(0, first.Count()); // the first use creates the schema
         Exec(p, "INSERT INTO actions (status, kind) VALUES ('reported', 'report'), ('dry_run', 'report')");
-        Open(p);
+        Assert.Equal(0, Open(p).Count());
         Assert.Equal(0L, Query(p, "SELECT COUNT(*) FROM actions")[0][0]);
     }
 
@@ -115,6 +131,92 @@ public sealed class LedgerStoreTests : IDisposable
         led.Record("run", Act(ActionKind.SetFileWatched, Rule.R2, "rk3", fileId: 8, fid: 99, eids: [60, 61], when: Set.When), Status.Failed);
         Assert.True(led.R1MarkedKeys().SetEquals(["rk1", "rk9"])); // a failed scrobble may still have landed in Plex
         Assert.Equal([new PendingWatch(7, 12345, new[] { 50 }, T)], led.AppliedSets());
+    }
+
+    [Theory]
+    [InlineData("eids = '50,x'")]
+    [InlineData("eids = '50,-1'")]
+    [InlineData("eids = '99999999999'")]
+    [InlineData("when_ts = 'yesterday'")]
+    [InlineData("when_ts = ''")]
+    [InlineData("when_ts = NULL")]
+    [InlineData("file_id = 'seven'")]
+    [InlineData("file_id = 99999999999")]
+    [InlineData("file_id = NULL")]
+    [InlineData("fid = 'abc'")]
+    public void AppliedSetsNameAMalformedRowByItsIdAndWarn(string damage)
+    {
+        // The row is left out of the list and named, so the caller can hold back what depends on a complete list.
+        var p = _tmp.File("l.sqlite");
+        var log = new CapturingLogger<LedgerStore>();
+        var led = Open(p, log);
+        led.Record("run", Set, Status.Applied);
+        led.Record("run", Act(ActionKind.SetFileWatched, Rule.R2, "rk3", fileId: 8, fid: null, eids: [60, 61], when: T), Status.Applied);
+        Exec(p, $"UPDATE actions SET {damage} WHERE id = 1");
+
+        Assert.Equal([new PendingWatch(8, null, new[] { 60, 61 }, T)], led.AppliedSets(out var unreadable));
+        Assert.Equal([1L], unreadable);
+
+        var (level, message) = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Contains("row 1 ", message);
+    }
+
+    [Fact]
+    public void OnlyAppliedSetRowsCanBeUnreadable()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Record("run", R1, Status.Applied);
+        led.Record("run", Set, Status.Failed);
+        Exec(p, "UPDATE actions SET eids = 'x', when_ts = NULL");
+
+        Assert.Empty(led.AppliedSets(out var unreadable));
+        Assert.Empty(unreadable);
+    }
+
+    [Fact]
+    public void AppliedSetsReadWellFormedRowsWithoutWarnings()
+    {
+        var p = _tmp.File("l.sqlite");
+        var log = new CapturingLogger<LedgerStore>();
+        var led = Open(p, log);
+        led.Record("run", Set, Status.Applied);
+        led.Record("run", Act(ActionKind.SetFileWatched, Rule.R2, "rk3", fileId: 8, when: T), Status.Applied);
+        led.Record("run", Act(ActionKind.SetFileWatched, Rule.R2, "rk4", fileId: 9, eids: [60, 61], when: T), Status.Applied);
+        Exec(p, "UPDATE actions SET eids = '60, 61' WHERE id = 3"); // a hand-edited list with a space still reads
+
+        Assert.Equal(
+            [
+                new PendingWatch(7, 12345, new[] { 50 }, T),
+                new PendingWatch(8, null, Array.Empty<int>(), T),
+                new PendingWatch(9, null, new[] { 60, 61 }, T),
+            ],
+            led.AppliedSets(out var unreadable));
+        Assert.Empty(unreadable);
+        Assert.Empty(log.Entries);
+    }
+
+    [Fact]
+    public void CreatedAtComesFromTheTimeProvider()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p, time: new FixedTime(new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.Zero)));
+        led.Record("run", Set, Status.Applied);
+        led.Start("run", R1);
+        Assert.Equal(
+            ["2026-03-04T05:06:07+00:00", "2026-03-04T05:06:07+00:00"],
+            Query(p, "SELECT created_at FROM actions ORDER BY id").Select(r => (string)r[0]!));
+    }
+
+    [Fact]
+    public void ANonFinalStatusIsRejectedWithWhatTheLedgerRecords()
+    {
+        var led = Open(_tmp.File("l.sqlite"));
+        var ex = Assert.Throws<ArgumentException>(() => led.Record("run", R1, Status.DryRun));
+        Assert.Contains("only applied or failed writes", ex.Message);
+        Assert.Contains("DryRun", ex.Message);
+        Assert.DoesNotContain("unknown", ex.Message);
     }
 
     [Fact]
@@ -146,13 +248,13 @@ public sealed class LedgerStoreTests : IDisposable
         var p = _tmp.File("l.sqlite");
         Exec(p, OldSchema);
         var led = Open(p);
+        Assert.Equal([new PendingWatch(7, 12345, new[] { 50 }, T)], led.AppliedSets()); // the first use migrates
         var columns = Query(p, "PRAGMA table_info(actions)").Select(r => (string)r[1]!).ToList();
-        Assert.Equal(["before", "after"], columns[^2..]);
-        Assert.Equal([new PendingWatch(7, 12345, new[] { 50 }, T)], led.AppliedSets());
+        Assert.Equal(["before", "after"], columns[12..14]);
         Assert.True(led.SeenSuccess(ActionKind.SetFileWatched, 7));
         led.Record("run", R1, Status.Applied, before: D(("plex_view_count", 0)), after: D(("plex_played", true)));
         led.Dispose();
-        Open(p); // opening a migrated ledger again is a no-op
+        Assert.Equal(2, Open(p).Count()); // opening a migrated ledger again is a no-op
         Assert.Equal([2L, 1L], Query(p, "SELECT COUNT(*), COUNT(before) FROM actions")[0]);
     }
 
@@ -224,6 +326,274 @@ public sealed class LedgerStoreTests : IDisposable
         led.Record("run-1", Act(ActionKind.SetFileWatched, Rule.R2b, "rk", fileId: 3, fid: 33, eids: [5, 6], when: new DateTimeOffset(2026, 2, 1, 21, 0, 0, TimeSpan.FromHours(1))), Status.Applied);
         var row = Query(p, "SELECT run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail FROM actions").Single();
         Assert.Equal(["run-1", "R2b", "set_file_watched", "rk", 3L, 33L, "5,6", "2026-02-01T20:00:00+00:00", "applied", ""], row);
+    }
+
+    // --- a write that keeps failing keeps one row ---
+
+    private static readonly DateTimeOffset Noon = new(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
+
+    private static List<object?[]> Attempts(string path) =>
+        Query(path, "SELECT status, detail, attempts, last_attempt_at, created_at FROM actions ORDER BY id");
+
+    [Fact]
+    public void ARepeatedFailureOfTheSameWriteRaisesTheAttemptsOfItsRow()
+    {
+        var p = _tmp.File("l.sqlite");
+        var clock = new ManualTime(Noon);
+        var led = Open(p, time: clock);
+
+        led.Record("run-1", Set, Status.Failed, "save failed");
+        Assert.Equal(["failed", "save failed", 1L, null, "2026-03-01T12:00:00+00:00"], Attempts(p).Single());
+        clock.Now = Noon.AddHours(1);
+        led.Record("run-2", Set, Status.Failed, "save failed");
+        clock.Now = Noon.AddHours(2);
+        led.Record("run-3", Set, Status.Failed, "save failed");
+
+        Assert.Equal(["failed", "save failed", 3L, "2026-03-01T14:00:00+00:00", "2026-03-01T12:00:00+00:00"], Attempts(p).Single());
+        var row = Assert.Single(led.Page(0, 10));
+        Assert.Equal((3, "2026-03-01T14:00:00+00:00", "run-1"), (row.Attempts, row.LastAttemptAt, row.RunId));
+        Assert.False(led.SeenSuccess(ActionKind.SetFileWatched, 7));
+    }
+
+    [Fact]
+    public void AFirstAttemptCountsOnceAndItsLastAttemptIsWhenItWasRecorded()
+    {
+        var led = Open(_tmp.File("l.sqlite"), time: new ManualTime(Noon));
+        led.Record("run", Set, Status.Applied);
+
+        var row = Assert.Single(led.Page(0, 10));
+
+        Assert.Equal((1, "2026-03-01T12:00:00+00:00"), (row.Attempts, row.LastAttemptAt));
+    }
+
+    [Fact]
+    public void AFailureWithAnotherDetailOrForAnotherKeyGetsItsOwnRow()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        var otherFile = Act(ActionKind.SetFileWatched, Rule.R2, "rk2", fileId: 8, fid: 99, eids: [60], when: T);
+
+        led.Record("run", Set, Status.Failed, "a");
+        led.Record("run", Set, Status.Failed, "b");
+        led.Record("run", Set, Status.Failed, "a"); // the newest row for the file says b
+        led.Record("run", otherFile, Status.Failed, "a");
+        led.Record("run", R1, Status.Failed, "a");
+
+        Assert.Equal(["a", "b", "a", "a", "a"], Attempts(p).Select(r => (string)r[1]!));
+        Assert.All(Attempts(p), r => Assert.Equal(1L, r[2]));
+    }
+
+    [Fact]
+    public void AnAppliedWriteAfterFailuresIsRecordedAndALaterFailureStartsANewRow()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Record("run", Set, Status.Failed, "save failed");
+        led.Record("run", Set, Status.Failed, "save failed");
+
+        led.Record("run", Set, Status.Applied);
+
+        Assert.True(led.SeenSuccess(ActionKind.SetFileWatched, 7));
+        Assert.Equal([new PendingWatch(7, 12345, new[] { 50 }, T)], led.AppliedSets());
+        led.Record("run", Set, Status.Failed, "save failed");
+        Assert.Equal(
+            [("failed", 2L), ("applied", 1L), ("failed", 1L)],
+            Attempts(p).Select(r => ((string)r[0]!, (long)r[2]!)));
+    }
+
+    [Fact]
+    public void ARepeatedR1FailureKeepsOneRowAndThePendingRowStillComesFirst()
+    {
+        var p = _tmp.File("l.sqlite");
+        var clock = new ManualTime(Noon);
+        var led = Open(p, time: clock);
+        led.Finish(led.Start("run-1", R1), Status.Failed, "scrobble failed");
+        clock.Now = Noon.AddHours(1);
+
+        var pending = led.Start("run-2", R1);
+        Assert.Equal(["failed", "pending"], Attempts(p).Select(r => (string)r[0]!)); // written before the scrobble
+        led.Finish(pending, Status.Failed, "scrobble failed");
+        led.Finish(led.Start("run-3", R1), Status.Failed, "scrobble failed");
+
+        Assert.Equal(["failed", "scrobble failed", 3L, "2026-03-01T13:00:00+00:00", "2026-03-01T12:00:00+00:00"], Attempts(p).Single());
+        Assert.True(led.R1MarkedKeys().SetEquals(["rk1"]));
+        Assert.False(led.SeenSuccess(ActionKind.MarkPlexPlayed, "rk1"));
+    }
+
+    [Fact]
+    public void AnR1ThatFailsDifferentlyOrThenSucceedsKeepsItsOwnRow()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Finish(led.Start("run", R1), Status.Failed, "HTTP 500");
+        led.Finish(led.Start("run", R1), Status.Failed, "HTTP 401");
+        led.Finish(led.Start("run", R1), Status.Applied);
+
+        Assert.Equal(["failed", "failed", "applied"], Attempts(p).Select(r => (string)r[0]!));
+        Assert.True(led.SeenSuccess(ActionKind.MarkPlexPlayed, "rk1"));
+    }
+
+    [Fact]
+    public void AnOldLedgerGetsTheAttemptColumnsAndItsFailedRowsCountAsOneAttempt()
+    {
+        var p = _tmp.File("l.sqlite");
+        Exec(p, OldSchema);
+        Exec(p, "INSERT INTO actions (run_id, rule, kind, rating_key, file_id, eids, status, detail, created_at)"
+            + " VALUES ('old', 'R2', 'set_file_watched', 'rk9', 9, '60', 'failed', 'save failed', '2026-01-01T00:00:00+00:00')");
+        var led = Open(p, time: new ManualTime(Noon));
+
+        var old = led.Page(0, 10).Single(r => r.FileId == 9);
+        Assert.Equal((1, "2026-01-01T00:00:00+00:00"), (old.Attempts, old.LastAttemptAt));
+        led.Record("run", Act(ActionKind.SetFileWatched, Rule.R2, "rk9", fileId: 9, eids: [60], when: T), Status.Failed, "save failed");
+
+        var columns = Query(p, "PRAGMA table_info(actions)").Select(r => (string)r[1]!).ToList();
+        Assert.Equal(["before", "after", "attempts", "last_attempt_at"], columns[^4..]);
+        var row = led.Page(0, 10).Single(r => r.FileId == 9);
+        Assert.Equal((2, "2026-03-01T12:00:00+00:00"), (row.Attempts, row.LastAttemptAt));
+        Assert.Equal(2, led.Count());
+    }
+
+    [Fact]
+    public void SeenSuccessTakesTheKeyTypeOfTheKind()
+    {
+        var led = Open(_tmp.File("l.sqlite"));
+        led.Record("run", Act(ActionKind.MarkPlexPlayed, Rule.R1, "7", eids: [50]), Status.Applied);
+        led.Record("run", Set, Status.Applied);
+
+        Assert.True(led.SeenSuccess(ActionKind.MarkPlexPlayed, "7"));
+        Assert.True(led.SeenSuccess(ActionKind.SetFileWatched, 7));
+        Assert.False(led.SeenSuccess(ActionKind.SetFileWatched, "7")); // a rating key is not a file id
+        Assert.False(led.SeenSuccess(ActionKind.MarkPlexPlayed, 7));
+        Assert.True(led.SeenSuccess(Set));
+        Assert.False(led.SeenSuccess(R1));
+        Assert.False(led.SeenSuccess(Act(ActionKind.Report, Rule.R4, "7")));
+    }
+
+    // --- a ledger that cannot be opened ---
+
+    [Fact]
+    public void ConstructingAStoreTouchesNeitherTheFileNorItsDirectory()
+    {
+        var directory = _tmp.File("not-yet");
+
+        Open(Path.Combine(directory, "l.sqlite"));
+
+        Assert.False(Directory.Exists(directory));
+    }
+
+    private static byte[] Garbage()
+    {
+        var bytes = new byte[8192];
+        new Random(7).NextBytes(bytes);
+        return bytes;
+    }
+
+    private static IEnumerable<Action<LedgerStore>> EveryOperation() =>
+    [
+        led => led.Count(),
+        led => led.Page(0, 10),
+        led => led.SeenSuccess(ActionKind.MarkPlexPlayed, "rk1"),
+        led => led.R1MarkedKeys(),
+        led => led.AppliedSets(),
+        led => led.Start("run", R1),
+        led => led.Finish(1, Status.Applied),
+        led => led.Record("run", Set, Status.Applied),
+    ];
+
+    [Fact]
+    public void AFileOfGarbageMakesEveryOperationThrowLedgerUnavailableAndIsLeftAlone()
+    {
+        var p = _tmp.File("l.sqlite");
+        File.WriteAllBytes(p, Garbage());
+        var log = new CapturingLogger<LedgerStore>();
+        var led = Open(p, log);
+
+        foreach (var operation in EveryOperation())
+        {
+            var ex = Assert.Throws<LedgerUnavailableException>(() => operation(led));
+            Assert.Equal(LedgerUnavailableException.Corrupt, ex.Cause);
+            Assert.Contains("corrupt", ex.Message);
+            Assert.DoesNotContain(_tmp.Path, ex.ToString());
+        }
+
+        Assert.Equal(Garbage(), File.ReadAllBytes(p));
+        var (level, message) = Assert.Single(log.Entries); // one warning, not one per attempt
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Contains("corrupt", message);
+        Assert.DoesNotContain(_tmp.Path, message);
+    }
+
+    [Fact]
+    public void TheSameStoreWorksOnceTheFileIsReplacedWithAValidLedger()
+    {
+        var p = _tmp.File("l.sqlite");
+        var good = _tmp.File("good.sqlite");
+        using (var other = new LedgerStore(good))
+            other.Record("run", Set, Status.Applied);
+        File.WriteAllBytes(p, Garbage());
+        var led = Open(p);
+        Assert.Throws<LedgerUnavailableException>(() => led.Count());
+
+        File.Copy(good, p, overwrite: true);
+
+        Assert.Equal(1, led.Count());
+        Assert.True(led.SeenSuccess(ActionKind.SetFileWatched, 7));
+        led.Record("run", R1, Status.Applied);
+        Assert.Equal(2, led.Count());
+    }
+
+    [Fact]
+    public void APathThatCannotBeOpenedIsReportedAsInaccessible()
+    {
+        var p = _tmp.File("l.sqlite");
+        Directory.CreateDirectory(p); // a directory where the file should be
+
+        var ex = Assert.Throws<LedgerUnavailableException>(() => Open(p).Count());
+
+        Assert.Equal(LedgerUnavailableException.Inaccessible, ex.Cause);
+        Assert.DoesNotContain(_tmp.Path, ex.ToString());
+    }
+
+    [Theory]
+    [InlineData(26, "corrupt")]
+    [InlineData(11, "corrupt")]
+    [InlineData(5, "locked")]
+    [InlineData(6, "locked")]
+    [InlineData(8, "read-only")]
+    [InlineData(14, "inaccessible")]
+    [InlineData(10, "inaccessible")]
+    public void SqliteErrorsAboutTheFileMapToACause(int code, string cause)
+    {
+        var failure = new SqliteException("unable to use /secret/path/ledger.sqlite", code);
+
+        var opening = LedgerUnavailableException.For(failure, opening: true);
+        var later = LedgerUnavailableException.For(failure, opening: false);
+
+        Assert.Equal((cause, cause), (opening?.Cause, later?.Cause));
+        Assert.DoesNotContain("secret", opening!.ToString());
+    }
+
+    [Fact]
+    public void OtherErrorsAreUnavailableOnlyWhileOpening()
+    {
+        var sqlError = new SqliteException("near x: syntax error", 1);
+
+        Assert.Equal(LedgerUnavailableException.Unknown, LedgerUnavailableException.For(sqlError, opening: true)?.Cause);
+        Assert.Null(LedgerUnavailableException.For(sqlError, opening: false));
+        Assert.Null(LedgerUnavailableException.For(new InvalidOperationException("bug"), opening: true));
+        Assert.Equal(LedgerUnavailableException.Inaccessible, LedgerUnavailableException.For(new IOException("/secret"), opening: true)?.Cause);
+    }
+
+    [Fact]
+    public void ADisposedStoreDoesNotReopen()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Record("run", Set, Status.Applied);
+        led.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => led.Count());
+        Assert.Throws<ObjectDisposedException>(() => led.Record("run", R1, Status.Applied));
     }
 
     private sealed class NoRowIdLedger(string path) : LedgerStore(path)

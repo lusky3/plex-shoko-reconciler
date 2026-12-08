@@ -17,6 +17,21 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// without an outcome. Cancellation while still reading (nothing written yet) surfaces as
 /// <see cref="OperationCanceledException"/>.
 /// </para>
+/// <para>
+/// An exception out of one Plex or Shoko write fails that action and the run goes on. A failing ledger stops the run,
+/// because nothing would remember further writes; the outcomes up to then are still published before it throws. A
+/// write that was made before the ledger failed is listed as applied with <c>ledger_write_failed</c>.
+/// </para>
+/// <para>
+/// The ledger is read before Plex and Shoko are. When it cannot be opened the run throws
+/// <see cref="LedgerUnavailableException"/> with nothing read, written or reported.
+/// </para>
+/// <para>
+/// When an applied watch in the ledger cannot be read, the run writes no watch date at all: the planner needs every
+/// applied watch to tell a re-watch of a newer release (R2b, gated) from a first watch (R2), and a first-watch date
+/// on the wrong file cannot be taken back. The R2 and R2b actions are listed as skipped. R1 marks still run: a watch
+/// the planner does not know of can only make it plan fewer of them.
+/// </para>
 /// </summary>
 public sealed class ReconcileRunner(
     IPlexClient plex,
@@ -28,22 +43,21 @@ public sealed class ReconcileRunner(
     TimeProvider time,
     ILogger<ReconcileRunner> logger)
 {
-    private readonly IPlexClient _plex = plex;
-    private readonly IShokoSnapshotReader _snapshots = snapshots;
-    private readonly IShokoWatchWriter _watches = watches;
-    private readonly LedgerStore _ledger = ledger;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    /// <param name="source">What started the run (a <see cref="RunSources"/> value); kept in the run's meta file.</param>
     public async Task<RunResult> RunAsync(
         bool apply,
         int? limit = null,
         RunScope? scope = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? source = null)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return await RunLockedAsync(apply, limit, scope ?? RunScope.Full, ct).ConfigureAwait(false);
+            var named = string.IsNullOrWhiteSpace(source) ? null : source.Trim();
+            return await RunLockedAsync(apply, limit, scope ?? RunScope.Full, named, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -51,57 +65,131 @@ public sealed class ReconcileRunner(
         }
     }
 
-    private async Task<RunResult> RunLockedAsync(bool apply, int? limit, RunScope scope, CancellationToken ct)
+    private async Task<RunResult> RunLockedAsync(bool apply, int? limit, RunScope scope, string? source, CancellationToken ct)
     {
         var config = settings.Current;
         var runId = NewRunId(time.GetUtcNow());
+        var written = ReadLedger(runId);
 
         ShokoSnapshot snapshot;
         try
         {
-            snapshot = await _snapshots.ReadAsync(ct).ConfigureAwait(false);
+            snapshot = await snapshots.ReadAsync(ct).ConfigureAwait(false);
         }
         catch (ShokoException ex)
         {
-            return SnapshotUnavailable(runId, apply, scope, ex.Message);
+            return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
+        var actions = await PlanAsync(config, snapshot, written, scope, ct).ConfigureAwait(false);
+        var executor = new Executor(
+            plex, snapshots, watches, ledger, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct,
+            holdBackSets: written.UnreadableRows.Count > 0);
+        var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
+        var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
+        var meta = Meta(runId, apply, scope, state, source);
+        try
+        {
+            await executor.RunAsync(ExecutionOrder(actions, scope), outcomes).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Writes made before the failure stay applied, so their report must not be lost with the run.
+            PublishPartial(meta, outcomes, snapshot.Index.FileState, ex);
+            throw;
+        }
+
+        var reportPath = reports.Publish(meta, outcomes, snapshot.Index.FileState);
+        var counts = Tally(outcomes, executor.ShokoChanged);
+        LogTally(meta, counts);
+        return new RunResult(runId, counts, reportPath, state) { UnreadableLedgerRows = written.UnreadableRows };
+    }
+
+    /// <summary>What earlier runs wrote, as the planner needs it.</summary>
+    /// <param name="UnreadableRows">Ids of applied watches missing from <paramref name="AppliedSets"/>.</param>
+    private sealed record LedgerState(
+        IReadOnlySet<string> R1Marked, IReadOnlyList<PendingWatch> AppliedSets, IReadOnlyList<long> UnreadableRows);
+
+    /// <summary>
+    /// Read first: without the ledger a run cannot tell what it already wrote, so it must stop before it has
+    /// planned anything.
+    /// </summary>
+    private LedgerState ReadLedger(string runId)
+    {
+        try
+        {
+            var marked = ledger.R1MarkedKeys();
+            var applied = ledger.AppliedSets(out var unreadable);
+            if (unreadable.Count > 0)
+            {
+                logger.LogWarning(
+                    "run {RunId}: ledger row(s) {RowIds} cannot be read; no watch date is written in this run",
+                    runId,
+                    string.Join(", ", unreadable));
+            }
+            return new LedgerState(marked, applied, unreadable);
+        }
+        catch (LedgerUnavailableException ex)
+        {
+            logger.LogWarning("run {RunId} not started: {Reason}", runId, ex.Message);
+            throw;
+        }
+    }
+
+    /// <summary>Every action a full run would plan, cut down to the ones the scope lists.</summary>
+    private async Task<List<ReconcileAction>> PlanAsync(
+        PlexReconcilerConfig config, ShokoSnapshot snapshot, LedgerState written, RunScope scope, CancellationToken ct)
+    {
         var (items, history) = await FetchPlexAsync(config, ct).ConfigureAwait(false);
-        var actions = ReconcilePlanner.Plan(
+        return ReconcilePlanner.Plan(
             items,
             history,
             new PathMatcher(snapshot.Files, config.PathMap),
             snapshot.Index,
             config.R2bPolicy,
             snapshot.Fresh,
-            _ledger.R1MarkedKeys(),
-            _ledger.AppliedSets()).Where(scope.Lists).ToList();
-
-        var executor = new Executor(this, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct);
-        var reported = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported));
-        var outcomes = reported.Concat(await executor.RunAsync(ExecutionOrder(actions, scope)).ConfigureAwait(false)).ToList();
-
-        var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
-        var reportPath = reports.Publish(Meta(runId, apply, scope, state), outcomes, snapshot.Index.FileState);
-        var counts = outcomes.GroupBy(o => o.Status.Value()).ToDictionary(g => g.Key, g => g.Count());
-        if (executor.ShokoChanged > 0)
-            counts["shoko_changed"] = executor.ShokoChanged;
-        logger.LogInformation(
-            "run {RunId} ({Mode}, snapshot {Snapshot}): {Tally}",
-            runId,
-            apply ? "apply" : "plan",
-            state.Value(),
-            counts.Count == 0 ? "no actions" : string.Join(' ', counts.OrderBy(c => c.Key).Select(c => $"{c.Key}={c.Value}")));
-        return new RunResult(runId, counts, reportPath, state);
+            written.R1Marked,
+            written.AppliedSets).Where(scope.Lists).ToList();
     }
 
-    private RunResult SnapshotUnavailable(string runId, bool apply, RunScope scope, string reason)
+    /// <summary>Outcomes per status wire value, plus how many of the failures were <c>shoko_changed</c>.</summary>
+    private static Dictionary<string, int> Tally(List<Outcome> outcomes, int shokoChanged)
     {
-        var reportPath = reports.Publish(Meta(runId, apply, scope, SnapshotState.Unavailable), []);
-        logger.LogWarning("run {RunId}: MyList snapshot unavailable ({Reason}), no actions planned", runId, reason);
+        var counts = outcomes.GroupBy(o => o.Status.Value()).ToDictionary(g => g.Key, g => g.Count());
+        if (shokoChanged > 0)
+            counts[Reasons.ShokoChanged] = shokoChanged;
+        return counts;
+    }
+
+    private void LogTally(RunMeta meta, Dictionary<string, int> counts) =>
+        logger.LogInformation(
+            "run {RunId} ({Mode}, snapshot {Snapshot}): {Tally}",
+            meta.RunId,
+            meta.Mode,
+            meta.Snapshot,
+            counts.Count == 0 ? "no actions" : string.Join(' ', counts.OrderBy(c => c.Key).Select(c => $"{c.Key}={c.Value}")));
+
+    private void PublishPartial(RunMeta meta, List<Outcome> outcomes, FileStateLookup fileState, Exception failure)
+    {
+        try
+        {
+            var reportPath = reports.Publish(meta, outcomes, fileState);
+            logger.LogError(failure, "run {RunId} failed partway; partial report at {ReportPath}", meta.RunId, reportPath);
+        }
+        catch (Exception ex)
+        {
+            // the caller rethrows the run's own failure, which is the one worth surfacing
+            logger.LogError(ex, "run {RunId}: the partial report could not be written either", meta.RunId);
+        }
+    }
+
+    private RunResult SnapshotUnavailable(RunMeta meta, string reason)
+    {
+        var reportPath = reports.Publish(meta, []);
+        logger.LogWarning("run {RunId}: MyList snapshot unavailable ({Reason}), no actions planned", meta.RunId, reason);
         return new RunResult(
-            runId,
-            new Dictionary<string, int> { ["snapshot_unavailable"] = 1 },
+            meta.RunId,
+            new Dictionary<string, int> { [Reasons.SnapshotUnavailable] = 1 },
             reportPath,
             SnapshotState.Unavailable,
             reason);
@@ -114,8 +202,8 @@ public sealed class ReconcileRunner(
         var history = new Dictionary<string, List<DateTimeOffset>>();
         foreach (var section in config.PlexSections)
         {
-            items.AddRange(await _plex.ListEpisodesAsync(section, ct).ConfigureAwait(false));
-            foreach (var (key, plays) in await _plex.GetHistoryAsync(section, ct).ConfigureAwait(false))
+            items.AddRange(await plex.ListEpisodesAsync(section, ct).ConfigureAwait(false));
+            foreach (var (key, plays) in await plex.GetHistoryAsync(section, ct).ConfigureAwait(false))
             {
                 if (!history.TryGetValue(key, out var known))
                     history[key] = known = [];
@@ -140,96 +228,133 @@ public sealed class ReconcileRunner(
     private static string NewRunId(DateTimeOffset now) =>
         $"{now.UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture)}-{Guid.NewGuid().ToString("N")[..6]}";
 
-    private static RunMeta Meta(string runId, bool apply, RunScope scope, SnapshotState state) => new(
+    private static RunMeta Meta(string runId, bool apply, RunScope scope, SnapshotState state, string? source) => new(
         runId,
         apply ? "apply" : "plan",
         scope.RatingKeys is null,
         state.Value(),
         scope.Rules is { Count: > 0 } rules ? (EquatableArray<string>?)new EquatableArray<string>(rules.Select(r => r.Value()).Order(StringComparer.Ordinal)) : null,
-        scope.FileId);
+        scope.FileId,
+        source);
 
     /// <summary>
     /// Decides each executable action's status in order, writing (apply) under the cap. Applied and failed writes are
-    /// committed to the ledger before the next write starts. A write that turns out unnecessary at the last moment
-    /// (Shoko already has a date) shows up in the report and nowhere else.
+    /// committed to the ledger before the next write starts (a failure that repeats the last one is counted on its
+    /// existing row). A write that turns out unnecessary at the last moment (Shoko already has a date) shows up in
+    /// the report and nowhere else.
     /// </summary>
     private sealed class Executor(
-        ReconcileRunner owner,
+        IPlexClient plex,
+        IShokoSnapshotReader snapshots,
+        IShokoWatchWriter watches,
+        LedgerStore ledger,
         string runId,
         bool apply,
         int budget,
         FileStateLookup fileState,
-        CancellationToken stop)
+        CancellationToken stop,
+        bool holdBackSets)
     {
         private readonly Dictionary<int, Status> _setStatus = [];
 
+        /// <summary>What the current action's write call returned, until the ledger has recorded it.</summary>
+        private Outcome? _unrecorded;
+
         public int ShokoChanged { get; private set; }
 
-        public async Task<List<Outcome>> RunAsync(List<ReconcileAction> actions)
+        /// <summary>Appends each outcome to <paramref name="outcomes"/> as it is decided, so a failure keeps the earlier ones.</summary>
+        public async Task RunAsync(List<ReconcileAction> actions, List<Outcome> outcomes)
         {
-            var outcomes = new List<Outcome>(actions.Count);
             foreach (var action in actions)
             {
-                var outcome = WithoutWrite(action) ?? await WriteAsync(action).ConfigureAwait(false);
+                Outcome outcome;
+                _unrecorded = null;
+                try
+                {
+                    outcome = WithoutWrite(action) ?? await WriteAsync(action).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    // The write calls turn their own exceptions into outcomes, so this is the ledger failing.
+                    // Without it nothing remembers what was written: record the action and stop the run. The row
+                    // must still say what happened to Plex or Shoko, not what happened to the ledger.
+                    outcomes.Add(_unrecorded switch
+                    {
+                        { Status: Status.Applied } made => made with { Detail = Reasons.LedgerWriteFailed },
+                        { } failed => failed,
+                        null => new Outcome(action, Status.Failed, ex.GetType().Name),
+                    });
+                    throw;
+                }
                 if (action is { Kind: ActionKind.SetFileWatched, FileId: { } fileId })
                     _setStatus[fileId] = outcome.Status;
                 outcomes.Add(outcome);
             }
-            return outcomes;
         }
 
         /// <summary>The outcome of an action that is not written this run, or <c>null</c> if it should be written.</summary>
         private Outcome? WithoutWrite(ReconcileAction action)
         {
-            object? key = action.Kind == ActionKind.MarkPlexPlayed ? action.RatingKey : action.FileId;
-            if (owner._ledger.SeenSuccess(action.Kind, key))
+            if (ledger.SeenSuccess(action))
                 return new Outcome(action, Status.SkippedLedger);
+            if (holdBackSets && action.Kind == ActionKind.SetFileWatched)
+                return new Outcome(action, Status.Skipped, Reasons.LedgerRowUnreadable);
             if (!PrerequisiteMet(action))
-                return new Outcome(action, Status.Skipped, "prerequisite_not_applied");
+                return new Outcome(action, Status.Skipped, Reasons.PrerequisiteNotApplied);
             if (!apply)
                 return new Outcome(action, Status.DryRun);
             if (stop.IsCancellationRequested)
-                return new Outcome(action, Status.Skipped, "shutdown");
+                return new Outcome(action, Status.Skipped, Reasons.Shutdown);
             return budget <= 0 ? new Outcome(action, Status.Capped) : null;
         }
 
+        /// <summary>A prerequisite SET that never ran in this run (out of scope) has no status and is not met.</summary>
         private bool PrerequisiteMet(ReconcileAction action) =>
             action.DependsOnFileId is not { } dependency
-            || _setStatus.GetValueOrDefault(dependency) == (apply ? Status.Applied : Status.DryRun);
+            || _setStatus.TryGetValue(dependency, out var status) && status == (apply ? Status.Applied : Status.DryRun);
 
         private async Task<Outcome> WriteAsync(ReconcileAction action)
         {
             // R1: a pending ledger row goes in before the scrobble, so a crash right after Plex applied it still
             // leaves the item marked as the reconciler's (its lastViewedAt is then never used as an AniDB date).
-            long? pending = action.Kind == ActionKind.MarkPlexPlayed ? owner._ledger.Start(runId, action) : null;
+            long? pending = action.Kind == ActionKind.MarkPlexPlayed ? ledger.Start(runId, action) : null;
             var outcome = action.Kind == ActionKind.MarkPlexPlayed
                 ? await MarkPlayedAsync(action).ConfigureAwait(false)
                 : await SetWatchedAsync(action).ConfigureAwait(false);
             if (outcome.Status == Status.Skipped)
                 return outcome; // nothing was written: no cap use, no ledger row
-            budget--;
-            if (outcome.Detail == "shoko_changed")
+            // A file that fails the re-check was never sent to Shoko, so it does not use the cap. Every other
+            // failure does: the cap then also bounds the failures of one run while Shoko or Plex is down.
+            if (outcome.Detail == Reasons.ShokoChanged)
                 ShokoChanged++;
-            outcome = outcome with { Before = AuditBefore(outcome) };
-            if (pending is { } row)
-                owner._ledger.Finish(row, outcome.Status, outcome.Detail, outcome.Before, outcome.After);
             else
-                owner._ledger.Record(runId, action, outcome.Status, outcome.Detail, outcome.Before, outcome.After);
+                budget--;
+            outcome = outcome with { Before = AuditBefore(outcome) };
+            _unrecorded = outcome;
+            if (pending is { } row)
+                ledger.Finish(row, outcome.Status, outcome.Detail, outcome.Before, outcome.After);
+            else
+                ledger.Record(runId, action, outcome.Status, outcome.Detail, outcome.Before, outcome.After);
             return outcome;
         }
 
         // The write itself is never cancelled half way (the stop token only gates starting one), so the ledger row
-        // always gets its outcome; the clients bound each call with their own timeouts.
+        // always gets its outcome; the clients bound each call with their own timeouts. For the same reason any
+        // exception out of a write, a cancellation included, is that one action's failure and not a shutdown.
         private async Task<Outcome> MarkPlayedAsync(ReconcileAction action)
         {
             var before = ShokoAudit(null);
             try
             {
-                await owner._plex.MarkPlayedAsync(action.RatingKey!, CancellationToken.None).ConfigureAwait(false);
+                await plex.MarkPlayedAsync(action.RatingKey!, CancellationToken.None).ConfigureAwait(false);
             }
             catch (PlexException ex)
             {
                 return new Outcome(action, Status.Failed, ex.Message, before);
+            }
+            catch (Exception ex)
+            {
+                return new Outcome(action, Status.Failed, ex.GetType().Name, before);
             }
             return new Outcome(action, Status.Applied, "", before, new Dictionary<string, object?> { ["plex_played"] = true });
         }
@@ -242,20 +367,25 @@ public sealed class ReconcileRunner(
             var when = action.When!.Value;
             try
             {
-                if (owner._snapshots.GetVideo(fileId) is not { } current || ShokoChangedSince(action, current))
-                    return new Outcome(action, Status.Failed, "shoko_changed", ShokoAudit(null));
+                if (snapshots.GetVideo(fileId) is not { } current || ShokoChangedSince(action, current))
+                    return new Outcome(action, Status.Failed, Reasons.ShokoChanged, ShokoAudit(null));
                 if (stop.IsCancellationRequested)
-                    return new Outcome(action, Status.Skipped, "shutdown");
-                stats = owner._watches.ReadStats(fileId);
+                    return new Outcome(action, Status.Skipped, Reasons.Shutdown);
+                stats = watches.ReadStats(fileId);
                 if (stats.Watched)
-                    return new Outcome(action, Status.Skipped, "shoko_already_watched"); // never overwrite
+                    return new Outcome(action, Status.Skipped, Reasons.ShokoAlreadyWatched); // never overwrite
                 if (stop.IsCancellationRequested)
-                    return new Outcome(action, Status.Skipped, "shutdown");
-                await owner._watches.WriteWatchedAsync(fileId, when, CancellationToken.None).ConfigureAwait(false);
+                    return new Outcome(action, Status.Skipped, Reasons.Shutdown);
+                await watches.WriteWatchedAsync(fileId, when, CancellationToken.None).ConfigureAwait(false);
             }
             catch (ShokoException ex)
             {
                 return new Outcome(action, Status.Failed, ex.Message, ShokoAudit(stats));
+            }
+            catch (Exception ex)
+            {
+                // e.g. Shoko's own services throwing while the file is being re-read: fail this action only
+                return new Outcome(action, Status.Failed, ex.GetType().Name, ShokoAudit(stats));
             }
             var written = new Dictionary<string, object?>
             {

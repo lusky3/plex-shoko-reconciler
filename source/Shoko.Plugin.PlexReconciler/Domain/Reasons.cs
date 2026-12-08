@@ -1,0 +1,53 @@
+namespace Shoko.Plugin.PlexReconciler.Domain;
+
+/// <summary>
+/// The reason and detail strings of reports, run results and the ledger. They are stored and compared as written,
+/// so a value here never changes.
+/// </summary>
+public static class Reasons
+{
+    // ---- why the planner reports an item instead of acting on it (CSV reason) ----
+
+    public const string NoShokoMatch = "no_shoko_match";
+    public const string AmbiguousPath = "ambiguous_path";
+    public const string FallbackMatch = "fallback_match";
+    public const string Unrecognised = "unrecognised";
+    public const string ManualLink = "manual_link";
+    public const string NoEpisodes = "no_episodes";
+    public const string EidMismatch = "eid_mismatch";
+    public const string MultiVersion = "multi_version";
+    public const string NotInSnapshot = "not_in_snapshot";
+    public const string PartialEpisode = "partial_episode";
+    public const string PlexMarkedByReconciler = "plex_marked_by_reconciler";
+    public const string NoDate = "no_date";
+    public const string UnknownFileAge = "unknown_file_age";
+    public const string PredatesFile = "predates_file";
+    public const string StaleSnapshot = "stale_snapshot";
+    public const string IgnorePolicy = "ignore_policy";
+    public const string NoPlayback = "no_playback";
+    public const string MultiplePrerequisites = "multiple_prerequisites";
+
+    // ---- why the planner plans a write (CSV reason) ----
+
+    public const string AniDbEpisodeWatched = "anidb_episode_watched";
+    public const string NewWatch = "new_watch";
+    public const string RewatchNewRelease = "rewatch_new_release";
+
+    // ---- why the runner did not write a planned action (CSV and ledger detail) ----
+
+    public const string PrerequisiteNotApplied = "prerequisite_not_applied";
+    public const string Shutdown = "shutdown";
+    public const string ShokoAlreadyWatched = "shoko_already_watched";
+
+    /// <summary>An applied ledger row cannot be read, so no watch date is written in the run.</summary>
+    public const string LedgerRowUnreadable = "ledger_row_unreadable";
+
+    /// <summary>The write was made and the ledger then failed to record it (CSV detail of the partial report).</summary>
+    public const string LedgerWriteFailed = "ledger_write_failed";
+
+    /// <summary>The pre-write re-check failed. Also a key of <c>RunResult.Counts</c>.</summary>
+    public const string ShokoChanged = "shoko_changed";
+
+    /// <summary>Key of <c>RunResult.Counts</c> for a run that found no MyList snapshot.</summary>
+    public const string SnapshotUnavailable = "snapshot_unavailable";
+}

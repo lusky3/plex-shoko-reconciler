@@ -42,12 +42,32 @@ public sealed record ShokoUserStats(int WatchedCount, DateTimeOffset? LastWatche
 }
 
 /// <summary>One Plex library item (an episode) with every file path of its media parts.</summary>
+/// <param name="Title">
+/// Report only: what a person calls the episode (see <see cref="DisplayTitle"/>), or null when Plex sent nothing
+/// usable. It comes from Plex metadata, so treat it as untrusted text.
+/// </param>
 public sealed record PlexItem(
     string RatingKey,
     int Section,
     EquatableArray<string> Paths,
     int ViewCount,
-    DateTimeOffset? LastViewedAt);
+    DateTimeOffset? LastViewedAt,
+    string? Title = null)
+{
+    /// <summary>
+    /// <c>Show S01E05 Episode title</c>, leaving out whatever is missing: <c>Show E05</c>, <c>S01E05 Episode title</c>,
+    /// just the episode title. Null when nothing is known.
+    /// </summary>
+    public static string? DisplayTitle(string? show, int? season, int? episode, string? title)
+    {
+        var code = Numbered('S', season) + Numbered('E', episode);
+        var text = string.Join(' ', new[] { show?.Trim(), code, title?.Trim() }.Where(part => !string.IsNullOrEmpty(part)));
+        return text.Length == 0 ? null : text;
+    }
+
+    private static string Numbered(char prefix, int? number) =>
+        number is { } n ? prefix + n.ToString("D2", CultureInfo.InvariantCulture) : "";
+}
 
 public enum Rule
 {
@@ -68,9 +88,13 @@ public enum Rule
 /// Outcome of one action in a run (CSV <c>status</c> column). The ledger holds Applied and Failed rows, plus
 /// Pending for an R1 whose scrobble was sent but whose result never got recorded (a crash in between).
 /// </summary>
+/// <remarks>
+/// Numbered from 1 so that <c>default(Status)</c> is no member: a status that was never set cannot read as
+/// <see cref="Applied"/>. Only the <see cref="Wire"/> strings are stored, never these numbers.
+/// </remarks>
 public enum Status
 {
-    Applied,
+    Applied = 1,
     Failed,
     DryRun,
     Reported,
@@ -149,15 +173,6 @@ public static class Wire
         ActionKind.Report => "report",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
     };
-
-    /// <summary>Parses <c>record</c> or <c>ignore</c>.</summary>
-    /// <exception cref="ArgumentException">Any other value.</exception>
-    public static R2bPolicy ParseR2bPolicy(string value) => value switch
-    {
-        "record" => R2bPolicy.Record,
-        "ignore" => R2bPolicy.Ignore,
-        _ => throw new ArgumentException("r2b_policy must be 'record' or 'ignore'", nameof(value)),
-    };
 }
 
 /// <summary>One planned action of a run.</summary>
@@ -176,6 +191,11 @@ public static class Wire
 /// SETs only: every Plex item that planned a SET for this file, sorted. Several items can map to one file; the
 /// earliest date wins, so a run scoped to any of these items must act on this one merged SET.
 /// </param>
+/// <param name="Title">Report only: the display title of the Plex item (untrusted text from Plex metadata).</param>
+/// <param name="Path">
+/// Report only: the file the action is about. The Shoko path the Plex item matched when the action names a Shoko
+/// file, else the first path of the Plex item.
+/// </param>
 public sealed record ReconcileAction(
     ActionKind Kind,
     Rule Rule,
@@ -190,7 +210,9 @@ public sealed record ReconcileAction(
     int? AnimeId = null,
     string? ReleaseGroup = null,
     int? PlexViewCount = null,
-    EquatableArray<string> SourceRatingKeys = default);
+    EquatableArray<string> SourceRatingKeys = default,
+    string? Title = null,
+    string? Path = null);
 
 /// <summary>A watch the reconciler wrote (or is about to write) that the MyList snapshot may not show yet.</summary>
 public sealed record PendingWatch(int FileId, int? Fid, EquatableArray<int> Eids, DateTimeOffset When);
@@ -214,13 +236,42 @@ public sealed record Outcome(
 /// </summary>
 /// <param name="Mode"><c>apply</c> or <c>plan</c>.</param>
 /// <param name="Snapshot">A <see cref="SnapshotState"/> wire value.</param>
+/// <param name="Source">
+/// What started the run, as the caller named it: one of the <see cref="RunSources"/> values for a run the plugin
+/// started itself. Null when the caller did not say, and for runs recorded before the field existed.
+/// </param>
 public sealed record RunMeta(
     string RunId,
     string Mode,
     bool Full,
     string Snapshot,
     EquatableArray<string>? Rules = null,
-    int? FileId = null);
+    int? FileId = null,
+    string? Source = null);
+
+/// <summary>
+/// What can ask for a run. The values are stored in run meta files and returned by the run API, so they never change.
+/// </summary>
+public static class RunSources
+{
+    /// <summary>The poll timer.</summary>
+    public const string Poll = "poll";
+
+    /// <summary>A file was marked watched in Shoko.</summary>
+    public const string ShokoEvent = "shoko_event";
+
+    /// <summary>A Plex webhook scrobble.</summary>
+    public const string PlexWebhook = "plex_webhook";
+
+    /// <summary><c>/pxar/trigger</c>, authorised by the webhook token.</summary>
+    public const string TriggerToken = "trigger_token";
+
+    /// <summary><c>/pxar/trigger</c>, authorised by a Shoko admin.</summary>
+    public const string TriggerApiKey = "trigger_api_key";
+
+    /// <summary>A button on the admin pages.</summary>
+    public const string WebUi = "web_ui";
+}
 
 /// <summary>Timestamps as the Python reference implementation writes them (<c>datetime.isoformat()</c> in UTC).</summary>
 public static class IsoTime

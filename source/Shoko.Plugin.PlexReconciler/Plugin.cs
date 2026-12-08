@@ -3,13 +3,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Config.Services;
-using Shoko.Abstractions.Metadata.Anidb.Services;
 using Shoko.Abstractions.Plugin;
 using Shoko.Abstractions.Plugin.Enums;
 using Shoko.Abstractions.Plugin.Models;
 using Shoko.Abstractions.User.Events;
 using Shoko.Abstractions.User.Services;
-using Shoko.Abstractions.Video.Services;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
@@ -37,7 +35,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
     [
         new PluginPage
         {
-            Name = "Plex Reconciler",
+            Name = "Plex AniDB Reconciler",
             Url = "/pxar",
             CanEmbed = true,
             Visibility = PluginPageVisibility.Admin,
@@ -59,7 +57,10 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
             return new PlexConnection(config.PlexUrl, config.PlexToken, config.PlexClientIdentifier);
         });
         services.AddPlexOAuthClient();
-        services.AddSingleton(_ => new LedgerStore(Path.Combine(dataDirectory, "ledger.sqlite")));
+        services.AddSingleton(sp => new LedgerStore(
+            Path.Combine(dataDirectory, "ledger.sqlite"),
+            sp.GetService<Microsoft.Extensions.Logging.ILogger<LedgerStore>>(),
+            sp.GetService<TimeProvider>()));
         services.AddSingleton(sp => new ReportWriter(
             Path.Combine(dataDirectory, "reports"),
             ReportWriter.DefaultKeep,
@@ -71,6 +72,8 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         services.AddSingleton<IShokoWatchWriter>(sp => sp.GetRequiredService<ShokoWatchWriter>());
         services.AddSingleton<ReconcileRunner>();
         services.AddSingleton<ReconcileWorker>();
+        services.AddSingleton<PlexLinkService>();
+        services.AddSingleton<IPlexServerProbe, PlexServerProbe>();
         services.AddHostedService(sp => sp.GetRequiredService<ReconcileWorker>());
     }
 
@@ -96,8 +99,21 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         IReconcileSettings settings,
         Func<int, bool> isOwnWrite)
     {
-        if (!settings.Current.EnableR1EventTrigger || !e.UserData.IsWatched || isOwnWrite(e.Video.LocalID))
+        if (!e.UserData.IsWatched || isOwnWrite(e.Video.LocalID) || !TriggerEnabled(settings))
             return;
-        worker.Enqueue(new TriggerRequest(null, true, "shoko_event"));
+        worker.Enqueue(new TriggerRequest(null, true, Domain.RunSources.ShokoEvent));
+    }
+
+    /// <summary>This runs inside Shoko's own save, which must not fail because the plugin settings cannot be loaded.</summary>
+    private static bool TriggerEnabled(IReconcileSettings settings)
+    {
+        try
+        {
+            return settings.Current.EnableR1EventTrigger;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 }

@@ -1,15 +1,30 @@
-using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
+using Shoko.Plugin.PlexReconciler.Plex;
+using Shoko.Plugin.PlexReconciler.Shoko;
+using Shoko.Plugin.PlexReconciler.Storage;
 
 namespace Shoko.Plugin.PlexReconciler.Runtime;
 
+/// <summary>What <see cref="ReconcileWorker.TryEnqueue"/> did with a request.</summary>
+public enum EnqueueOutcome
+{
+    /// <summary>A new queue entry was added.</summary>
+    Queued,
+
+    /// <summary>A waiting request already covers this one, or took over its rating keys.</summary>
+    Coalesced,
+
+    /// <summary>The queue is full, or the request names too many rating keys. Nothing was queued.</summary>
+    Rejected,
+}
+
 /// <summary>
 /// Background loop: a <see cref="PeriodicTimer"/> (<c>PollMinutes</c>, 0 disables it) and event/webhook triggers feed one
-/// <see cref="Channel{T}"/> that a single reader drains, so runs never overlap. A shutdown cancels the token the runner
-/// treats as its graceful-stop signal.
+/// bounded queue that a single reader drains, so runs never overlap. A shutdown cancels the token the runner treats as
+/// its graceful-stop signal.
 /// </summary>
 public sealed class ReconcileWorker(
     ReconcileRunner runner,
@@ -17,64 +32,156 @@ public sealed class ReconcileWorker(
     ILogger<ReconcileWorker> logger,
     TimeProvider? clock = null) : BackgroundService
 {
+    /// <summary>Most scoped requests that wait at once. Webhook callers feed the queue, so it must not grow without limit.</summary>
+    public const int MaxQueuedScopedRequests = 32;
+
+    /// <summary>Most rating keys one request, or one merged waiting request, may name.</summary>
+    public const int MaxRatingKeysPerRequest = 200;
+
     /// <summary>How often the idle loop beats, so a live loop always has a recent heartbeat.</summary>
     internal static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMinutes(1);
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
-    private readonly Channel<TriggerRequest> _queue = Channel.CreateUnbounded<TriggerRequest>(
-        new UnboundedChannelOptions { SingleReader = true });
-
-    private int _fullRunQueued;
+    private readonly Lock _gate = new();
+    private readonly List<TriggerRequest> _pending = [];
+    private readonly SemaphoreSlim _signal = new(0);
+    private bool _completed;
 
     private WorkerStatus _status = WorkerStatus.Initial;
 
     /// <summary>One consistent snapshot of the health fields; safe to read from any thread.</summary>
     public WorkerStatus Status => Volatile.Read(ref _status);
 
-    /// <summary>The newest finished run, for health reporting.</summary>
+    /// <summary>Result of the last attempt, for health reporting; <c>null</c> when that attempt produced none.</summary>
     public RunResult? LastRun => Status.LastRun;
 
     public DateTimeOffset? LastRunAt => Status.LastRunAt;
 
-    /// <summary>Runs that threw since the last one that finished.</summary>
+    /// <summary>Runs in a row that threw, failed a write or found no MyList snapshot.</summary>
     public int ConsecutiveFailures => Status.ConsecutiveFailures;
 
+    /// <summary>Raised after every status change with the new status (test seam: lets tests wait without sleeping).</summary>
+    internal event Action<WorkerStatus>? StatusChanged;
+
+    /// <summary>Queues a run; true only when a new queue entry was added. <see cref="TryEnqueue"/> tells the cases apart.</summary>
+    public bool Enqueue(TriggerRequest request) => TryEnqueue(request) == EnqueueOutcome.Queued;
+
     /// <summary>
-    /// Queues a run. A full run is dropped while another full run of the same mode is already waiting, so a burst of
-    /// Shoko events costs one run. Returns false when the request was coalesced.
+    /// Queues a run. A full run is coalesced into a waiting full run of the same mode (apply or dry run), so a burst of
+    /// Shoko events costs one run and a full run always fits. A scoped request is merged into a waiting scoped request
+    /// of the same mode while that stays within <see cref="MaxRatingKeysPerRequest"/>; otherwise it takes one of
+    /// <see cref="MaxQueuedScopedRequests"/> places or is rejected.
     /// </summary>
-    public bool Enqueue(TriggerRequest request)
+    public EnqueueOutcome TryEnqueue(TriggerRequest request)
     {
-        if (request.RatingKeys is not { Count: > 0 } && request.Apply)
+        ArgumentNullException.ThrowIfNull(request);
+        lock (_gate)
         {
-            if (Interlocked.Exchange(ref _fullRunQueued, 1) == 1)
-                return false;
+            if (_completed)
+                return EnqueueOutcome.Rejected;
+            var outcome = Place(request);
+            if (outcome == EnqueueOutcome.Queued)
+            {
+                PublishQueueLength();
+                _signal.Release();
+            }
+            return outcome;
         }
-        return _queue.Writer.TryWrite(request);
     }
 
-    /// <summary>Ends the consumer loop as if the queue had been closed (test seam).</summary>
-    internal void CompleteQueue() => _queue.Writer.Complete();
+    private static bool IsFullRun(TriggerRequest request) => request.RatingKeys is not { Count: > 0 };
+
+    private EnqueueOutcome Place(TriggerRequest request)
+    {
+        if (IsFullRun(request))
+        {
+            if (_pending.Exists(p => IsFullRun(p) && p.Apply == request.Apply))
+                return EnqueueOutcome.Coalesced;
+            _pending.Add(request);
+            return EnqueueOutcome.Queued;
+        }
+
+        var keys = request.RatingKeys!.Distinct(StringComparer.Ordinal).ToList();
+        if (keys.Count > MaxRatingKeysPerRequest)
+            return EnqueueOutcome.Rejected;
+        for (var i = 0; i < _pending.Count; i++)
+        {
+            var waiting = _pending[i];
+            if (IsFullRun(waiting) || waiting.Apply != request.Apply)
+                continue;
+            var merged = waiting.RatingKeys!.Union(keys, StringComparer.Ordinal).ToList();
+            if (merged.Count > MaxRatingKeysPerRequest)
+                continue;
+            _pending[i] = waiting with { RatingKeys = merged };
+            return EnqueueOutcome.Coalesced;
+        }
+        if (_pending.Count(p => !IsFullRun(p)) >= MaxQueuedScopedRequests)
+            return EnqueueOutcome.Rejected;
+        _pending.Add(request with { RatingKeys = keys });
+        return EnqueueOutcome.Queued;
+    }
+
+    /// <summary>Call with <see cref="_gate"/> held, so the published lengths keep the order of the changes.</summary>
+    private void PublishQueueLength()
+    {
+        var count = _pending.Count;
+        Update(s => s with { QueuedRequests = count });
+    }
+
+    /// <summary>Ends the consumer loop once the waiting requests have run, and refuses new ones (test seam).</summary>
+    internal void CompleteQueue()
+    {
+        lock (_gate)
+            _completed = true;
+        _signal.Release();
+    }
 
     /// <summary>Takes the next queued request without running it (test seam for an unstarted worker).</summary>
-    internal bool TryDequeue(out TriggerRequest? request) => _queue.Reader.TryRead(out request);
+    internal bool TryDequeue(out TriggerRequest? request)
+    {
+        lock (_gate)
+        {
+            if (_pending.Count == 0)
+            {
+                request = null;
+                return false;
+            }
+            request = _pending[0];
+            _pending.RemoveAt(0);
+            PublishQueueLength();
+            return true;
+        }
+    }
+
+    /// <summary>The next request, or <c>null</c> once the queue is completed and empty.</summary>
+    private async Task<TriggerRequest?> NextAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            await _signal.WaitAsync(ct).ConfigureAwait(false);
+            if (TryDequeue(out var request))
+                return request;
+            lock (_gate)
+            {
+                if (_completed)
+                    return null;
+            }
+        }
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var poll = settings.Current.PollMinutes;
-        Update(s => s with { LoopRunning = true, Heartbeat = _clock.GetUtcNow() });
+        var poll = StartupPollMinutes();
         using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        // Both timers exist before the loop reports itself as running.
         var beat = BeatAsync(loopCts.Token);
-        Task? timer = poll > 0 ? PollAsync(TimeSpan.FromMinutes(poll), loopCts.Token) : null;
+        var timer = poll > 0 ? PollAsync(TimeSpan.FromMinutes(poll), loopCts.Token) : Task.CompletedTask;
+        Update(s => s with { LoopRunning = true, Heartbeat = _clock.GetUtcNow(), EffectivePollMinutes = poll });
         try
         {
-            await foreach (var request in _queue.Reader.ReadAllAsync(stoppingToken).ConfigureAwait(false))
-            {
-                if (request.RatingKeys is not { Count: > 0 } && request.Apply)
-                    Volatile.Write(ref _fullRunQueued, 0);
+            while (await NextAsync(stoppingToken).ConfigureAwait(false) is { } request)
                 await RunOneAsync(request, stoppingToken).ConfigureAwait(false);
-            }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -84,12 +191,41 @@ public sealed class ReconcileWorker(
         {
             Update(s => s with { LoopRunning = false });
             await loopCts.CancelAsync().ConfigureAwait(false);
-            if (timer is not null)
-                await timer.ConfigureAwait(false);
-            await beat.ConfigureAwait(false);
-            Update(s => s with { LoopRunning = false });
+            await Task.WhenAll(timer, beat).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// The poll interval the loop runs with. Unloadable settings must not end the loop (the host could stop with
+    /// it): polling stays off and the status says why.
+    /// </summary>
+    private int StartupPollMinutes()
+    {
+        try
+        {
+            // A stored interval above the ceiling would make PeriodicTimer throw.
+            return Math.Clamp(settings.Current.PollMinutes, 0, PlexReconcilerConfig.MaxPollMinutes);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "the plugin settings could not be loaded at start; polling is off until Shoko restarts");
+            var type = ex.GetType().Name;
+            Update(s => s with
+            {
+                LastStatus = WorkerStatus.ErrorPrefix + type,
+                LastError = SettingsUnreadable(type) + " Polling is off until Shoko restarts.",
+                ConsecutiveFailures = s.ConsecutiveFailures + 1,
+            });
+            return 0;
+        }
+    }
+
+    /// <summary>The message never quotes the exception: a validation error may repeat stored values.</summary>
+    private static string SettingsUnreadable(string exceptionType) =>
+        $"{SettingsNotLoaded} ({exceptionType}). Open the plugin settings in Shoko, correct them and save.";
+
+    /// <summary>How <see cref="WorkerStatus.LastError"/> starts when the settings provider threw.</summary>
+    public const string SettingsNotLoaded = "The plugin settings could not be loaded";
 
     internal void Update(Func<WorkerStatus, WorkerStatus> change)
     {
@@ -100,6 +236,7 @@ public sealed class ReconcileWorker(
             next = change(current);
         }
         while (!ReferenceEquals(Interlocked.CompareExchange(ref _status, next, current), current));
+        StatusChanged?.Invoke(next);
     }
 
     private async Task BeatAsync(CancellationToken ct)
@@ -116,18 +253,18 @@ public sealed class ReconcileWorker(
         }
     }
 
+    /// <summary>Queues a full apply run now and then once per <paramref name="interval"/>.</summary>
     private async Task PollAsync(TimeSpan interval, CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(interval, _clock);
         try
         {
-            Enqueue(new TriggerRequest(null, true, "poll"));
-            Update(s => s with { NextPollAt = _clock.GetUtcNow() + interval });
-            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            using var timer = new PeriodicTimer(interval, _clock);
+            do
             {
-                Enqueue(new TriggerRequest(null, true, "poll"));
+                TryEnqueue(new TriggerRequest(null, true, RunSources.Poll));
                 Update(s => s with { NextPollAt = _clock.GetUtcNow() + interval });
             }
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -135,58 +272,129 @@ public sealed class ReconcileWorker(
         }
     }
 
-    /// <summary>Runs one request now (also the unit-test seam); failures are logged and counted, never thrown.</summary>
+    /// <summary>The entries of <see cref="MissingSettings"/>: each is the name the settings page uses.</summary>
+    public const string MissingPlexToken = "Plex token";
+    public const string MissingPlexUrl = "Plex URL";
+    public const string MissingPlexLibraries = "Plex libraries";
+
+    /// <summary>What a run cannot do without, by the name the settings page uses; empty when a run can start.</summary>
+    internal static IReadOnlyList<string> MissingSettings(PlexReconcilerConfig config)
+    {
+        var missing = new List<string>();
+        if (string.IsNullOrWhiteSpace(config.PlexToken))
+            missing.Add(MissingPlexToken);
+        if (string.IsNullOrWhiteSpace(config.PlexUrl))
+            missing.Add(MissingPlexUrl);
+        if (config.PlexSections is not { Count: > 0 })
+            missing.Add(MissingPlexLibraries);
+        return missing;
+    }
+
+    /// <summary>
+    /// Runs one request now (also the unit-test seam); failures are logged and counted, never thrown. Without a Plex
+    /// token, URL and at least one library a run would scan nothing and report success, so it is skipped and the
+    /// status says what is missing.
+    /// </summary>
     internal async Task RunOneAsync(TriggerRequest request, CancellationToken ct)
     {
-        var scope = request.RatingKeys is { Count: > 0 } keys
-            ? new RunScope(RatingKeys: new HashSet<string>(keys, StringComparer.Ordinal))
-            : RunScope.Full;
-        Update(s => s with { RunStartedAt = _clock.GetUtcNow() });
+        IReadOnlyList<string> missing;
         try
         {
-            var result = await runner.RunAsync(request.Apply, scope: scope, ct: ct).ConfigureAwait(false);
-            var failed = result.Snapshot == SnapshotState.Unavailable
-                || result.Counts.GetValueOrDefault("failed") > 0;
-            var now = _clock.GetUtcNow();
-            Update(s => s with
-            {
-                LastRun = result,
-                LastRunAt = now,
-                ConsecutiveFailures = failed ? s.ConsecutiveFailures + 1 : 0,
-                LastStatus = result.Snapshot == SnapshotState.Unavailable ? "snapshot_unavailable"
-                    : failed ? "failed" : "ok",
-                Heartbeat = now,
-                RunStartedAt = null,
-            });
+            missing = MissingSettings(settings.Current);
+        }
+        catch (Exception ex)
+        {
+            var type = ex.GetType().Name;
+            Finish(null, WorkerStatus.ErrorPrefix + type, SettingsUnreadable(type), failed: true);
+            logger.LogError(ex, "run from {Source} not started: the plugin settings could not be loaded", request.Source);
+            return;
+        }
+        if (missing.Count > 0)
+        {
+            var what = "Not configured: missing " + string.Join(", ", missing);
+            logger.LogInformation("run from {Source} skipped. {Reason}", request.Source, what);
+            Finish(null, WorkerStatus.NotConfigured, what, failed: false);
+            return;
+        }
+
+        var scope = IsFullRun(request)
+            ? RunScope.Full
+            : new RunScope(RatingKeys: new HashSet<string>(request.RatingKeys!, StringComparer.Ordinal));
+        Update(s => s with { RunStartedAt = _clock.GetUtcNow(), ActiveApply = request.Apply, ActiveSource = request.Source });
+        try
+        {
+            var result = await runner.RunAsync(request.Apply, scope: scope, ct: ct, source: request.Source).ConfigureAwait(false);
+            var failedWrites = result.Counts.GetValueOrDefault("failed");
+            if (result.Snapshot == SnapshotState.Unavailable)
+                Finish(result, WorkerStatus.SnapshotUnavailable, result.Detail.Length > 0 ? result.Detail : "The MyList snapshot is unavailable", failed: true);
+            else if (result.UnreadableLedgerRows.Count > 0)
+                Finish(result, WorkerStatus.LedgerUnreadable, LedgerUnreadable(result.UnreadableLedgerRows), failed: true);
+            else if (failedWrites > 0)
+                Finish(result, WorkerStatus.Failed, $"{failedWrites} write(s) failed; the run report has the details", failed: true);
+            else
+                Finish(result, WorkerStatus.Ok, null, failed: false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            Update(s => s with { RunStartedAt = null });
+            Update(s => s with { RunStartedAt = null, ActiveApply = null, ActiveSource = null });
             throw;
         }
         catch (Exception ex)
         {
-            var now = _clock.GetUtcNow();
             var type = ex.GetType().Name;
-            Update(s => s with
-            {
-                ConsecutiveFailures = s.ConsecutiveFailures + 1,
-                LastStatus = "error:" + type,
-                LastRunAt = now,
-                Heartbeat = now,
-                RunStartedAt = null,
-            });
-            logger.LogError("run from {Source} failed ({Error})", request.Source, ex.GetType().Name);
+            // Only these exception types promise a message without secrets or paths.
+            var safe = ex is PlexException or ShokoException or LedgerUnavailableException;
+            Finish(null, WorkerStatus.ErrorPrefix + type, safe ? ex.Message : type, failed: true, (ex as PlexException)?.Kind);
+            logger.LogError(ex, "run from {Source} failed", request.Source);
         }
+    }
+
+    private static string LedgerUnreadable(IReadOnlyList<long> rowIds)
+    {
+        var others = rowIds.Count > 1 ? $" (and {rowIds.Count - 1} more)" : "";
+        return $"Ledger row {rowIds[0]}{others} cannot be read, so this run wrote no watch date to Shoko or AniDB. "
+            + "Repair or delete the row in the ledger database, then run again.";
+    }
+
+    /// <summary>Records the end of one attempt as a whole, so the time, result and status always describe the same run.</summary>
+    private void Finish(RunResult? result, string status, string? error, bool failed, PlexFailureKind? plexFailure = null)
+    {
+        var now = _clock.GetUtcNow();
+        Update(s => s with
+        {
+            LastRun = result,
+            LastRunAt = now,
+            ConsecutiveFailures = failed ? s.ConsecutiveFailures + 1 : 0,
+            LastStatus = status,
+            LastError = error,
+            LastPlexFailure = plexFailure,
+            Heartbeat = now,
+            RunStartedAt = null,
+            ActiveApply = null,
+            ActiveSource = null,
+        });
     }
 }
 
 /// <summary>Immutable health snapshot of the worker; replaced as a whole so readers never see a torn update.</summary>
+/// <param name="LastRun">Result of the last attempt; <c>null</c> when it threw or was skipped as not configured.</param>
+/// <param name="LastRunAt">When the last attempt ended, whatever its outcome.</param>
 /// <param name="ConsecutiveFailures">Runs in a row that threw, failed a write or found no snapshot.</param>
-/// <param name="LastStatus"><c>ok</c>, <c>failed</c>, <c>snapshot_unavailable</c> or <c>error:Type</c>.</param>
+/// <param name="LastStatus">
+/// <c>ok</c>, <c>failed</c>, <c>snapshot_unavailable</c>, <c>ledger_unreadable</c>, <c>not_configured</c> or <c>error:Type</c>.
+/// </param>
 /// <param name="Heartbeat">Last time the loop was seen alive (start, idle beat or finished run).</param>
 /// <param name="RunStartedAt">Set while a run is active.</param>
 /// <param name="NextPollAt">When the poll timer fires next; <c>null</c> while polling is off.</param>
+/// <param name="LastError">Why the last attempt did not end <c>ok</c>, safe to show to an admin; <c>null</c> after a clean run.</param>
+/// <param name="ActiveApply">While a run is active: true for an apply run, false for a dry run.</param>
+/// <param name="ActiveSource">While a run is active: what asked for it (a <see cref="RunSources"/> value).</param>
+/// <param name="QueuedRequests">Requests waiting behind the active run.</param>
+/// <param name="EffectivePollMinutes">
+/// The poll interval the loop started with (0: polling off); <c>null</c> before the loop starts. A later change to
+/// <c>PollMinutes</c> only applies after a restart.
+/// </param>
+/// <param name="LastPlexFailure">The kind of Plex failure that ended the last attempt; <c>null</c> when it ended any other way.</param>
 public sealed record WorkerStatus(
     RunResult? LastRun,
     DateTimeOffset? LastRunAt,
@@ -195,7 +403,31 @@ public sealed record WorkerStatus(
     DateTimeOffset? Heartbeat = null,
     DateTimeOffset? RunStartedAt = null,
     bool LoopRunning = false,
-    DateTimeOffset? NextPollAt = null)
+    DateTimeOffset? NextPollAt = null,
+    string? LastError = null,
+    bool? ActiveApply = null,
+    string? ActiveSource = null,
+    int QueuedRequests = 0,
+    int? EffectivePollMinutes = null,
+    PlexFailureKind? LastPlexFailure = null)
 {
+    /// <summary>The <see cref="LastStatus"/> of an attempt skipped because Plex is not set up yet.</summary>
+    public const string NotConfigured = "not_configured";
+
+    /// <summary>The <see cref="LastStatus"/> of a run that ended without a failed write.</summary>
+    public const string Ok = "ok";
+
+    /// <summary>The <see cref="LastStatus"/> of a run in which at least one write failed.</summary>
+    public const string Failed = "failed";
+
+    /// <summary>The <see cref="LastStatus"/> of a run that found no MyList snapshot.</summary>
+    public const string SnapshotUnavailable = "snapshot_unavailable";
+
+    /// <summary>The <see cref="LastStatus"/> of a run that held back its watch dates because a ledger row cannot be read.</summary>
+    public const string LedgerUnreadable = "ledger_unreadable";
+
+    /// <summary>What <see cref="LastStatus"/> starts with after a run that threw; the exception's type name follows.</summary>
+    public const string ErrorPrefix = "error:";
+
     public static readonly WorkerStatus Initial = new(null, null, 0);
 }

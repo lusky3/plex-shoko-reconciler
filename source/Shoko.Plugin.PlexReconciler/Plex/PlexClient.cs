@@ -34,15 +34,6 @@ public sealed class PlexClient : IPlexClient
     private readonly int _maxPages;
 
     public PlexClient(
-        HttpClient http,
-        Func<PlexConnection> connection,
-        TimeSpan? readTimeout = null,
-        TimeSpan? writeTimeout = null)
-        : this(http, connection, readTimeout, writeTimeout, DefaultPageSize, DefaultMaxPages)
-    {
-    }
-
-    public PlexClient(
         IHttpClientFactory httpClientFactory,
         Func<PlexConnection> connection,
         TimeSpan? readTimeout = null,
@@ -134,7 +125,7 @@ public sealed class PlexClient : IPlexClient
 
             return sections;
         }
-        catch (Exception ex) when (ex is InvalidDataException or FormatException or OverflowException or ArgumentOutOfRangeException)
+        catch (Exception ex) when (IsMalformedBody(ex))
         {
             throw BadBody(path, ex);
         }
@@ -151,7 +142,7 @@ public sealed class PlexClient : IPlexClient
                 items.Add(ParseEpisode(entry, section));
             return items;
         }
-        catch (Exception ex) when (ex is InvalidDataException or FormatException or OverflowException or ArgumentOutOfRangeException)
+        catch (Exception ex) when (IsMalformedBody(ex))
         {
             throw BadBody(path, ex);
         }
@@ -185,7 +176,7 @@ public sealed class PlexClient : IPlexClient
                 plays.Add(ts);
             }
         }
-        catch (Exception ex) when (ex is InvalidDataException or FormatException or OverflowException or ArgumentOutOfRangeException)
+        catch (Exception ex) when (IsMalformedBody(ex))
         {
             throw BadBody(path, ex);
         }
@@ -241,7 +232,10 @@ public sealed class PlexClient : IPlexClient
             output.AddRange(items);
             start += items.Count;
 
-            if (items.Count < _pageSize || (total is not null && start >= total.Value))
+            // A server may cap pages below the requested size, so a short page ends paging only when the server
+            // gave no totalSize to count against.
+            var done = total is { } totalSize ? start >= totalSize : items.Count < _pageSize;
+            if (done)
                 return output;
         }
 
@@ -265,13 +259,13 @@ public sealed class PlexClient : IPlexClient
             await using var stream = await response.Content.ReadAsStreamAsync(linkedCts.Token).ConfigureAwait(false);
             return await JsonDocument.ParseAsync(stream, cancellationToken: linkedCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
-            throw new PlexException($"Plex GET {path} timed out");
+            throw new PlexException($"Plex GET {path} timed out", ex, PlexFailureKind.NoAnswer);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
-            throw new PlexException($"Plex GET {path} failed: {ex.GetType().Name}");
+            throw TransportFailure(path, ex);
         }
         catch (JsonException ex)
         {
@@ -300,6 +294,44 @@ public sealed class PlexClient : IPlexClient
         CancellationToken linkedToken,
         CancellationToken callerToken)
     {
+        using var request = BuildRequest(path, query, extraHeaders);
+        var http = _httpFactory();
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.SendAsync(request, HttpCompletionOption.ResponseContentRead, linkedToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!callerToken.IsCancellationRequested)
+        {
+            throw new PlexException($"Plex GET {path} timed out", ex, PlexFailureKind.NoAnswer);
+        }
+        catch (HttpRequestException ex)
+        {
+            throw TransportFailure(path, ex);
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var statusCode = (int)response.StatusCode;
+            response.Dispose();
+            var kind = PlexException.KindOf(statusCode);
+            var message = $"Plex GET {path} returned HTTP {statusCode.ToString(CultureInfo.InvariantCulture)}";
+            // The Location value is left out: it is another host's address and may carry a query.
+            if (kind == PlexFailureKind.Redirect)
+                message += ": the Plex URL redirects to another address, and the Plex token is not sent along a redirect. "
+                    + "Set the Plex URL to the server's final address.";
+            throw new PlexException(message, kind: kind, statusCode: statusCode);
+        }
+
+        return response;
+    }
+
+    /// <summary>The GET request for <paramref name="path"/> against the connection configured right now.</summary>
+    private HttpRequestMessage BuildRequest(
+        string path,
+        string? query,
+        IEnumerable<KeyValuePair<string, string>>? extraHeaders)
+    {
         var conn = _connection() ?? throw new PlexException($"Plex GET {path} failed: missing connection");
         var baseUrl = (conn.BaseUrl ?? string.Empty).Trim().TrimEnd('/');
         if (string.IsNullOrEmpty(baseUrl))
@@ -313,16 +345,16 @@ public sealed class PlexClient : IPlexClient
             throw new PlexException($"Plex GET {path} failed: invalid Plex URL");
         }
 
-        if (string.IsNullOrWhiteSpace(conn.Token) || ContainsHeaderNewline(conn.Token))
+        if (string.IsNullOrWhiteSpace(conn.Token) || PlexHeaders.HasNewline(conn.Token))
             throw new PlexException($"Plex GET {path} failed: missing or invalid Plex token");
 
         var clientId = string.IsNullOrWhiteSpace(conn.ClientIdentifier)
             ? DefaultClientIdentifier
             : conn.ClientIdentifier.Trim();
-        if (ContainsHeaderNewline(clientId))
+        if (PlexHeaders.HasNewline(clientId))
             throw new PlexException($"Plex GET {path} failed: invalid Plex client identifier");
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.TryAddWithoutValidation("X-Plex-Token", conn.Token);
         request.Headers.TryAddWithoutValidation("X-Plex-Client-Identifier", clientId);
@@ -332,29 +364,7 @@ public sealed class PlexClient : IPlexClient
                 request.Headers.TryAddWithoutValidation(name, value);
         }
 
-        var http = _httpFactory();
-        HttpResponseMessage response;
-        try
-        {
-            response = await http.SendAsync(request, HttpCompletionOption.ResponseContentRead, linkedToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!callerToken.IsCancellationRequested)
-        {
-            throw new PlexException($"Plex GET {path} timed out");
-        }
-        catch (HttpRequestException ex)
-        {
-            throw new PlexException($"Plex GET {path} failed: {ex.GetType().Name}");
-        }
-
-        if (!response.IsSuccessStatusCode)
-        {
-            var statusCode = (int)response.StatusCode;
-            response.Dispose();
-            throw new PlexException($"Plex GET {path} returned HTTP {statusCode.ToString(CultureInfo.InvariantCulture)}");
-        }
-
-        return response;
+        return request;
     }
 
     private static (List<JsonElement> Items, int? Total) ParsePage(string path, JsonDocument doc)
@@ -377,7 +387,7 @@ public sealed class PlexClient : IPlexClient
 
             return (items, total);
         }
-        catch (Exception ex) when (ex is InvalidDataException or FormatException or OverflowException)
+        catch (Exception ex) when (IsMalformedBody(ex))
         {
             throw BadBody(path, ex);
         }
@@ -399,53 +409,85 @@ public sealed class PlexClient : IPlexClient
         if (!m.TryGetProperty("ratingKey", out var rkEl) || rkEl.ValueKind == JsonValueKind.Null)
             throw new InvalidDataException("Missing ratingKey");
 
-        var ratingKey = ParseScalarString(rkEl);
+        return new PlexItem(
+            ParseScalarString(rkEl), section, ParsePartPaths(m), ParseViewCount(m), ParseLastViewedAt(m), ParseDisplayTitle(m));
+    }
 
-        var paths = new List<string>();
-        if (m.TryGetProperty("Media", out var mediaList) && mediaList.ValueKind != JsonValueKind.Null)
+    /// <summary>The title is only shown in reports, so nothing in it fails the item: an unusable part is left out.</summary>
+    private static string? ParseDisplayTitle(JsonElement episode) =>
+        PlexItem.DisplayTitle(
+            OptionalText(episode, "grandparentTitle"),
+            OptionalIndex(episode, "parentIndex"),
+            OptionalIndex(episode, "index"),
+            OptionalText(episode, "title"));
+
+    private static string? OptionalText(JsonElement entry, string name) =>
+        entry.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+
+    /// <summary>A season or episode number, sent as a number or as digits in a string; anything else is null.</summary>
+    private static int? OptionalIndex(JsonElement entry, string name)
+    {
+        if (!entry.TryGetProperty(name, out var el))
+            return null;
+        return el.ValueKind switch
         {
-            if (mediaList.ValueKind != JsonValueKind.Array)
-                throw new InvalidDataException("Media is not an array");
+            JsonValueKind.Number when el.TryGetInt32(out var n) && n >= 0 => n,
+            JsonValueKind.String when int.TryParse(el.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var n) => n,
+            _ => null,
+        };
+    }
 
-            foreach (var media in mediaList.EnumerateArray())
+    /// <summary>The file path of every part of every media version of an episode.</summary>
+    private static List<string> ParsePartPaths(JsonElement episode)
+    {
+        var paths = new List<string>();
+        if (!episode.TryGetProperty("Media", out var mediaList) || mediaList.ValueKind == JsonValueKind.Null)
+            return paths;
+        if (mediaList.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("Media is not an array");
+
+        foreach (var media in mediaList.EnumerateArray())
+        {
+            if (media.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Media entry is not an object");
+            if (!media.TryGetProperty("Part", out var partList) || partList.ValueKind == JsonValueKind.Null)
+                continue;
+            if (partList.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("Part is not an array");
+
+            foreach (var part in partList.EnumerateArray())
             {
-                if (media.ValueKind != JsonValueKind.Object)
-                    throw new InvalidDataException("Media entry is not an object");
-                if (!media.TryGetProperty("Part", out var partList) || partList.ValueKind == JsonValueKind.Null)
+                if (part.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("Part entry is not an object");
+                if (!part.TryGetProperty("file", out var fileEl) || fileEl.ValueKind == JsonValueKind.Null)
                     continue;
-                if (partList.ValueKind != JsonValueKind.Array)
-                    throw new InvalidDataException("Part is not an array");
-
-                foreach (var part in partList.EnumerateArray())
-                {
-                    if (part.ValueKind != JsonValueKind.Object)
-                        throw new InvalidDataException("Part entry is not an object");
-                    if (!part.TryGetProperty("file", out var fileEl) || fileEl.ValueKind == JsonValueKind.Null)
-                        continue;
-                    if (fileEl.ValueKind != JsonValueKind.String)
-                        throw new InvalidDataException("Part file is not a string");
-                    var file = fileEl.GetString();
-                    if (!string.IsNullOrEmpty(file))
-                        paths.Add(file);
-                }
+                if (fileEl.ValueKind != JsonValueKind.String)
+                    throw new InvalidDataException("Part file is not a string");
+                var file = fileEl.GetString();
+                if (!string.IsNullOrEmpty(file))
+                    paths.Add(file);
             }
         }
 
-        var viewCount = 0;
-        if (m.TryGetProperty("viewCount", out var vcEl) && vcEl.ValueKind != JsonValueKind.Null)
-        {
-            if (vcEl.ValueKind != JsonValueKind.String || vcEl.GetString() is not "")
-                viewCount = ParseInt32(vcEl);
-        }
+        return paths;
+    }
 
-        DateTimeOffset? lastViewedAt = null;
-        if (m.TryGetProperty("lastViewedAt", out var lvEl) && lvEl.ValueKind != JsonValueKind.Null)
-        {
-            if (!IsZeroNumber(lvEl))
-                lastViewedAt = ParseEpochUtc(lvEl);
-        }
+    /// <summary>Plex leaves <c>viewCount</c> out, or sends an empty string, for an unwatched episode: both are 0.</summary>
+    private static int ParseViewCount(JsonElement episode)
+    {
+        if (!episode.TryGetProperty("viewCount", out var vcEl) || vcEl.ValueKind == JsonValueKind.Null)
+            return 0;
+        if (vcEl.ValueKind == JsonValueKind.String && vcEl.GetString() is "")
+            return 0;
+        return ParseInt32(vcEl);
+    }
 
-        return new PlexItem(ratingKey, section, paths, viewCount, lastViewedAt);
+    /// <summary>A missing or zero <c>lastViewedAt</c> means the episode was never played.</summary>
+    private static DateTimeOffset? ParseLastViewedAt(JsonElement episode)
+    {
+        if (!episode.TryGetProperty("lastViewedAt", out var lvEl) || lvEl.ValueKind == JsonValueKind.Null)
+            return null;
+        return IsZeroNumber(lvEl) ? null : ParseEpochUtc(lvEl);
     }
 
     private static string? EpisodeSignature(JsonElement m) =>
@@ -505,9 +547,15 @@ public sealed class PlexClient : IPlexClient
         throw new InvalidDataException("Timestamp is not a finite number");
     }
 
-    private static bool ContainsHeaderNewline(string value) =>
-        value.Contains('\r') || value.Contains('\n');
+    /// <summary>What the parsers throw for a body that is JSON but not the shape Plex documents.</summary>
+    private static bool IsMalformedBody(Exception ex) =>
+        ex is InvalidDataException or FormatException or OverflowException or ArgumentOutOfRangeException;
 
     private static PlexException BadBody(string path, Exception ex) =>
-        new($"Plex GET {path} returned an unexpected body ({ex.GetType().Name})");
+        new($"Plex GET {path} returned an unexpected body ({ex.GetType().Name})", ex);
+
+    // The transport exception is not attached: its message is written by the HTTP stack and may quote request
+    // details, and PlexException.ToString() must stay free of them.
+    private static PlexException TransportFailure(string path, Exception ex) =>
+        new($"Plex GET {path} failed: {ex.GetType().Name}", kind: PlexFailureKind.NoAnswer);
 }

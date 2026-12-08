@@ -4,7 +4,40 @@ namespace Shoko.Plugin.PlexReconciler.Plex;
 
 public sealed record PlexSection(int Key, string Title, string Type);
 
-public sealed class PlexException(string message, Exception? inner = null) : Exception(message, inner);
+/// <summary>What went wrong with a Plex request, for callers that explain it to an admin.</summary>
+public enum PlexFailureKind
+{
+    /// <summary>Anything without a case of its own: an HTTP error, an unexpected body, a missing setting.</summary>
+    Other,
+
+    /// <summary>HTTP 401: the token was not accepted.</summary>
+    TokenRejected,
+
+    /// <summary>No HTTP answer arrived: a timeout or a connection failure.</summary>
+    NoAnswer,
+
+    /// <summary>A 3xx answer. Redirects are not followed, because the token would go to the address they name.</summary>
+    Redirect,
+}
+
+/// <summary>A failed request to a Plex server or plex.tv. The message never holds a token or a redirect target.</summary>
+/// <param name="statusCode">The HTTP status of the answer, when there was one.</param>
+public class PlexException(
+    string message, Exception? inner = null, PlexFailureKind kind = PlexFailureKind.Other, int? statusCode = null)
+    : Exception(message, inner)
+{
+    public PlexFailureKind Kind { get; } = kind;
+
+    public int? StatusCode { get; } = statusCode;
+
+    /// <summary>The kind an HTTP error status stands for.</summary>
+    public static PlexFailureKind KindOf(int statusCode) => statusCode switch
+    {
+        401 => PlexFailureKind.TokenRejected,
+        >= 300 and < 400 => PlexFailureKind.Redirect,
+        _ => PlexFailureKind.Other,
+    };
+}
 
 public interface IPlexClient
 {
