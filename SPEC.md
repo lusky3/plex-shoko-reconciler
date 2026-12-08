@@ -13,7 +13,7 @@ What the plugin does:
 - Saves a watch date on the exact Shoko file when Plex shows a play that AniDB doesn't have (R2, and R2b for a re-watch of a different release).
 - Reports anything it can't decide (R4) and writes nothing for it.
 - Links to a Plex account with the plex.tv PIN flow.
-- Exposes its settings in Shoko's settings page and an admin UI as a page inside Shoko's Web UI. The admin UI starts runs and links or unlinks Plex; it is not read-only.
+- Exposes most settings in Shoko's settings page (the Plex libraries, path map and re-watch rule are edited on the plugin's Status page), Apply and Preview as Shoko scheduled actions, and an admin UI as a page inside Shoko's Web UI. The admin UI starts runs and links or unlinks Plex; it is not read-only.
 - Accepts Plex webhooks and a Tautulli-compatible trigger.
 
 Guarantees that hold everywhere:
@@ -387,7 +387,7 @@ Anonymous. Returns `{ status, loop, snapshot, lastRun, failedRuns, unhealthy }`.
 Server-rendered HTML pages for Shoko admins, shown inside Shoko's Web UI as the plugin page and usable directly. See `specs/audit-b2-admin-ui.md`. How the plugin fits Shoko's Web UI (scheduled actions for Apply and Preview, a hidden rules configuration for the settings the settings form cannot draw, one sidebar page per admin page) is in `specs/native-shoko-integration.md`.
 
 - Every route needs the `PxarAdmin` policy: Shoko's Admin policy (an admin API key) or the `pxar_session` cookie. Shoko has no cookie sessions and shows the plugin page as a plain iframe, which carries no API key, so the plugin page is `/pxar/session`. That anonymous page runs one script (`/pxar/session.js`, under `script-src 'self'`) that reads the signed-in user's API key from the web UI's `sessionStorage` (`state`, `apiSession.apikey`) or `localStorage` (`apiSession`, `apikey`) and sends it in an `apikey` header to `POST /pxar/session`. For an admin that answers 204 and sets `pxar_session`: random, `HttpOnly`, `SameSite=Strict`, `Path=/pxar`, kept in memory for at most 12 hours and dropped after 60 minutes unused. A non-admin gets 403, no key 401, and a cross-site request 403. The script then goes to `/pxar`. `/pxar/trigger` and `/pxar/webhook/plex` do not take the cookie. See `specs/embedded-admin-session.md`.
-- The pages follow Shoko's web UI: its "Shoko Gray" dark theme colors, a top bar, summary tiles and cards, and the Web Interface Guidelines. See `specs/admin-ui-theme.md`.
+- The pages follow Shoko's web UI: its "Shoko Gray" dark theme colors, no top bar of their own (Shoko's sidebar is the navigation), summary tiles and cards, and the Web Interface Guidelines. See `specs/admin-ui-theme.md`.
 - The admin pages use no JavaScript. Every response carries `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'`. `form-action` and `base-uri` are listed because `default-src` does not cover them; `frame-ancestors 'self'` lets Shoko's Web UI embed the pages.
 - Responses also carry `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Referrer-Policy: same-origin`. The referrer policy keeps page addresses out of requests to other sites. It is not `no-referrer`: with that policy a browser sends `Origin: null` on the page's own form posts, and the same-origin check would refuse them.
 - A GET only reads. Every state change is a form POST, and a POST must pass the same-origin check of section 6 or it is refused with a 403 page.

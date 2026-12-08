@@ -61,8 +61,7 @@ top navigation. The `to` value is checked against a fixed list of keys and never
 
 ## Out of scope
 
-- Native settings buttons, selects, and tabs, until a Shoko-WebUI release renders them. Revisit when a release
-  renders custom actions.
+- Native settings buttons, selects, and tabs. Revisit once a Shoko-WebUI release renders them.
 - Removing any existing route. Every `/pxar` route stays.
 
 ## Acceptance criteria
