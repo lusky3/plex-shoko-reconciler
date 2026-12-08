@@ -46,7 +46,14 @@ public abstract class ReconcileScheduledAction(ReconcileRunner runner, IReconcil
     public async Task Execute(IProgress<decimal> progress, CancellationToken token)
     {
         progress.Report(0);
-        await runner.RunAsync(apply, ct: token, source: RunSources.ScheduledAction);
+        var result = await runner.RunAsync(apply, ct: token, source: RunSources.ScheduledAction);
+        if (result.Snapshot == SnapshotState.Unavailable)
+        {
+            // The run returned normally but did nothing; throwing makes Shoko's queue show the job as failed.
+            throw new InvalidOperationException(
+                $"Run {result.RunId} could not read Shoko's data and changed nothing: {result.Detail}");
+        }
+
         progress.Report(100);
     }
 }

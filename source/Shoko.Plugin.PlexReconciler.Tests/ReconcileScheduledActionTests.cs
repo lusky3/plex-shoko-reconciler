@@ -155,6 +155,20 @@ public sealed class ReconcileScheduledActionTests : IDisposable
     }
 
     [Fact]
+    public async Task Execute_FailsWhenShokoCouldNotBeRead()
+    {
+        _h.Shoko.Unavailable = true;
+        var reports = new Reports();
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => Apply().Execute(reports, Ct));
+
+        var meta = OnlyRunMeta();
+        Assert.Contains(meta.RunId, failure.Message);
+        Assert.Contains("MyList unavailable", failure.Message);
+        Assert.DoesNotContain(100m, reports.Values);
+    }
+
+    [Fact]
     public async Task Apply_WaitsForARunInProgress()
     {
         _h.NewWatch();
