@@ -89,8 +89,8 @@ In the `reason` column of a reported row:
 - `no_shoko_match`: no Shoko file has the Plex item's path. Add or fix a path map entry.
 - `fallback_match`: the file was only found by its folder name and file name, which could be another show's file of the same name. Add a path map entry so the full path matches.
 - `ambiguous_path`: more than one Shoko file fits the path. Fix the path map or remove the duplicate.
-- `unrecognised`: Shoko has no AniDB file id for the file.
-- `manual_link`: the file was linked to its episode by hand in Shoko. The plugin doesn't write for manual links.
+- `unrecognised`: Shoko has no AniDB file id for the file and it isn't linked by hand.
+- `manual_link`: older reports only. Manually linked files are now planned by episode; see [Manually linked files](#manually-linked-files).
 - `no_episodes`: Shoko links the file to no AniDB episode.
 - `eid_mismatch`: AniDB and Shoko link the file to different episodes. Nothing is written for the item until they agree.
 - `multi_version`: one played Plex item holds several files that are different Shoko files, so the plugin can't tell which one was played.
@@ -105,6 +105,11 @@ In the `reason` column of a reported row:
 
 In the `status` and `detail` columns:
 
+- `anidb_generic_queued`: for a manually linked file, the file's episodes were queued on AniDB as generic entries, with the watch date. Queued, not confirmed.
+- `anidb_nothing_planned`: Shoko's MyList sync planned nothing for this file's episodes, so nothing was queued.
+- `anidb_sync_busy`: another MyList sync was running in Shoko. The plugin does not retry a write it already made; Shoko's next MyList sync (with `AddFiles` on) or its Sync MyList action can add the entry.
+- `anidb_sync_failed`: Shoko's MyList sync failed for this file's episodes. The Shoko log says why. The plugin does not retry a write it already made; Shoko's next MyList sync (with `AddFiles` on) or its Sync MyList action can add the entry.
+- `anidb_not_anidb_user`: the reconciled Shoko user is not the user Shoko syncs with AniDB, so nothing was queued.
 - `capped`: the run reached "Max writes per run". The row is written on a later run, or raise the setting.
 - `skipped_ledger`: the ledger says this write was already made.
 - `failed` with `shoko_changed`: the file changed in Shoko between planning and writing. It is planned again on the next run.
@@ -113,6 +118,19 @@ In the `status` and `detail` columns:
 - `skipped` with `shutdown`: Shoko was stopping. Planned again on the next run.
 - `skipped` with `ledger_row_unreadable`: a row of the plugin's ledger can't be read, so the run wrote no watch date to Shoko at all. The Status page names the row. See [Safety notes](#safety-notes).
 - `applied` with `ledger_write_failed`: the change was made, then the ledger failed and the run stopped. The ledger has no row for this change.
+
+### Manually linked files
+
+A file you linked to its episode by hand in Shoko has no AniDB file id. The plugin plans it by episode, so R1 and R2 apply as for any other file. R3 never applies, because AniDB's generic entry belongs to the episode, not the file, so there is no newer release to compare.
+
+After the plugin saves a watch date on a manually linked file, it asks Shoko to sync that file's episodes to AniDB as generic entries. It does the same when Shoko already has the watch date. For this to work:
+
+- Shoko's `AddFiles` MyList setting must be on. The plugin doesn't change it.
+- The Shoko user in "Shoko user id" must be the AniDB user.
+
+The result is queued, not confirmed: Shoko sends the AniDB calls as jobs, so check the next MyList sync to see them land. The outcome is in the row's `detail`, or only in the log when Shoko already had the watch (the row is then `skipped` with `shoko_already_watched`). It never changes the row's status.
+
+An applied write is not synced again. If the sync was busy or failed, Shoko's next MyList sync (with `AddFiles` on) or its Sync MyList action can add the entry. Only a `shoko_already_watched` file is tried again on later runs. Each sync on that path uses one unit of "Max writes per run", so a backlog of them is spread over several runs and the rest show as `capped`.
 
 ## Triggers and API
 

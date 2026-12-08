@@ -67,13 +67,18 @@ public sealed class ReconcileRunnerTests : IDisposable
     [Theory]
     [InlineData("path")]
     [InlineData("manual")]
+    [InlineData("unmanual")]
     [InlineData("eids")]
     public async Task ShokoChangedForEveryDrift(string drift)
     {
-        _h.NewWatch();
+        if (drift == "unmanual")
+            ManualLinkWatch();
+        else
+            _h.NewWatch();
         var file = _h.Shoko.Files[1];
         _h.Shoko.Live[1] = drift switch
         {
+            "unmanual" => file with { ManualLink = false, AniDBFileId = 12345 },
             "path" => file with { AbsolutePaths = new[] { "/shoko/other/e1.mkv" } },
             "manual" => file with { ManualLink = true },
             _ => file with { EpisodeIds = new[] { 50, 51 } },
@@ -81,6 +86,139 @@ public sealed class ReconcileRunnerTests : IDisposable
         var result = await _h.Run();
         Assert.Empty(_h.Shoko.Writes);
         Assert.Equal(1, result.Counts["shoko_changed"]);
+    }
+
+    /// <summary>One new Plex watch of an unwatched episode backed by a manual link (no fid).</summary>
+    private void ManualLinkWatch()
+    {
+        _h.AddFile(1, 12345, 50, "/shoko/a/e1.mkv");
+        _h.Shoko.Files[1] = _h.Shoko.Files[1] with { AniDBFileId = null, ManualLink = true };
+        _h.AddItem("rk1", "/plex/a/e1.mkv", views: 1, last: "2026-02-10T20:00:00+00:00");
+        _h.AddPlay("rk1", "2026-02-10T20:00:00+00:00");
+    }
+
+    [Fact]
+    public async Task ManualLinkSetIsWrittenWhenNothingChanged()
+    {
+        ManualLinkWatch();
+        var result = await _h.Run();
+        Assert.Single(_h.Shoko.Writes);
+        Assert.Equal(1, result.Counts["applied"]);
+    }
+
+    [Fact]
+    public async Task AppliedManualLinkSetRunsGenericSyncAndRecordsItInDetail()
+    {
+        ManualLinkWatch();
+        var result = await _h.Run();
+        Assert.Equal(1, result.Counts["applied"]);
+        Assert.Equal([1], _h.Shoko.Syncs);
+        Assert.Contains(("R2", "applied", "new_watch", "anidb_generic_queued"), Reasons(result));
+        Assert.Equal("applied", Assert.Single(_h.LedgerRows()).Status);
+    }
+
+    [Fact]
+    public async Task RecognisedFileSetNeverRunsGenericSync()
+    {
+        _h.NewWatch();
+        await _h.Run();
+        Assert.Single(_h.Shoko.Writes);
+        Assert.Empty(_h.Shoko.Syncs);
+    }
+
+    [Fact]
+    public async Task ShokoAlreadyWatchedManualLinkStillSyncs()
+    {
+        ManualLinkWatch();
+        _h.Shoko.Stats[1] = new ShokoUserStats(1, Ts("2025-06-01T00:00:00+00:00"));
+        var result = await _h.Run();
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Contains(("R2", "skipped", "new_watch", "shoko_already_watched"), Reasons(result));
+        Assert.Equal([1], _h.Shoko.Syncs);
+        await _h.Run(); // no ledger row, so the same state plans and syncs again
+        Assert.Equal([1, 1], _h.Shoko.Syncs);
+    }
+
+    /// <summary>A manual link for Shoko file <paramref name="id"/> (one episode each) that Shoko already has watched.</summary>
+    private void AlreadyWatchedManualLink(int id)
+    {
+        _h.AddFile(id, 12000 + id, 50 + id, $"/shoko/a/e{id}.mkv");
+        _h.Shoko.Files[id] = _h.Shoko.Files[id] with { AniDBFileId = null, ManualLink = true };
+        _h.AddItem($"rk{id}", $"/plex/a/e{id}.mkv", views: 1, last: "2026-02-10T20:00:00+00:00");
+        _h.AddPlay($"rk{id}", "2026-02-10T20:00:00+00:00");
+        _h.Shoko.Stats[id] = new ShokoUserStats(1, Ts("2025-06-01T00:00:00+00:00"));
+    }
+
+    [Fact]
+    public async Task AlreadyWatchedManualLinkSyncsAreBoundedByTheWriteCap()
+    {
+        for (var i = 1; i <= 3; i++)
+            AlreadyWatchedManualLink(i);
+        _h.Config.MaxWrites = 2;
+        var result = await _h.Run();
+        Assert.Equal(2, _h.Shoko.Syncs.Count);
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Equal(1, result.Counts["capped"]);
+    }
+
+    [Fact]
+    public async Task AlreadyWatchedManualLinkSyncUsesTheBudgetOfALaterSet()
+    {
+        AlreadyWatchedManualLink(1);
+        _h.NewWatch(shokoId: 2, fid: 1002, eid: 52, key: "rk2");
+        _h.Config.MaxWrites = 1;
+        var result = await _h.Run();
+        Assert.Equal([1], _h.Shoko.Syncs);
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Equal(1, result.Counts["capped"]);
+    }
+
+    [Fact]
+    public async Task GenericSyncReceivesTheRunsStopToken()
+    {
+        ManualLinkWatch();
+        using var cts = new CancellationTokenSource();
+        await _h.Run(ct: cts.Token);
+        Assert.Equal(cts.Token, Assert.Single(_h.Shoko.SyncTokens));
+    }
+
+    [Fact]
+    public async Task DryRunManualLinkNeverSyncs()
+    {
+        ManualLinkWatch();
+        var result = await _h.Run(apply: false);
+        Assert.Contains(("R2", "dry_run"), Reasons(result).Select(r => (r.Rule, r.Status)));
+        Assert.Empty(_h.Shoko.Syncs);
+    }
+
+    [Fact]
+    public async Task GenericSyncFailureKeepsSetApplied()
+    {
+        ManualLinkWatch();
+        _h.Shoko.SyncResult = "anidb_sync_failed";
+        var result = await _h.Run();
+        Assert.Contains(("R2", "applied", "new_watch", "anidb_sync_failed"), Reasons(result));
+        Assert.Single(_h.Shoko.Writes);
+    }
+
+    [Fact]
+    public async Task GenericSyncThatThrowsNeverChangesTheAppliedStatus()
+    {
+        ManualLinkWatch();
+        _h.Shoko.ThrowOnSync = true;
+        var result = await _h.Run();
+        Assert.Contains(("R2", "applied", "new_watch", "anidb_sync_failed"), Reasons(result));
+        Assert.True(_h.Ledger.SeenSuccess(ActionKind.SetFileWatched, 1));
+    }
+
+    [Fact]
+    public async Task FailedShokoWriteNeverSyncs()
+    {
+        ManualLinkWatch();
+        _h.Shoko.ThrowOnWrite[1] = new ShokoException("save failed");
+        var result = await _h.Run();
+        Assert.Contains(Rows(result), r => r["rule"] == "R2" && r["status"] == "failed");
+        Assert.Empty(_h.Shoko.Syncs);
     }
 
     [Fact]

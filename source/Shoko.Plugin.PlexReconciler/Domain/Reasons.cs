@@ -45,6 +45,14 @@ public static class Reasons
     /// <summary>A PXAR ledger dropped into the data directory has not been imported, so no watch date is written in the run.</summary>
     public const string PxarLedgerNotImported = "pxar_ledger_not_imported";
 
+    // ---- the outcome of the AniDB generic-entry sync of a manually linked video (CSV and ledger detail) ----
+
+    public const string AnidbGenericQueued = "anidb_generic_queued";
+    public const string AnidbNothingPlanned = "anidb_nothing_planned";
+    public const string AnidbSyncBusy = "anidb_sync_busy";
+    public const string AnidbSyncFailed = "anidb_sync_failed";
+    public const string AnidbNotAnidbUser = "anidb_not_anidb_user";
+
     /// <summary>The write was made and the ledger then failed to record it (CSV detail of the partial report).</summary>
     public const string LedgerWriteFailed = "ledger_write_failed";
 

@@ -74,7 +74,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         _plex = new ControlledPlex(_h.Plex);
         _settings = new FakeSettings(_h.Config, _h.Rules);
         _runner = new ReconcileRunner(
-            _plex, _h.Shoko, _h.Shoko, _h.Ledger, new ReportWriter(_tmp.File("reports")), _settings, new FixedTime(Now),
+            _plex, _h.Shoko, _h.Shoko, _h.Shoko, _h.Ledger, new ReportWriter(_tmp.File("reports")), _settings, new FixedTime(Now),
             NullLogger<ReconcileRunner>.Instance);
     }
 

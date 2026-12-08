@@ -37,3 +37,13 @@ public interface IShokoWatchWriter
     /// <exception cref="ShokoException">The save failed.</exception>
     Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct);
 }
+
+/// <summary>
+/// Queues a manually linked video's episodes on AniDB as generic entries (no file to add), through Shoko's own MyList
+/// sync. Never throws: every failure is a detail value.
+/// </summary>
+public interface IShokoGenericSync
+{
+    /// <returns>One of the <c>anidb_*</c> detail values of <see cref="Reasons"/>.</returns>
+    Task<string> SyncAsync(int videoId, CancellationToken cancellationToken);
+}

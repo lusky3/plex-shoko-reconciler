@@ -1,0 +1,77 @@
+# Manually linked files: watched on AniDB through generic entries
+
+Status: proposed. Target release: 0.1.0-rc.7 (after the R3 rename, PR #25).
+
+## Problem
+
+A file linked to its episode by hand in Shoko has a release from the `User` provider and no AniDB file id. The planner reports it as R4 `unrecognised` (no fid) or `manual_link`, so a Plex play never reaches Shoko or AniDB, and an episode watched on AniDB never marks the Plex item played.
+
+AniDB has no file entry for such a file, but it does have a generic MyList entry per episode (anime id, episode type, episode number). Shoko 6 already uses those for manual links. The plugin now writes for manual links and asks Shoko to bring the generic entries up to date.
+
+## Scope
+
+In:
+
+- R1 and R2 for items whose Shoko file is manually linked, judged by episode.
+- After an R2 write for a manual link, a scoped Shoko MyList sync limited to the generic entries of that file's episodes.
+
+Out:
+
+- R3 (re-watch of a newer release) for manual links. A generic entry belongs to the episode, not the file, so there is no newer release to compare.
+- Changing Shoko settings. Whether Shoko adds generic entries at all is Shoko's `AniDb.MyList.AddFiles` setting; the plugin can't override it.
+- Any write to AniDB other than generic-entry additions and watched-state exports for the written file's episodes.
+
+## Behaviour
+
+### Planner
+
+A file is a manual link when `ShokoVideoEntry.ManualLink` is true. Its `AniDBFileId` is ignored.
+
+1. Step 4 (`unrecognised`) applies only to files with no fid that are not manual links.
+2. Step 5 no longer reports. The `manual_link` reason stays defined and labelled so older reports still read, but the planner no longer emits it.
+3. Steps 6 (`no_episodes`) and 7 (`eid_mismatch`) apply unchanged. `eid_mismatch` never fires for a file without a fid.
+4. R1 is unchanged: it is already judged by episode.
+5. A played item with one manually linked file:
+   - every episode of the file watched (snapshot, ledger, or planned): no action;
+   - none watched: R2 exactly as for a recognised file (same date rules, same `plex_marked_by_reconciler`, `stale_snapshot`, `predates_file` and other checks);
+   - some watched: R4 `partial_episode`.
+   The `not_in_snapshot` check does not apply to manual links.
+6. A SET action for a manual link carries `ManualLink = true` and `Fid = null`.
+
+### Executor
+
+1. The pre-write re-read fails as `shoko_changed` when the file's manual-link flag differs from the planned one, when its episodes or matched path changed, or (recognised files only) when its fid changed.
+2. Write to Shoko exactly as today.
+3. For a manual link, after the Shoko write succeeds, sync the file's generic entries (below). Also sync when the write is skipped as `shoko_already_watched`, since that is the case where Shoko is watched but AniDB may not be.
+4. The sync never changes the action's status. An applied write stays `applied`; its CSV `detail` holds the sync result. A skipped `shoko_already_watched` keeps that detail and logs the sync result. An applied write is never synced again, because its ledger row is `applied`: a busy or failed sync is not retried by the plugin, and Shoko's next MyList sync (with `AddFiles` on) or its Sync MyList action can add the entry.
+5. Dry runs, the cap, hold-backs and the ledger work as for any SET. The ledger already accepts a null fid. Each sync on the `shoko_already_watched` path uses one unit of the "Max writes per run" budget, so a backlog of them cannot make unbounded Shoko and AniDB calls in one run; when the budget is spent the action is `capped` and waits for a later run.
+
+### Generic-entry sync
+
+For the written video:
+
+1. If the configured Shoko user is not the AniDB user (`IUser.IsAnidbUser`), skip: `anidb_not_anidb_user`.
+2. Episodes: the video's Shoko episodes (`IVideo.Episodes`).
+3. Ask Shoko for a plan only: `IMylistService.SyncAsync(episodes, options)` with
+   `PlanOnly = true, Targets = Episodes, ReadWatched = false, ReadUnwatched = false, SetWatched = true, SetUnwatched = false, WatchedSyncMode = TrustLocal, UpdateStates = false, DeleteType = DeleteLocalOnly`, and `FetchMode` left unset.
+4. Keep only the steps that are `ExportEntryAddition` or `ExportWatchedState`, name no video (`Video is null`), name an AniDB episode linked to this video, and carry a watched date (`WatchedAt` not null).
+5. None left: `anidb_nothing_planned`. Otherwise apply them with `IMylistService.ApplySyncPlanAsync(new MylistSyncPlan { Actions = kept, CreatedAt = plan.CreatedAt })`: `anidb_generic_queued`.
+6. Either call returning null means another MyList sync holds Shoko's lock. Retry the whole sequence up to 3 attempts in total, 2 seconds apart; then `anidb_sync_busy`.
+7. Any exception: `anidb_sync_failed`, logged as a warning with the exception. It never fails the action.
+
+Shoko queues the AniDB calls as jobs, so `anidb_generic_queued` means queued, not confirmed. The next MyList snapshot shows the result.
+
+## Acceptance criteria
+
+1. A played manual-link item with no watched episode in the MyList plans an R2 SET with `Fid = null`, `ManualLink = true`.
+2. A never-played manual-link item whose episodes all have watched generic entries plans R1.
+3. A played manual-link item whose episodes are all watched plans nothing; partially watched reports `partial_episode`.
+4. A file with no fid that is not a manual link still reports `unrecognised`.
+5. A manual link never plans R3.
+6. The executor fails a SET as `shoko_changed` when a planned manual link is no longer one, and when a planned recognised file became one.
+7. After an applied manual-link SET, the sync runs once and the outcome detail is its result. A recognised file never triggers it.
+8. A `shoko_already_watched` manual-link SET still runs the sync.
+9. The plan filter drops imports, removals, no-ops, file-entry steps (`Video` set), steps for other episodes and steps without a watched date.
+10. Null from Shoko is retried 3 times, then `anidb_sync_busy`; an exception gives `anidb_sync_failed`; neither changes the action status.
+11. A non-AniDB user gives `anidb_not_anidb_user` and calls neither Shoko method.
+12. The new detail values have labels on the plugin pages, and README and SPEC describe the new behaviour.

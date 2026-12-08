@@ -75,6 +75,8 @@ public sealed class PluginRegistrationTests : IDisposable
         typeof(IShokoSnapshotReader),
         typeof(IShokoWatchWriter),
         typeof(ShokoWatchWriter),
+        typeof(IShokoGenericSync),
+        typeof(ShokoGenericSync),
         typeof(ReconcileRunner),
         typeof(ReconcileWorker),
         typeof(PlexLinkService),

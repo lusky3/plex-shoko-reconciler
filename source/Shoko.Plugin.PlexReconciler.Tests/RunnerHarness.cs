@@ -119,7 +119,7 @@ internal sealed class FakePlex : IPlexClient
 }
 
 /// <summary>Shoko double: the snapshot the run reads, the live videos the pre-write check reads, and the user stats.</summary>
-internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter
+internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShokoGenericSync
 {
     public Dictionary<int, ShokoVideoEntry> Files { get; } = [];
     public Dictionary<int, ShokoVideoEntry> Live { get; } = [];
@@ -138,6 +138,23 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter
     public Dictionary<int, Exception> ThrowOnGetVideo { get; } = [];
     public Dictionary<int, Exception> ThrowOnReadStats { get; } = [];
     public Dictionary<int, Exception> ThrowOnWrite { get; } = [];
+
+    /// <summary>The video ids the generic-entry sync was asked to run for.</summary>
+    public List<int> Syncs { get; } = [];
+
+    /// <summary>The token each generic-entry sync was given.</summary>
+    public List<CancellationToken> SyncTokens { get; } = [];
+    public string SyncResult { get; set; } = Reasons.AnidbGenericQueued;
+    public bool ThrowOnSync { get; set; }
+
+    public Task<string> SyncAsync(int videoId, CancellationToken cancellationToken)
+    {
+        Syncs.Add(videoId);
+        SyncTokens.Add(cancellationToken);
+        if (ThrowOnSync)
+            throw new InvalidOperationException("sync blew up");
+        return Task.FromResult(SyncResult);
+    }
 
     public Task<ShokoSnapshot> ReadAsync(CancellationToken ct)
     {
@@ -205,6 +222,7 @@ internal sealed class RunnerHarness : IDisposable
         var ledger = new LedgerStore(LedgerPath);
         var runner = new ReconcileRunner(
             Plex,
+            Shoko,
             Shoko,
             Shoko,
             ledger,
