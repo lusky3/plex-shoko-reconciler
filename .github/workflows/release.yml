@@ -13,27 +13,90 @@ on:
 permissions:
   contents: read
 
+# One group per tag, so releases of different tags never cancel each other.
+# GitHub keeps a single pending run per group and cancels the older pending one,
+# which with a shared group meant a third quick release cancelled the second.
+# Order between tags comes from the "Wait for earlier releases" step, and the
+# publish job refuses to overwrite a manifest that moved since the build.
 concurrency:
-  group: release-metadata
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 env:
   METADATA_BRANCH: metadata
   ASSET_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download
   TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  # shoko-build 0.9.2 accepts Stable, Dev and Debug. A GitHub pre-release goes
+  # to the Dev channel; everything else, including manual dispatch, is Stable.
+  CHANNEL: ${{ github.event.release.prerelease && 'Dev' || 'Stable' }}
 
 jobs:
   build:
     name: Build and package
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
     steps:
-      - name: Checkout repository
+      - name: Check the tag is a plain version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease && 'true' || 'false' }}
+        run: |
+          if [[ ! "${TAG}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
+            echo "Tag '${TAG}' is not a version of the form v1.2.3 or v1.2.3-rc.1." >&2
+            exit 1
+          fi
+          if [[ "${EVENT_NAME}" == "release" && "${TAG}" == *-* && "${IS_PRERELEASE}" != "true" ]]; then
+            echo "Tag '${TAG}' has a pre-release suffix but the release is not marked as a pre-release." >&2
+            exit 1
+          fi
+
+      # Releases publish in the order they were started. Each run reads the
+      # manifest the previous release wrote, so it must not start before that
+      # release has finished.
+      - name: Wait for earlier releases
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 1800))
+          while true; do
+            earlier=$(
+              gh run list --repo "${REPO}" --workflow release.yml --event release --limit 100 --json number,status |
+                jq --argjson current "${RUN_NUMBER}" '[.[] | select(.status != "completed" and .number < $current)] | length'
+            )
+            if [[ "${earlier}" == "0" ]]; then
+              break
+            fi
+            if ((SECONDS >= deadline)); then
+              echo "${earlier} earlier release run(s) still unfinished after 30 minutes. Re-run this job when they are done." >&2
+              exit 1
+            fi
+            echo "Waiting for ${earlier} earlier release run(s)."
+            sleep 20
+          done
+
+      # fetch-depth 0 brings every branch, so the ancestry check and the read of
+      # the metadata branch below need no further network access and the
+      # checkout keeps no credentials.
+      - name: Checkout the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "Tag ${TAG} points at $(git rev-parse HEAD), which is not on main. Releases are built only from commits merged to main." >&2
+            exit 1
+          fi
 
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -57,26 +120,30 @@ jobs:
             exit 1
           fi
 
-      - name: Fetch the published manifest
+      - name: Restore
+        run: dotnet restore Shoko.Plugin.PlexReconciler.slnx
+
+      - name: Build (Release, warnings as errors)
+        run: dotnet build Shoko.Plugin.PlexReconciler.slnx -c Release --no-restore -warnaserror
+
+      - name: Test (Release)
+        run: dotnet test --solution Shoko.Plugin.PlexReconciler.slnx -c Release --no-build
+
+      # The checkout fetched every branch, so a missing remote-tracking ref means
+      # the branch does not exist yet. The commit the manifest was read from is
+      # recorded so the publish job can tell whether it moved in the meantime.
+      - name: Read the published manifest
         run: |
-          rc=0
-          git ls-remote --exit-code --heads origin "${METADATA_BRANCH}" >/dev/null || rc=$?
-          case "${rc}" in
-            0)
-              git fetch --no-tags origin "+refs/heads/${METADATA_BRANCH}:refs/remotes/origin/${METADATA_BRANCH}"
-              git show "origin/${METADATA_BRANCH}:manifest.json" > "${RUNNER_TEMP}/manifest.json"
-              echo "exists" > "${RUNNER_TEMP}/metadata-state"
-              ;;
-            2)
-              echo "No ${METADATA_BRANCH} branch yet; seeding from the repository manifest."
-              cp manifest.json "${RUNNER_TEMP}/manifest.json"
-              echo "absent" > "${RUNNER_TEMP}/metadata-state"
-              ;;
-            *)
-              echo "Could not query ${METADATA_BRANCH} on origin (git ls-remote exit ${rc})." >&2
-              exit 1
-              ;;
-          esac
+          if base=$(git rev-parse --verify --quiet "refs/remotes/origin/${METADATA_BRANCH}^{commit}"); then
+            git show "${base}:manifest.json" > "${RUNNER_TEMP}/manifest.json"
+            echo "exists" > "${RUNNER_TEMP}/metadata-state"
+            echo "${base}" > "${RUNNER_TEMP}/metadata-base"
+          else
+            echo "No ${METADATA_BRANCH} branch yet; seeding from the repository manifest."
+            cp manifest.json "${RUNNER_TEMP}/manifest.json"
+            echo "absent" > "${RUNNER_TEMP}/metadata-state"
+            echo "absent" > "${RUNNER_TEMP}/metadata-base"
+          fi
 
       - name: Write the release notes
         env:
@@ -91,7 +158,7 @@ jobs:
         run: |
           dotnet shoko-build \
             --configuration Release \
-            --channel Stable \
+            --channel "${CHANNEL}" \
             --tag "${TAG}" \
             --release-notes-path "${RUNNER_TEMP}/release-notes.md" \
             --manifest "${RUNNER_TEMP}/manifest.json" \
@@ -104,6 +171,19 @@ jobs:
         run: |
           cp "${RUNNER_TEMP}/manifest.json" dist/manifest.json
           cp "${RUNNER_TEMP}/metadata-state" dist/metadata-state
+          cp "${RUNNER_TEMP}/metadata-base" dist/metadata-base
+
+      - name: Write SHA-256 sums
+        working-directory: dist
+        run: |
+          sha256sum -- *.zip > SHA256SUMS.txt
+          {
+            echo "### SHA-256 (${TAG}, ${CHANNEL} channel)"
+            echo
+            echo '```'
+            cat SHA256SUMS.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -117,13 +197,16 @@ jobs:
     needs: build
     if: github.event_name == 'release'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - name: Checkout repository
+      # This checkout keeps its credential: the last step pushes the manifest
+      # to the metadata branch with it.
+      - name: Checkout the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: refs/tags/${{ github.event.release.tag_name }}
           fetch-depth: 0
 
       - name: Download workflow artifact
@@ -132,19 +215,35 @@ jobs:
           name: plugin-${{ env.TAG }}
           path: dist
 
+      - name: Check the downloaded archives against their SHA-256 sums
+        working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS.txt
+
+      # --clobber replaces assets left by an earlier attempt, so a re-run after
+      # a partial failure works.
       - name: Upload to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${TAG}" dist/*.zip --repo "${{ github.repository }}"
+          REPO: ${{ github.repository }}
+        run: gh release upload "${TAG}" dist/*.zip dist/SHA256SUMS.txt --clobber --repo "${REPO}"
 
       - name: Commit the manifest to the metadata branch
         run: |
           STATE=$(cat dist/metadata-state)
+          BASE=$(cat dist/metadata-base)
           cp dist/manifest.json "${RUNNER_TEMP}/manifest.json"
           git reset --hard
           case "${STATE}" in
             exists)
               git fetch --no-tags origin "+refs/heads/${METADATA_BRANCH}:refs/remotes/origin/${METADATA_BRANCH}"
+              # The manifest was generated from the commit recorded at build
+              # time. If the branch moved since, committing it would drop the
+              # entries another release added.
+              CURRENT=$(git rev-parse "refs/remotes/origin/${METADATA_BRANCH}")
+              if [ "${CURRENT}" != "${BASE}" ]; then
+                echo "${METADATA_BRANCH} moved from ${BASE} to ${CURRENT} since the build. Re-run the whole workflow so the manifest is rebuilt on top of it." >&2
+                exit 1
+              fi
               git checkout -B "${METADATA_BRANCH}" "origin/${METADATA_BRANCH}"
               ;;
             absent)

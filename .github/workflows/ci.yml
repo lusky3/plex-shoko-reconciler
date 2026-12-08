@@ -17,15 +17,134 @@ on:
 permissions:
   contents: read
 
+# A newer run for the same pull request or branch replaces the older one. Runs
+# on main are never cancelled, so every commit there gets a result.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
-  verify:
-    name: Verify (Lint, Typecheck, Tests, Guardrails)
+  guardrails:
+    name: Guardrails (base branch script, no pull request code executed)
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      # Nothing in this job may run code from the pull request: no dependency
+      # install, no package scripts, no test runner. It only reads git objects.
+      # Adding such a step here would let a pull request rewrite
+      # refs/remotes/origin/* or set NODE_OPTIONS before the guardrail runs.
+      - name: Checkout pull request head with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      # The label counts only when a person with write access applied it. The
+      # agents in this repository hold pull-requests: write and can add labels,
+      # so the label being present proves nothing. Any API error leaves the
+      # override off.
+      - name: Decide whether a maintainer allowed test removal
+        id: label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          LABEL: human:allow-test-removal
+        run: |
+          set -uo pipefail
+          allow=false
+          reason="the label is not on the pull request"
+          if labels=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/labels" | jq -r '.[].name'); then
+            if grep -Fxq -- "${LABEL}" <<<"${labels}"; then
+              reason="could not read who applied the label"
+              if applied_by=$(
+                gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/events" |
+                  jq -rs --arg label "${LABEL}" '
+                    [.[][] | select(.event == "labeled" and .label.name == $label)]
+                    | sort_by(.created_at) | last // empty
+                    | "\(.actor.login // "") \(.actor.type // "")"'
+              ) && [[ -n "${applied_by// /}" ]]; then
+                read -r login type <<<"${applied_by}"
+                if [[ "${type}" != "User" ]]; then
+                  reason="applied by ${login} (${type}), which is not a person"
+                elif permission=$(gh api "repos/${REPO}/collaborators/${login}/permission" --jq '.permission'); then
+                  case "${permission}" in
+                    admin | maintain | write)
+                      allow=true
+                      reason="applied by ${login} (${permission})"
+                      ;;
+                    *)
+                      reason="applied by ${login}, who has ${permission} permission"
+                      ;;
+                  esac
+                else
+                  reason="could not read the permission of ${login}"
+                fi
+              fi
+            fi
+          else
+            reason="could not read the pull request labels"
+          fi
+          echo "${LABEL} honoured: ${allow} (${reason})"
+          echo "allow=${allow}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run the base branch's guardrail script against the pull request diff
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          PR_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
+          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          ALLOW_TEST_REMOVAL: ${{ steps.label.outputs.allow }}
+        run: |
+          set -euo pipefail
+          export BASE_REF="origin/${BASE_BRANCH}"
+
+          # The script also inspects the author, committer and co-author of every
+          # commit in the pull request. These two checks add to that; they never
+          # turn it off.
+          ACTOR_IS_AGENT=false
+          case "${HEAD_BRANCH}" in
+            claude/* | renovate/* | dependabot/*) ACTOR_IS_AGENT=true ;;
+          esac
+          if [[ "${PR_AUTHOR_TYPE}" == "Bot" ]]; then
+            ACTOR_IS_AGENT=true
+          fi
+          export ACTOR_IS_AGENT
+
+          trusted="${RUNNER_TEMP}/trusted-factory-guardrails.mjs"
+          if git cat-file -e "${BASE_REF}:scripts/factory-guardrails.mjs" 2>/dev/null; then
+            git show "${BASE_REF}:scripts/factory-guardrails.mjs" > "${trusted}"
+          else
+            # UNTRUSTED FALLBACK. The base branch has no guardrail script, so this
+            # runs the copy from the pull request, which the pull request author
+            # controls. It only applies before the script first lands on the base
+            # branch; a pass from this path proves nothing about the pull request.
+            echo "::warning::Base branch has no scripts/factory-guardrails.mjs. Running the pull request's own copy, which is untrusted."
+            cp scripts/factory-guardrails.mjs "${trusted}"
+          fi
+          node "${trusted}"
+
+  verify:
+    name: Verify (Lint, Typecheck, Tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -48,36 +167,17 @@ jobs:
       - name: Run test suite with coverage (vitest)
         run: pnpm run test
 
-      - name: Run anti-cheating diff guardrails from trusted base branch when available
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: "origin/${{ github.base_ref }}"
-          ALLOW_TEST_REMOVAL: ${{ contains(github.event.pull_request.labels.*.name, 'human:allow-test-removal') && 'true' || 'false' }}
-          ACTOR_IS_AGENT: >-
-            ${{
-              (
-                startsWith(github.head_ref, 'claude/') ||
-                startsWith(github.head_ref, 'renovate/') ||
-                startsWith(github.head_ref, 'dependabot/')
-              ) && 'true' || 'false'
-            }}
-        run: |
-          if git cat-file -e "${BASE_REF}:scripts/factory-guardrails.mjs" 2>/dev/null; then
-            git show "${BASE_REF}:scripts/factory-guardrails.mjs" > /tmp/trusted-factory-guardrails.mjs
-            node /tmp/trusted-factory-guardrails.mjs
-            rm -f /tmp/trusted-factory-guardrails.mjs
-          else
-            node scripts/factory-guardrails.mjs
-          fi
-
   dotnet:
     name: .NET (Build, Test, Manifest)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -101,3 +201,31 @@ jobs:
 
       - name: Test (Release)
         run: dotnet test --solution Shoko.Plugin.PlexReconciler.slnx -c Release --no-build
+
+  # One job to require in branch protection. It fails when any job above failed
+  # or was skipped when it should have run, so a failed guardrail fails the run
+  # even though it sits in its own job.
+  result:
+    name: CI result
+    if: ${{ !cancelled() }}
+    needs:
+      - guardrails
+      - verify
+      - dotnet
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail unless every required job passed
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GUARDRAILS: ${{ needs.guardrails.result }}
+          VERIFY: ${{ needs.verify.result }}
+          DOTNET: ${{ needs.dotnet.result }}
+        run: |
+          expected_guardrails=skipped
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            expected_guardrails=success
+          fi
+          echo "guardrails=${GUARDRAILS} (expected ${expected_guardrails}) verify=${VERIFY} dotnet=${DOTNET}"
+          [[ "${GUARDRAILS}" == "${expected_guardrails}" && "${VERIFY}" == "success" && "${DOTNET}" == "success" ]]

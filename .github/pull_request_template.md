@@ -4,11 +4,10 @@
 
 ## Verification
 
-- [ ] `pnpm run lint` (`oxlint`) passes with 0 warnings/errors
-- [ ] `pnpm run typecheck` (`tsc --noEmit`) passes
-- [ ] `pnpm run test` (`vitest run --coverage`) passes
-- [ ] `pnpm run guardrails` passes with no test removals or suppressions
+- [ ] `dotnet build Shoko.Plugin.PlexReconciler.slnx -c Release -warnaserror` passes
+- [ ] `dotnet test --solution Shoko.Plugin.PlexReconciler.slnx -c Release --no-build` passes
+- [ ] `pnpm run check` passes (`oxlint`, `tsc --noEmit`, `vitest run --coverage`, guardrails against `origin/main`)
 
 ## Disclosure
 
-AI assistance was used in drafting or reviewing this change; all outputs were verified against the deterministic test and guardrail suite.
+AI assistance: [which tool, for what]. I ran the commands ticked above and read the diff.

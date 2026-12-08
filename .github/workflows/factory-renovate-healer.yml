@@ -20,24 +20,31 @@ permissions:
 jobs:
   heal-dependency-pr:
     name: Self-Heal Failing Dependency Upgrade
+    # CI runs twice for a dependency branch, once for the push and once for the
+    # pull request. Only the pull_request run counts, so one failure uses one
+    # attempt of the circuit breaker.
     if: >-
       github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       (
         startsWith(github.event.workflow_run.head_branch, 'renovate/') ||
         startsWith(github.event.workflow_run.head_branch, 'dependabot/')
       )
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Evaluate PR attempt count and circuit breaker
         id: breaker
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           FAILED_RUN_ID: ${{ github.event.workflow_run.id }}
         with:
           script: |
             const headBranch = process.env.HEAD_BRANCH;
+            const headSha = process.env.HEAD_SHA;
             const failedRunId = process.env.FAILED_RUN_ID;
             const { data: prs } = await github.rest.pulls.list({
               owner: context.repo.owner,
@@ -48,6 +55,11 @@ jobs:
             const pr = prs[0];
             if (!pr) {
               core.info(`No open PR found for branch ${headBranch}; skipping.`);
+              core.setOutput("should_heal", "false");
+              return;
+            }
+            if (pr.head.sha !== headSha) {
+              core.info(`Failed run was for ${headSha} but PR #${pr.number} is now at ${pr.head.sha}; skipping the stale run.`);
               core.setOutput("should_heal", "false");
               return;
             }
@@ -85,6 +97,21 @@ jobs:
               core.setOutput("should_heal", "false");
               return;
             }
+            // An agent is about to write code to this pull request. Turn off
+            // auto-merge and label it first, so that code cannot merge without a
+            // person reading it. A failure here stops the job before the agent runs.
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number,
+              labels: ["needs-human-review"]
+            });
+            if (pr.auto_merge) {
+              await github.graphql(
+                "mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+                { id: pr.node_id }
+              );
+            }
             const nextAttempt = attempts + 1;
             await github.rest.issues.createComment({
               owner: context.repo.owner,
@@ -95,12 +122,23 @@ jobs:
             core.setOutput("should_heal", "true");
             core.setOutput("pr_number", String(pr.number));
 
-      - name: Checkout dependency PR branch
+      # The commit CI failed on, not whatever the branch name points at now.
+      # The breaker step already checked that it is still the branch tip. The
+      # action removes the checkout credential and pushes with its own token, so
+      # the checkout does not keep one.
+      - name: Checkout the commit that failed CI
         if: steps.breaker.outputs.should_heal == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_branch }}
+          ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Name the local branch after the pull request branch
+        if: steps.breaker.outputs.should_heal == 'true'
+        env:
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: git checkout -B "${HEAD_BRANCH}"
 
       - name: Setup pnpm
         if: steps.breaker.outputs.should_heal == 'true'
@@ -113,6 +151,12 @@ jobs:
           node-version: "24"
           cache: "pnpm"
 
+      - name: Setup .NET
+        if: steps.breaker.outputs.should_heal == 'true'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
       - name: Run Claude Code to heal breaking dependency upgrade
         if: steps.breaker.outputs.should_heal == 'true'
         uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
@@ -123,7 +167,22 @@ jobs:
           prompt: |
             Read and follow AGENTS.md strictly.
             This dependency upgrade branch (${{ github.event.workflow_run.head_branch }}, PR #${{ steps.breaker.outputs.pr_number }}) failed CI.
-            1. Run pnpm install and pnpm run check locally to reproduce the exact lint, typecheck, or test failure caused by the upgraded dependency.
-            2. Update application or test call sites to adapt to the new package version's API or types.
-            3. STRICT GUARDRAILS: Never downgrade the bumped dependency, never delete or skip tests, never add @ts-ignore or linter suppressions, and never modify .github/workflows/ or scripts/factory-guardrails.mjs.
-            4. Verify pnpm run check passes completely, then commit and push the fix to the PR branch without any AI attribution trailers.
+            1. Reproduce the failure caused by the upgraded dependency. For a NuGet or .NET SDK update run dotnet build Shoko.Plugin.PlexReconciler.slnx -c Release -warnaserror, then dotnet test --solution Shoko.Plugin.PlexReconciler.slnx -c Release --no-build. For an npm update run pnpm install --frozen-lockfile and pnpm run check.
+            2. Update call sites in source/Shoko.Plugin.PlexReconciler/, its test project source/Shoko.Plugin.PlexReconciler.Tests/, or the Node harness (src/, tests/) to match the new version's API or types.
+            3. STRICT GUARDRAILS: Never downgrade the bumped dependency, never delete or skip tests, never suppress a warning (#pragma warning disable, SuppressMessage, NoWarn, @ts-ignore, linter suppressions), and never modify any path AGENTS.md lists as protected, including .github/workflows/ and scripts/factory-guardrails.mjs.
+            4. Verify the dotnet build, the dotnet tests and pnpm run check all pass, then commit and push the fix to the PR branch with a plain git push (no force) and without any AI attribution trailers.
+
+      # Renovate can turn auto-merge back on while the agent works. Check again
+      # once the agent has finished, whether or not it succeeded.
+      - name: Confirm auto-merge is still off
+        if: always() && steps.breaker.outputs.should_heal == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.breaker.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          enabled=$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [[ "${enabled}" == "true" ]]; then
+            gh pr merge "${PR_NUMBER}" --repo "${REPO}" --disable-auto
+          fi

@@ -1,9 +1,9 @@
 {
-  "name": "software-factory-template",
+  "name": "plex-shoko-reconciler",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Reusable AI Agent Software Factory template with Spec-First TDD, anti-cheating guardrails, adversarial review, and Renovate self-healing.",
+  "description": "Node harness for the Shoko.Plugin.PlexReconciler repository: the CI guardrail script, its tests, and the lint and typecheck gates. The plugin is the .NET solution under source/.",
   "packageManager": "pnpm@10.33.0",
   "engines": {
     "node": ">=24.0.0"
@@ -13,7 +13,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --coverage",
     "guardrails": "node scripts/factory-guardrails.mjs",
-    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run guardrails"
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run guardrails",
+    "check:dotnet": "dotnet build Shoko.Plugin.PlexReconciler.slnx -c Release -warnaserror && dotnet test --solution Shoko.Plugin.PlexReconciler.slnx -c Release --no-build",
+    "check:all": "pnpm run check && pnpm run check:dotnet"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
