@@ -58,6 +58,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     private readonly RunnerHarness _h = new();
     private readonly TempDirectory _tmp = new();
     private readonly PlexReconcilerConfig _config;
+    private readonly ReconcileRules _rules;
     private readonly ReconcileWorker _worker;
     private readonly FakePlexOAuth _oauth = new();
     private readonly PlexWithSections _plex = new();
@@ -71,10 +72,11 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     public PxarUiEndpointsTests()
     {
         _config = _h.Config;
+        _rules = _h.Rules;
         _config.PlexToken = PlexSecret;
         _config.WebhookToken = WebhookSecret;
         _config.PlexUrl = "http://plex:32400";
-        var settings = new FakeSettings(_config);
+        var settings = new FakeSettings(_config, _rules);
         _worker = new ReconcileWorker(_h.Runner, settings, NullLogger<ReconcileWorker>.Instance);
         // The worker is never started here; the pages are shown as they look while its loop runs.
         _worker.Update(s => s with { LoopRunning = true });
@@ -572,7 +574,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var reports = Directory.Exists(_tmp.File("reports")) ? Directory.GetFiles(_tmp.File("reports")).Length : 0;
         return string.Join(
             '|',
-            _config.PlexToken, _config.PlexUrl, string.Join(',', _config.PlexSections), _config.PlexClientIdentifier,
+            _config.PlexToken, _config.PlexUrl, string.Join(',', _rules.PlexSections), _config.PlexClientIdentifier,
             _config.WebhookToken, _config.PollMinutes, _config.MaxWrites,
             _worker.Status.QueuedRequests, _worker.Status.LastStatus, _worker.Status.RunStartedAt,
             _oauth.StartedWith.Count, _oauth.Polled.Count, link.Pending?.PinId, link.IsLinked,
@@ -1066,7 +1068,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task TheApplyConfirmationHasNoApplyButtonWhileSettingsAreMissing()
     {
-        _config.PlexSections = [];
+        _rules.PlexSections = [];
         var page = await Get("/pxar/run/apply");
         Assert.Contains("Apply cannot start yet", page);
         Assert.DoesNotContain("Apply now", page);
@@ -1201,7 +1203,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     public async Task ARunThatDidNotStartNamesTheMissingSettingsWithLinks()
     {
         _config.PlexUrl = "";
-        _config.PlexSections = [];
+        _rules.PlexSections = [];
         _worker.Update(s => s with { LastRunAt = Start, LastStatus = WorkerStatus.NotConfigured, LastError = "Not configured: missing Plex URL, Plex libraries" });
         var page = await Get("/pxar");
         Assert.Contains("The last run did not start.", page);
@@ -1305,20 +1307,20 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("<form method=\"post\" action=\"/pxar/link/start\"><button type=\"submit\" class=\"primary\">Link with Plex</button></form>", page);
 
         _config.PlexUrl = "";
-        _config.PlexSections = [];
+        _rules.PlexSections = [];
         Assert.DoesNotContain("kept for linking again", await Get("/pxar"));
     }
 
     [Fact]
     public async Task NoSelectedLibraryIsAWarningNotAll()
     {
-        _config.PlexSections = [];
+        _rules.PlexSections = [];
         var page = await Get("/pxar");
         Assert.Contains("<span class=\"warn\">none selected: runs will scan nothing</span>", page);
         Assert.Contains("href=\"/pxar/link/sections\"", page);
         Assert.DoesNotContain("(all)", page);
 
-        _config.PlexSections = [4, 7];
+        _rules.PlexSections = [4, 7];
         Assert.Contains("<th scope=\"row\">Libraries</th><td>4, 7</td>", await Get("/pxar"));
     }
 
@@ -1344,7 +1346,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task TheStatusPageShowsThePathMapTheShokoUserAndTheAddressesToPaste()
     {
-        _config.PathMap = [new PathMapEntry("/a", "/b"), new PathMapEntry("/c", "/d")];
+        _rules.PathMap = [new PathMapEntry("/a", "/b"), new PathMapEntry("/c", "/d")];
         _config.ShokoUserId = 7;
         var page = await Get("/pxar");
         Assert.Contains("<th scope=\"row\">Path map</th><td>2 entries</td>", page);
@@ -1353,7 +1355,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("<code>http://localhost/pxar/trigger?token=YOUR_WEBHOOK_TOKEN</code>", page);
         Assert.DoesNotContain(WebhookSecret, page);
 
-        _config.PathMap = [new PathMapEntry("/a", "/b")];
+        _rules.PathMap = [new PathMapEntry("/a", "/b")];
         _config.ShokoUserId = null;
         _config.WebhookToken = "";
         var unset = await Get("/pxar");
@@ -1372,7 +1374,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     {
         _config.PlexToken = "";
         _config.PlexUrl = "";
-        _config.PlexSections = [];
+        _rules.PlexSections = [];
         var start = await Post("/pxar/link/start");
         Assert.Equal(HttpStatusCode.SeeOther, start.StatusCode);
         Assert.Equal("/pxar/link/pending", start.Headers.Location!.OriginalString);
@@ -1416,7 +1418,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var save = await Post("/pxar/link/sections", ("section", "7"), ("section", "4"), ("section", "4"));
         Assert.Equal(HttpStatusCode.SeeOther, save.StatusCode);
         Assert.Equal("/pxar?saved=libraries", save.Headers.Location!.OriginalString);
-        Assert.Equal([4, 7], _config.PlexSections);
+        Assert.Equal([4, 7], _rules.PlexSections);
     }
 
     [Fact]
@@ -1641,7 +1643,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task TheLibraryPickerSaysLibrariesAndGroupsItsCheckboxes()
     {
-        _config.PlexSections = [7];
+        _rules.PlexSections = [7];
         var page = await Get("/pxar/link/sections");
         Assert.Contains("<fieldset><legend>Libraries that hold anime</legend>", page);
         Assert.Contains("<input type=\"checkbox\" name=\"section\" value=\"7\" checked>", page);
@@ -1656,7 +1658,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task SavingNoLibraryIsRefused()
     {
-        _config.PlexSections = [4];
+        _rules.PlexSections = [4];
         foreach (var r in new[] { await Post("/pxar/link/sections", ("other", "x")), await Post("/pxar/link/sections", ("section", "")) })
         {
             Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
@@ -1664,7 +1666,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
             Assert.Contains("Select at least one library.", page);
             Assert.Contains("href=\"/pxar/link/sections\"", page);
         }
-        Assert.Equal([4], _config.PlexSections);
+        Assert.Equal([4], _rules.PlexSections);
     }
 
     [Theory]
@@ -1676,7 +1678,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     {
         var r = await Post("/pxar/link/sections", ("section", "4"), ("section", id));
         Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
-        Assert.Equal([4], _config.PlexSections);
+        Assert.Equal([4], _rules.PlexSections);
     }
 
     [Fact]
@@ -1693,7 +1695,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Equal("/pxar?unlinked=1", unlink.Headers.Location!.OriginalString);
         Assert.Equal("", _config.PlexToken);
         Assert.Equal("http://plex:32400", _config.PlexUrl);
-        Assert.Equal([4], _config.PlexSections);
+        Assert.Equal([4], _rules.PlexSections);
     }
 
     [Fact]

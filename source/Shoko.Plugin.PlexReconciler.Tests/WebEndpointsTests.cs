@@ -28,6 +28,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     private readonly TempDirectory _tmp = new();
     private readonly FakePlexOAuth _oauth = new();
     private readonly PlexReconcilerConfig _config;
+    private readonly ReconcileRules _rules;
     private readonly ReconcileRunner _runner;
     private readonly ReconcileWorker _worker;
     private readonly FakeSettings _settings;
@@ -37,10 +38,11 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     public WebEndpointsTests()
     {
         _config = _h.Config;
+        _rules = _h.Rules;
         _config.WebhookToken = Token;
-        _config.PlexSections = [4];
+        _rules.PlexSections = [4];
         _config.PollMinutes = 15;
-        _settings = new FakeSettings(_config);
+        _settings = new FakeSettings(_config, _rules);
         var reports = new ReportWriter(_tmp.File("reports"));
         _runner = new ReconcileRunner(
             _h.Plex, _h.Shoko, _h.Shoko, _h.Ledger, reports, _settings, new FixedTime(RunnerHarness.Now),
@@ -422,7 +424,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     public async Task AScrobbleWhileNoLibraryIsSelectedIsIgnoredNotQueued(int[]? libraries)
     {
         // The worker would skip the run as not configured, so "queued" would be untrue.
-        _config.PlexSections = libraries?.ToList()!;
+        _rules.PlexSections = libraries?.ToList()!;
 
         var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "555", 4)));
 
@@ -461,7 +463,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task ScrobblesOutsideTheConfiguredSectionsAreIgnored()
     {
-        _config.PlexSections = [4];
+        _rules.PlexSections = [4];
 
         var other = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(Scrobble("media.scrobble", "1", 9)));
         Assert.Equal(HttpStatusCode.Accepted, other.StatusCode);
@@ -920,7 +922,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     [InlineData("4", true)]
     public async Task WebhookSectionIdIsParsedStrictly(string sectionJson, bool queued)
     {
-        _config.PlexSections = [4];
+        _rules.PlexSections = [4];
         var payload = "{\"event\":\"media.scrobble\",\"Metadata\":{\"ratingKey\":\"9\",\"librarySectionID\":" + sectionJson + "}}";
         var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload));
 
@@ -931,7 +933,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task WebhookWithSectionsSetAndNoSectionIdIsIgnored()
     {
-        _config.PlexSections = [4];
+        _rules.PlexSections = [4];
         var payload = "{\"event\":\"media.scrobble\",\"Metadata\":{\"ratingKey\":\"9\"}}";
         var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload));
 
@@ -1021,7 +1023,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task RunApiListsRunsAndReturnsOneWithItsRows()
     {
-        _config.PlexSections = [4];
+        _rules.PlexSections = [4];
         _h.NewWatch();
         var dry = await _runner.RunAsync(false, ct: Ct);
         var scoped = await _runner.RunAsync(false, scope: new RunScope(RatingKeys: new HashSet<string> { "rk1" }), ct: Ct);

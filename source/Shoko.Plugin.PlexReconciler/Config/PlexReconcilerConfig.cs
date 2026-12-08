@@ -4,13 +4,14 @@ using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Config.Attributes;
 using Shoko.Abstractions.Config.Services;
 using Shoko.Abstractions.Plugin;
-using Shoko.Plugin.PlexReconciler.Domain;
 
 namespace Shoko.Plugin.PlexReconciler.Config;
 
 /// <summary>
 /// The plugin's settings (SPEC section 4), rendered by Shoko's settings UI from the data annotations below. Secrets
-/// carry <see cref="DataType.Password"/> so Shoko masks them on the way out and restores them on the way in.
+/// carry <see cref="DataType.Password"/> so Shoko masks them on the way out and restores them on the way in. Only
+/// types Shoko-WebUI 2.6.1 can draw belong here; the library ids, path map and re-watch rule live in
+/// <see cref="ReconcileRules"/>.
 /// </summary>
 public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     IConfigurationWithCustomValidation<PlexReconcilerConfig>
@@ -36,18 +37,6 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     /// <summary>Persistent <c>X-Plex-Client-Identifier</c> for plex.tv and the Plex API headers.</summary>
     [Display(Name = "Plex client identifier", Description = "Persistent X-Plex-Client-Identifier sent to plex.tv and the Plex server.")]
     public string PlexClientIdentifier { get; set; } = Guid.NewGuid().ToString("D");
-
-    /// <summary>Plex library section ids that hold anime (each at least 1).</summary>
-    [Display(Name = "Plex libraries", Description = "Ids of the Plex libraries that hold anime (each at least 1). Nothing runs until at least one is set. The Plex AniDB Reconciler page lists the libraries to choose from.")]
-    public List<int> PlexSections { get; set; } = [];
-
-    /// <summary>Ordered (Plex prefix, Shoko prefix) pairs; the longest prefix on a path-component boundary wins.</summary>
-    [Display(Name = "Path map", Description = "Only needed when Plex and Shoko see the same files under different folders, for example Plex /data/anime and Shoko /mnt/anime. The longest matching prefix wins. A row with an empty prefix is ignored.")]
-    public List<PathMapEntry> PathMap { get; set; } = [];
-
-    /// <summary>Whether a re-watch of a newer release records its own AniDB watch date (rule R2b).</summary>
-    [Display(Name = "Re-watch of a newer release", Description = "What to do when Plex shows a watch of a newer release of an episode AniDB already has as watched. Record: mark the newer file watched on AniDB with its own watch date. Ignore: change nothing and only list it in the report.")]
-    public R2bPolicy R2bPolicy { get; set; } = R2bPolicy.Record;
 
     /// <summary>Oldest MyList snapshot (hours) that may still drive R2/R2b writes.</summary>
     [Display(Name = "Snapshot max age (hours)", Description = "Currently has no effect: Shoko does not expose when the MyList was fetched. An empty MyList is what holds back writes from Plex to AniDB.")]
@@ -81,14 +70,13 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     /// <summary>
     /// Shoko runs this when it loads a stored configuration as well as when it saves one, so it rejects only what
     /// was never accepted: a value that loaded in an earlier version has to keep loading. Values the runtime can
-    /// work with (a poll interval above <see cref="MaxPollMinutes"/>, a path map row without a prefix) pass.
+    /// work with (a poll interval above <see cref="MaxPollMinutes"/>) pass. The library ids are checked by
+    /// <see cref="ReconcileRules.Validate"/>.
     /// </summary>
     public static IReadOnlyDictionary<string, IReadOnlyList<string>> Validate(
         PlexReconcilerConfig config, IConfigurationService configurationService, IPluginManager pluginManager)
     {
         var errors = new Dictionary<string, IReadOnlyList<string>>();
-        if (config.PlexSections is { Count: > 0 } && config.PlexSections.Any(id => id < MinSectionId))
-            errors[nameof(PlexSections)] = [$"Every Plex library id must be at least {MinSectionId}."];
         if (config.PollMinutes < 0)
             errors[nameof(PollMinutes)] = ["The poll interval cannot be negative."];
         if (config.SnapshotMaxAgeHours < 1)
@@ -99,30 +87,46 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     }
 }
 
-/// <summary>Where the runtime reads the current settings (the live Shoko-managed configuration).</summary>
+/// <summary>Where the runtime reads the current settings (the live Shoko-managed configurations).</summary>
 public interface IReconcileSettings
 {
     PlexReconcilerConfig Current { get; }
 
+    /// <summary>The settings Shoko's form does not show: library ids, path map and re-watch rule.</summary>
+    ReconcileRules Rules { get; }
+
     /// <summary>Applies <paramref name="change"/> to the live settings and persists the result.</summary>
     void Update(Action<PlexReconcilerConfig> change);
+
+    /// <summary>Applies <paramref name="change"/> to the live rules and persists the result.</summary>
+    void UpdateRules(Action<ReconcileRules> change);
 }
 
-/// <summary>Settings straight from Shoko's configuration provider, so edits in the UI apply to the next run.</summary>
-public sealed class ProviderReconcileSettings(ConfigurationProvider<PlexReconcilerConfig> provider) : IReconcileSettings
+/// <summary>Settings straight from Shoko's configuration providers, so edits apply to the next run.</summary>
+public sealed class ProviderReconcileSettings(
+    ConfigurationProvider<PlexReconcilerConfig> provider,
+    ConfigurationProvider<ReconcileRules> rulesProvider) : IReconcileSettings
 {
     private readonly object _gate = new();
+    private readonly object _rulesGate = new();
 
     public PlexReconcilerConfig Current => provider.Load(copy: false);
 
-    public void Update(Action<PlexReconcilerConfig> change)
+    public ReconcileRules Rules => rulesProvider.Load(copy: false);
+
+    public void Update(Action<PlexReconcilerConfig> change) => Change(provider, _gate, change);
+
+    public void UpdateRules(Action<ReconcileRules> change) => Change(rulesProvider, _rulesGate, change);
+
+    private static void Change<TConfig>(ConfigurationProvider<TConfig> source, object gate, Action<TConfig> change)
+        where TConfig : class, IConfiguration, new()
     {
         ArgumentNullException.ThrowIfNull(change);
-        lock (_gate)
+        lock (gate)
         {
-            var config = provider.Load(copy: true);
+            var config = source.Load(copy: true);
             change(config);
-            provider.Save(config);
+            source.Save(config);
         }
     }
 }

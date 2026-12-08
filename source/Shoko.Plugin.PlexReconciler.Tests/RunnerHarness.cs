@@ -21,8 +21,10 @@ internal sealed class ManualTime(DateTimeOffset start) : TimeProvider
     public override DateTimeOffset GetUtcNow() => Now;
 }
 
-internal sealed class FakeSettings(PlexReconcilerConfig config) : IReconcileSettings
+internal sealed class FakeSettings(PlexReconcilerConfig config, ReconcileRules? rules = null) : IReconcileSettings
 {
+    private readonly ReconcileRules _rules = rules ?? new ReconcileRules();
+
     /// <summary>When set, reading the settings fails the way an unloadable stored configuration does.</summary>
     public Exception? Throw { get; set; }
 
@@ -38,7 +40,18 @@ internal sealed class FakeSettings(PlexReconcilerConfig config) : IReconcileSett
         }
     }
 
+    public ReconcileRules Rules
+    {
+        get
+        {
+            OnRead?.Invoke();
+            return Throw is { } failure ? throw failure : _rules;
+        }
+    }
+
     public void Update(Action<PlexReconcilerConfig> change) => change(config);
+
+    public void UpdateRules(Action<ReconcileRules> change) => change(_rules);
 }
 
 /// <summary>Plex double: items and history in, scrobbles out. <see cref="OnScrobble"/> runs before the scrobble lands.</summary>
@@ -158,7 +171,8 @@ internal sealed class RunnerHarness : IDisposable
 
     public RunnerHarness()
     {
-        Config = new PlexReconcilerConfig
+        Config = new PlexReconcilerConfig();
+        Rules = new ReconcileRules
         {
             PlexSections = [4],
             PathMap = [new PathMapEntry("/plex", "/shoko")],
@@ -169,6 +183,7 @@ internal sealed class RunnerHarness : IDisposable
     }
 
     public PlexReconcilerConfig Config { get; }
+    public ReconcileRules Rules { get; }
     public FakePlex Plex { get; } = new();
     public FakeShoko Shoko { get; } = new();
     public ManualTime Clock { get; } = new(Now);
@@ -186,7 +201,7 @@ internal sealed class RunnerHarness : IDisposable
             Shoko,
             ledger,
             new ReportWriter(ReportsPath),
-            new FakeSettings(Config),
+            new FakeSettings(Config, Rules),
             Clock,
             NullLogger<ReconcileRunner>.Instance);
         return (ledger, runner);

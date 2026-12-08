@@ -278,14 +278,14 @@ public sealed class ReconcileWorker(
     public const string MissingPlexLibraries = "Plex libraries";
 
     /// <summary>What a run cannot do without, by the name the settings page uses; empty when a run can start.</summary>
-    internal static IReadOnlyList<string> MissingSettings(PlexReconcilerConfig config)
+    internal static IReadOnlyList<string> MissingSettings(PlexReconcilerConfig config, ReconcileRules rules)
     {
         var missing = new List<string>();
         if (string.IsNullOrWhiteSpace(config.PlexToken))
             missing.Add(MissingPlexToken);
         if (string.IsNullOrWhiteSpace(config.PlexUrl))
             missing.Add(MissingPlexUrl);
-        if (config.PlexSections is not { Count: > 0 })
+        if (rules.PlexSections is not { Count: > 0 })
             missing.Add(MissingPlexLibraries);
         return missing;
     }
@@ -300,7 +300,7 @@ public sealed class ReconcileWorker(
         IReadOnlyList<string> missing;
         try
         {
-            missing = MissingSettings(settings.Current);
+            missing = MissingSettings(settings.Current, settings.Rules);
         }
         catch (Exception ex)
         {

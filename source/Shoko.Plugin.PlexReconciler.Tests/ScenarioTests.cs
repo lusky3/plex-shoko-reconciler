@@ -147,7 +147,7 @@ public sealed class ScenarioTests : IDisposable
     public async Task S4RemasterRewatchIgnore()
     {
         Remaster("2026-02-05T20:00:00+00:00");
-        _h.Config.R2bPolicy = R2bPolicy.Ignore;
+        _h.Rules.R2bPolicy = R2bPolicy.Ignore;
         var (_, rows) = await Run();
         Assert.Empty(_h.Shoko.Writes);
         Assert.Contains(("R2b", "reported", "ignore_policy", ""), Reasons(rows));
@@ -200,7 +200,7 @@ public sealed class ScenarioTests : IDisposable
         _h.AddItem("rk1", "/media/Show/e1.mkv", views: 0);
         _h.AddItem("rk2", "/media/Show/e2.mkv", views: 1, last: "2026-02-10T20:30:00+00:00");
         _h.AddPlay("rk2", "2026-02-10T20:00:00+00:00");
-        _h.Config.PathMap = [];
+        _h.Rules.PathMap = [];
         var (_, rows) = await Run();
         Assert.Empty(_h.Shoko.Writes);
         Assert.Empty(_h.Plex.Scrobbles);

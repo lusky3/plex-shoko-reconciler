@@ -38,7 +38,7 @@ public abstract class ReconcileScheduledAction(ReconcileRunner runner, IReconcil
     public Task<ActionValidationResult?> Validate(CancellationToken token)
     {
         var config = settings.Current;
-        var linked = !string.IsNullOrEmpty(config.PlexToken) && config.PlexSections.Count > 0;
+        var linked = !string.IsNullOrEmpty(config.PlexToken) && settings.Rules.PlexSections is { Count: > 0 };
         return Task.FromResult<ActionValidationResult?>(
             linked ? null : new ActionValidationResult("Link Plex and choose at least one library on the plugin's Status page first."));
     }

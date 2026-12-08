@@ -21,7 +21,7 @@ public sealed class ReconcileScheduledActionTests : IDisposable
     public ReconcileScheduledActionTests()
     {
         _h.Config.PlexToken = "token";
-        _h.Config.PlexSections = [4];
+        _h.Rules.PlexSections = [4];
     }
 
     public void Dispose() => _h.Dispose();
@@ -31,9 +31,9 @@ public sealed class ReconcileScheduledActionTests : IDisposable
     private static IEnumerable<Type> ScheduledActions() =>
         typeof(Plugin).Assembly.GetTypes().Where(t => t is { IsPublic: true, IsAbstract: false } && typeof(IScheduledAction).IsAssignableFrom(t));
 
-    private ApplyChangesAction Apply() => new(_h.Runner, new FakeSettings(_h.Config));
+    private ApplyChangesAction Apply() => new(_h.Runner, new FakeSettings(_h.Config, _h.Rules));
 
-    private PreviewChangesAction Preview() => new(_h.Runner, new FakeSettings(_h.Config));
+    private PreviewChangesAction Preview() => new(_h.Runner, new FakeSettings(_h.Config, _h.Rules));
 
     private sealed class Reports : IProgress<decimal>
     {
@@ -109,7 +109,7 @@ public sealed class ReconcileScheduledActionTests : IDisposable
     [Fact]
     public async Task Validate_RefusesWithNoLibrary()
     {
-        _h.Config.PlexSections = [];
+        _h.Rules.PlexSections = [];
         Assert.NotNull(await Apply().Validate(Ct));
         Assert.NotNull(await Preview().Validate(Ct));
     }

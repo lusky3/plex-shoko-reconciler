@@ -72,7 +72,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         _h.Config.PlexUrl = "http://plex:32400";
         _h.Config.PlexToken = "plex-token";
         _plex = new ControlledPlex(_h.Plex);
-        _settings = new FakeSettings(_h.Config);
+        _settings = new FakeSettings(_h.Config, _h.Rules);
         _runner = new ReconcileRunner(
             _plex, _h.Shoko, _h.Shoko, _h.Ledger, new ReportWriter(_tmp.File("reports")), _settings, new FixedTime(Now),
             NullLogger<ReconcileRunner>.Instance);
@@ -410,11 +410,11 @@ public sealed class ReconcileWorkerTests : IDisposable
         var worker = Worker();
         _plex.Throw = null;
         _h.NewWatch();
-        // The first read (the worker's own check) succeeds; the runner's read fails.
+        // The worker's own check (settings, then rules) succeeds; the runner's first read fails.
         var reads = 0;
         _settings.OnRead = () =>
         {
-            if (++reads > 1)
+            if (++reads > 2)
                 throw new ConfigurationValidationFailure();
         };
 
@@ -439,7 +439,7 @@ public sealed class ReconcileWorkerTests : IDisposable
     public async Task AHugeStoredSnapshotAgeAndBlankPathMapRowsDoNotStopARun()
     {
         _h.Config.SnapshotMaxAgeHours = int.MaxValue;
-        _h.Config.PathMap = [new PathMapEntry("", ""), null!, new PathMapEntry("/plex", "/shoko"), new PathMapEntry(" ", "/x")];
+        _h.Rules.PathMap = [new PathMapEntry("", ""), null!, new PathMapEntry("/plex", "/shoko"), new PathMapEntry(" ", "/x")];
         _h.NewWatch();
         var worker = Worker();
 
@@ -646,7 +646,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         else if (unset == "url")
             _h.Config.PlexUrl = " ";
         else
-            _h.Config.PlexSections = [];
+            _h.Rules.PlexSections = [];
 
         await worker.RunOneAsync(new TriggerRequest(null, true, "poll"), Ct);
 
@@ -667,7 +667,7 @@ public sealed class ReconcileWorkerTests : IDisposable
     public void EverythingMissingIsListedTogether() =>
         Assert.Equal(
             ["Plex token", "Plex URL", "Plex libraries"],
-            ReconcileWorker.MissingSettings(new PlexReconcilerConfig()));
+            ReconcileWorker.MissingSettings(new PlexReconcilerConfig(), new ReconcileRules()));
 
     // Shoko event hook ------------------------------------------------------------------------------------------
     private static VideoUserDataSavedEventArgs Saved(VideoUserDataSaveReason reason, bool watched, int videoId = 1)

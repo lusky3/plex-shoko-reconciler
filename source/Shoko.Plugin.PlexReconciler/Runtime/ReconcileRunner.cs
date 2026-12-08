@@ -68,6 +68,7 @@ public sealed class ReconcileRunner(
     private async Task<RunResult> RunLockedAsync(bool apply, int? limit, RunScope scope, string? source, CancellationToken ct)
     {
         var config = settings.Current;
+        var rules = settings.Rules;
         var runId = NewRunId(time.GetUtcNow());
         var written = ReadLedger(runId);
 
@@ -81,7 +82,7 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var actions = await PlanAsync(config, snapshot, written, scope, ct).ConfigureAwait(false);
+        var actions = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, ledger, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct,
             holdBackSets: written.UnreadableRows.Count > 0);
@@ -138,15 +139,15 @@ public sealed class ReconcileRunner(
 
     /// <summary>Every action a full run would plan, cut down to the ones the scope lists.</summary>
     private async Task<List<ReconcileAction>> PlanAsync(
-        PlexReconcilerConfig config, ShokoSnapshot snapshot, LedgerState written, RunScope scope, CancellationToken ct)
+        ReconcileRules rules, ShokoSnapshot snapshot, LedgerState written, RunScope scope, CancellationToken ct)
     {
-        var (items, history) = await FetchPlexAsync(config, ct).ConfigureAwait(false);
+        var (items, history) = await FetchPlexAsync(rules, ct).ConfigureAwait(false);
         return ReconcilePlanner.Plan(
             items,
             history,
-            new PathMatcher(snapshot.Files, config.PathMap),
+            new PathMatcher(snapshot.Files, rules.PathMap),
             snapshot.Index,
-            config.R2bPolicy,
+            rules.R2bPolicy,
             snapshot.Fresh,
             written.R1Marked,
             written.AppliedSets).Where(scope.Lists).ToList();
@@ -196,11 +197,11 @@ public sealed class ReconcileRunner(
     }
 
     private async Task<(IReadOnlyList<PlexItem> Items, IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>> History)>
-        FetchPlexAsync(PlexReconcilerConfig config, CancellationToken ct)
+        FetchPlexAsync(ReconcileRules rules, CancellationToken ct)
     {
         var items = new List<PlexItem>();
         var history = new Dictionary<string, List<DateTimeOffset>>();
-        foreach (var section in config.PlexSections)
+        foreach (var section in rules.PlexSections)
         {
             items.AddRange(await plex.ListEpisodesAsync(section, ct).ConfigureAwait(false));
             foreach (var (key, plays) in await plex.GetHistoryAsync(section, ct).ConfigureAwait(false))

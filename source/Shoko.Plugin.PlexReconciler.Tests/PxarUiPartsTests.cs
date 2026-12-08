@@ -229,7 +229,8 @@ public sealed class PxarUiPartsTests
     [Fact]
     public void TheMissingSettingNamesAreTheOnesTheWorkerReports()
     {
-        var missing = ReconcileWorker.MissingSettings(new PlexReconcilerConfig { PlexToken = "", PlexUrl = "", PlexSections = [] });
+        var missing = ReconcileWorker.MissingSettings(
+            new PlexReconcilerConfig { PlexToken = "", PlexUrl = "" }, new ReconcileRules { PlexSections = [] });
         Assert.Equal(
             [ReconcileWorker.MissingPlexToken, ReconcileWorker.MissingPlexUrl, ReconcileWorker.MissingPlexLibraries],
             missing);

@@ -143,6 +143,7 @@ public static class PxarUiEndpoints
         HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] ReconcileWorker worker, [FromServices] ReportReader reports)
     {
         var config = settings.Current;
+        var rules = settings.Rules;
         var s = worker.Status;
         var last = LastRun(s, reports);
         return Page(PxarHtmlRenderer.Status(new StatusView
@@ -150,9 +151,9 @@ public static class PxarUiEndpoints
             Notice = Notice(request.Query),
             PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),
             PlexUrl = config.PlexUrl ?? "",
-            PlexLibraries = config.PlexSections ?? [],
+            PlexLibraries = rules.PlexSections ?? [],
             WebhookTokenSet = TokenGuard.IsSet(config.WebhookToken),
-            PathMapEntries = config.PathMap?.Count ?? 0,
+            PathMapEntries = rules.PathMap?.Count ?? 0,
             ShokoUserId = config.ShokoUserId,
             BaseUrl = request.Scheme + "://" + request.Host.Value,
             LoopRunning = s.LoopRunning,
@@ -167,18 +168,19 @@ public static class PxarUiEndpoints
             LastError = s.LastError,
             // A problem read from the run history has no error text to explain.
             Problem = last.FromHistory ? RunProblem.None : RunProblem.From(s.LastStatus, s.LastError, s.LastPlexFailure),
-            MissingSettings = ReconcileWorker.MissingSettings(config),
+            MissingSettings = ReconcileWorker.MissingSettings(config, rules),
         }));
     }
 
     private static IResult ApplyConfirm([FromServices] IReconcileSettings settings, [FromServices] ReportReader reports)
     {
         var config = settings.Current;
+        var rules = settings.Rules;
         return Page(PxarHtmlRenderer.ApplyConfirm(new ApplyConfirmView
         {
             MaxWrites = config.MaxWrites,
             LatestDryRun = reports.Runs().FirstOrDefault(r => r.Meta.Full && r.Meta.Mode != RunModes.Apply),
-            MissingSettings = ReconcileWorker.MissingSettings(config),
+            MissingSettings = ReconcileWorker.MissingSettings(config, rules),
             PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),
             PlexServerChosen = !string.IsNullOrEmpty(config.PlexUrl),
         }));
@@ -413,7 +415,7 @@ public static class PxarUiEndpoints
             return SeeOther("/pxar");
         try
         {
-            return Page(PxarHtmlRenderer.Libraries(await plex.GetSectionsAsync(ct), config.PlexSections ?? []));
+            return Page(PxarHtmlRenderer.Libraries(await plex.GetSectionsAsync(ct), settings.Rules.PlexSections ?? []));
         }
         catch (PlexException ex)
         {
@@ -461,7 +463,7 @@ public static class PxarUiEndpoints
         {
             return PlexServerFailure(ex, config.PlexUrl);
         }
-        settings.Update(c => c.PlexSections = [.. picked]);
+        settings.UpdateRules(r => r.PlexSections = [.. picked]);
         return SeeOther("/pxar?saved=libraries");
     }
 

@@ -1,0 +1,306 @@
+using System.ComponentModel.DataAnnotations;
+using System.Reflection;
+using Microsoft.Extensions.DependencyInjection;
+using Moq;
+using Shoko.Abstractions.Config;
+using Shoko.Abstractions.Config.Services;
+using Shoko.Abstractions.Metadata.Anidb.Services;
+using Shoko.Abstractions.Plugin;
+using Shoko.Abstractions.User.Services;
+using Shoko.Abstractions.Video.Services;
+using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Domain;
+
+namespace Shoko.Plugin.PlexReconciler.Tests;
+
+/// <summary>A <see cref="ConfigurationInfo"/> the way Shoko describes a registered configuration, with only what the plugin reads.</summary>
+internal static class TestConfigurationInfo
+{
+    public static ConfigurationInfo For<TConfig>(IConfigurationService service, string? path) => new(service)
+    {
+        ID = Guid.NewGuid(),
+        Path = path,
+        Name = typeof(TConfig).Name,
+        Description = "",
+        Type = typeof(TConfig),
+        ContextualType = null!,
+        Schema = null!,
+        PluginInfo = null!,
+        HasCustomActions = false,
+        HasCustomNewFactory = false,
+        HasCustomValidation = false,
+        HasCustomSave = false,
+        HasCustomLoad = false,
+        HasLiveEdit = false,
+    };
+}
+
+public sealed class ReconcileRulesTests : IDisposable
+{
+    private readonly TempDirectory _tmp = new();
+
+    public void Dispose() => _tmp.Dispose();
+
+    /// <summary>Shoko's configuration service, with the visible configuration stored at <paramref name="path"/>.</summary>
+    private static IConfigurationService ServiceWithVisibleConfigAt(string? path)
+    {
+        var service = new Mock<IConfigurationService>();
+        service.Setup(s => s.GetConfigurationInfo<PlexReconcilerConfig>())
+            .Returns(() => TestConfigurationInfo.For<PlexReconcilerConfig>(service.Object, path));
+        return service.Object;
+    }
+
+    private static ReconcileRules NewFrom(string? path) =>
+        ReconcileRules.New(ServiceWithVisibleConfigAt(path), Mock.Of<IPluginManager>());
+
+    private static void AssertDefaults(ReconcileRules rules)
+    {
+        Assert.Empty(rules.PlexSections);
+        Assert.Empty(rules.PathMap);
+        Assert.Equal(R2bPolicy.Record, rules.R2bPolicy);
+    }
+
+    // The rc.3 file as Shoko 6.0.0 writes it: System.Text.Json, property names as declared, enums as their names.
+    private const string LegacyFile = """
+        {
+          "$schema": "https://localhost/api/v3/Configuration/abc/Schema",
+          "PlexUrl": "http://plex:32400",
+          "PlexToken": "secret",
+          "PlexClientIdentifier": "0b8f2c4e-1111-2222-3333-444455556666",
+          "PlexSections": [4, 7],
+          "PathMap": [
+            { "PlexPrefix": "/data/anime", "ShokoPrefix": "/mnt/anime" },
+            { "PlexPrefix": "", "ShokoPrefix": "" }
+          ],
+          "R2bPolicy": "Ignore",
+          "SnapshotMaxAgeHours": 26,
+          "MaxWrites": 500,
+          "PollMinutes": 0,
+          "EnableR1EventTrigger": false,
+          "WebhookToken": "abc",
+          "ShokoUserId": null
+        }
+        """;
+
+    [Fact]
+    public void New_CopiesLegacyValuesFromTheVisibleConfig()
+    {
+        var path = _tmp.File("plex-reconciler.json");
+        File.WriteAllText(path, LegacyFile);
+
+        var rules = NewFrom(path);
+
+        Assert.Equal([4, 7], rules.PlexSections);
+        Assert.Equal([new PathMapEntry("/data/anime", "/mnt/anime"), new PathMapEntry("", "")], rules.PathMap);
+        Assert.Equal(R2bPolicy.Ignore, rules.R2bPolicy);
+    }
+
+    [Fact]
+    public void New_UsesDefaultsWhenNoLegacyFile()
+    {
+        AssertDefaults(NewFrom(_tmp.File("missing.json")));
+        AssertDefaults(NewFrom(null));
+    }
+
+    [Fact]
+    public void New_UsesDefaultsWhenLegacyJsonIsUnreadable()
+    {
+        var path = _tmp.File("plex-reconciler.json");
+        File.WriteAllText(path, "{ not json");
+        AssertDefaults(NewFrom(path));
+
+        File.WriteAllText(path, "[1, 2]");
+        AssertDefaults(NewFrom(path));
+    }
+
+    [Fact]
+    public void New_UsesDefaultsWhenTheLegacyKeysAreMissing()
+    {
+        var path = _tmp.File("plex-reconciler.json");
+        File.WriteAllText(path, """{ "PlexUrl": "http://plex:32400" }""");
+        AssertDefaults(NewFrom(path));
+    }
+
+    [Fact]
+    public void New_KeepsTheLegacyKeysItCanReadWhenOneIsBroken()
+    {
+        var path = _tmp.File("plex-reconciler.json");
+        File.WriteAllText(path, """{ "PlexSections": "four", "PathMap": [{ "PlexPrefix": "/a", "ShokoPrefix": "/b" }], "R2bPolicy": "Nonsense" }""");
+
+        var rules = NewFrom(path);
+
+        Assert.Empty(rules.PlexSections);
+        Assert.Equal([new PathMapEntry("/a", "/b")], rules.PathMap);
+        Assert.Equal(R2bPolicy.Record, rules.R2bPolicy);
+    }
+
+    [Fact]
+    public void New_DropsLibraryIdsShokoWouldRefuseToSave()
+    {
+        var path = _tmp.File("plex-reconciler.json");
+        File.WriteAllText(path, """{ "PlexSections": [0, 4, -1] }""");
+
+        Assert.Equal([4], NewFrom(path).PlexSections);
+    }
+
+    [Fact]
+    public void New_UsesDefaultsWhenShokoCannotNameTheVisibleConfig()
+    {
+        var service = new Mock<IConfigurationService>();
+        service.Setup(s => s.GetConfigurationInfo<PlexReconcilerConfig>()).Throws(new InvalidOperationException("not registered"));
+
+        AssertDefaults(ReconcileRules.New(service.Object, Mock.Of<IPluginManager>()));
+    }
+
+    [Fact]
+    public void RulesAreNotVisibleInShokosSettings()
+    {
+        Assert.False(typeof(IVisibleConfiguration).IsAssignableFrom(typeof(ReconcileRules)));
+        Assert.True(typeof(IConfigurationWithNewFactory<ReconcileRules>).IsAssignableFrom(typeof(ReconcileRules)));
+    }
+
+    [Theory]
+    [InlineData(nameof(ReconcileRules.PlexSections))]
+    [InlineData(nameof(ReconcileRules.PathMap))]
+    [InlineData(nameof(ReconcileRules.R2bPolicy))]
+    public void RulesAreDescribedAndNotPasswords(string name)
+    {
+        var property = typeof(ReconcileRules).GetProperty(name)!;
+        Assert.Null(property.GetCustomAttribute<DataTypeAttribute>());
+        Assert.False(string.IsNullOrWhiteSpace(property.GetCustomAttribute<DisplayAttribute>()?.Description));
+    }
+
+    [Fact]
+    public void RulesStartEmptyAndRecordReWatches()
+    {
+        var rules = new ReconcileRules();
+        AssertDefaults(rules);
+        Assert.Empty(Errors(rules));
+    }
+
+    private static IReadOnlyDictionary<string, IReadOnlyList<string>> Errors(ReconcileRules rules) =>
+        ReconcileRules.Validate(rules, null!, null!);
+
+    [Fact]
+    public void RulesRejectLibraryIdsBelowOne()
+    {
+        Assert.Empty(Errors(new ReconcileRules { PlexSections = [1, 4] }));
+        Assert.Empty(Errors(new ReconcileRules { PlexSections = null! }));
+        var errors = Errors(new ReconcileRules { PlexSections = [4, 0, -2] });
+        Assert.Equal(["Every Plex library id must be at least 1."], errors[nameof(ReconcileRules.PlexSections)]);
+    }
+
+    [Fact]
+    public void RulesAcceptPathMapRowsTheMatcherSkips()
+    {
+        Assert.Empty(Errors(new ReconcileRules { PathMap = [new PathMapEntry("", ""), null!] }));
+        Assert.Empty(Errors(new ReconcileRules { PathMap = null! }));
+    }
+
+    // Shoko-WebUI 2.6.1 draws booleans, numbers, strings and passwords; a list or an enum shows "Unsupported element type".
+    [Fact]
+    public void VisibleConfigHasOnlyTypesWebUi261Renders()
+    {
+        Type[] drawn =
+        [
+            typeof(bool), typeof(string), typeof(byte), typeof(sbyte), typeof(short), typeof(ushort), typeof(int),
+            typeof(uint), typeof(long), typeof(ulong), typeof(float), typeof(double), typeof(decimal),
+        ];
+        var undrawable = typeof(PlexReconcilerConfig).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(p => !drawn.Contains(Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType))
+            .Where(p => p.GetCustomAttribute<DataTypeAttribute>()?.DataType != DataType.Password)
+            .Select(p => $"{p.Name} ({p.PropertyType.Name})")
+            .ToList();
+
+        Assert.Empty(undrawable);
+    }
+
+    // Shoko 6.0.1 refuses to register settings with a list of objects whose item type has no [Key] member:
+    // "Inline lists must have a primary key set". Lists of plain values (ints, strings) need none.
+    [Fact]
+    public void EveryListOfObjectsHasAKeyOnItsItemType()
+    {
+        var missing = new List<string>();
+        foreach (var property in typeof(ReconcileRules).GetProperties().Concat(typeof(PlexReconcilerConfig).GetProperties()))
+        {
+            var type = property.PropertyType;
+            if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(List<>))
+                continue;
+
+            var item = type.GetGenericArguments()[0];
+            var isPlainValue = item.IsPrimitive || item.IsEnum || item == typeof(string) || item == typeof(Guid);
+            if (!isPlainValue && !item.GetProperties().Any(p => p.GetCustomAttribute<KeyAttribute>(inherit: true) is not null))
+                missing.Add($"{property.Name} ({item.Name})");
+        }
+
+        Assert.Empty(missing);
+        Assert.Contains(typeof(ReconcileRules).GetProperties(), p => p.PropertyType == typeof(List<PathMapEntry>));
+    }
+
+    /// <summary>The container Shoko builds from the plugin's registrations, around <paramref name="service"/>.</summary>
+    private static ServiceProvider Container(IConfigurationService service, string dataPath)
+    {
+        var paths = new Mock<IApplicationPaths>();
+        paths.SetupGet(p => p.DataPath).Returns(dataPath);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(service);
+        services.AddSingleton(Mock.Of<IVideoService>());
+        services.AddSingleton(Mock.Of<IMylistService>());
+        services.AddSingleton(Mock.Of<IUserService>());
+        services.AddSingleton(Mock.Of<IUserDataService>());
+        Plugin.RegisterServices(services, paths.Object);
+        return services.BuildServiceProvider();
+    }
+
+    // Shoko serializes the visible configuration from the loaded object when it saves, so the three keys it no
+    // longer declares are dropped then. The rules have to be created (copying them) before that can happen. Setup
+    // runs before Shoko starts the web host and the hosted services, so nothing else of the plugin runs earlier.
+    [Fact]
+    public void Setup_LoadsRulesBeforeAnythingSavesTheVisibleConfig()
+    {
+        using var tmp = new TempDirectory();
+        var calls = new List<string>();
+        var service = new Mock<IConfigurationService>();
+        var visibleInfo = TestConfigurationInfo.For<PlexReconcilerConfig>(service.Object, tmp.File("plex-reconciler.json"));
+        var rulesInfo = TestConfigurationInfo.For<ReconcileRules>(service.Object, tmp.File("reconcile-rules.json"));
+        service.Setup(s => s.GetConfigurationInfo<PlexReconcilerConfig>()).Returns(visibleInfo);
+        service.Setup(s => s.GetConfigurationInfo<ReconcileRules>()).Returns(rulesInfo);
+        service.Setup(s => s.CreateProvider<PlexReconcilerConfig>())
+            .Returns(() => new ConfigurationProvider<PlexReconcilerConfig>(service.Object));
+        service.Setup(s => s.CreateProvider<ReconcileRules>())
+            .Returns(() => new ConfigurationProvider<ReconcileRules>(service.Object));
+        service.Setup(s => s.Load(visibleInfo, It.IsAny<bool>()))
+            .Callback(() => calls.Add("load visible"))
+            .Returns(new PlexReconcilerConfig());
+        service.Setup(s => s.Load(rulesInfo, It.IsAny<bool>()))
+            .Callback(() => calls.Add("load rules"))
+            .Returns(new ReconcileRules());
+        service.Setup(s => s.Save(It.IsAny<PlexReconcilerConfig>())).Callback(() => calls.Add("save visible")).Returns(true);
+        service.Setup(s => s.Save<PlexReconcilerConfig>()).Callback(() => calls.Add("save visible")).Returns(true);
+        service.Setup(s => s.Save(visibleInfo, It.IsAny<IConfiguration>())).Callback(() => calls.Add("save visible")).Returns(true);
+
+        using var provider = Container(service.Object, tmp.Path);
+
+        new Plugin().Setup(provider);
+
+        Assert.Equal("load rules", calls.FirstOrDefault());
+        Assert.DoesNotContain("save visible", calls);
+    }
+
+    [Fact]
+    public void SetupDoesNotFailShokosStartWhenTheRulesCannotBeLoaded()
+    {
+        using var tmp = new TempDirectory();
+        var service = new Mock<IConfigurationService>();
+        service.Setup(s => s.CreateProvider<PlexReconcilerConfig>())
+            .Returns(() => new ConfigurationProvider<PlexReconcilerConfig>(service.Object));
+        service.Setup(s => s.CreateProvider<ReconcileRules>())
+            .Returns(() => new ConfigurationProvider<ReconcileRules>(service.Object));
+        service.Setup(s => s.Load(It.IsAny<ConfigurationInfo>(), It.IsAny<bool>())).Throws(new InvalidOperationException("unreadable"));
+
+        using var provider = Container(service.Object, tmp.Path);
+
+        new Plugin().Setup(provider);
+    }
+}
