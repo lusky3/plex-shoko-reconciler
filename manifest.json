@@ -13,19 +13,20 @@
   "releases": [
     {
       "version": "0.1.0",
-      "tag": "v0.1.0-rc.1",
+      "tag": "v0.1.0-rc.2",
       "released_at": "2026-12-08T02:43:34.2402917Z",
       "channel": "Dev",
+      "release_notes": "Second release candidate. Fixes the two startup failures found in rc.1 on Shoko 6.0.1: the settings registration error for the path map, and the Microsoft.Data.Sqlite load failure when opening the ledger. Not yet confirmed on a real Shoko server.",
       "is_meta": false,
       "dependencies": [],
       "archives": [
         {
           "runtime": "any",
           "abstraction": "6.0.0",
-          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.1/PlexAniDBReconciler-v0.1.0-rc.1-any.zip",
-          "checksum": "sha256:3c1544fe8455c33b90ab40e2f3905f234ec453ed213124dd7978b248dfba9abe",
-          "packed_size": 17648804,
-          "unpacked_size": 34725200
+          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.2/PlexAniDBReconciler-v0.1.0-rc.2-any.zip",
+          "checksum": "sha256:e15453ef523b649faf87a69f80de79660fa8225d6c252b6f8743b99a4030dcf8",
+          "packed_size": 210334,
+          "unpacked_size": 497623
         }
       ]
     }
