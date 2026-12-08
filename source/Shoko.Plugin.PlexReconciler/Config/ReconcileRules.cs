@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Logging;
 using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Config.Services;
 using Shoko.Abstractions.Plugin;
@@ -39,75 +40,125 @@ public class ReconcileRules : IPluginConfiguration, IConfigurationWithNewFactory
 
     /// <summary>
     /// Shoko calls this when the rules have no file yet, which on an upgrade from 0.1.0-rc.3 means the three values
-    /// still sit in the visible configuration's file. They are copied from there; Shoko then saves the result.
-    /// Anything that cannot be read gives that value's default.
+    /// still sit in the visible configuration's file. They are copied from there; Shoko then saves the result. A key
+    /// the visible file no longer has (it was saved since) is taken from the backup <see cref="BackUpLegacyRules"/>
+    /// made. Anything that cannot be read gives that value's default.
     /// </summary>
     public static ReconcileRules New(IConfigurationService configurationService, IPluginManager pluginManager)
     {
-        string? path;
-        try
-        {
-            path = configurationService.GetConfigurationInfo<PlexReconcilerConfig>()?.Path;
-        }
-        catch (Exception)
-        {
-            path = null;
-        }
-
-        return FromLegacyFile(path);
-    }
-
-    private static ReconcileRules FromLegacyFile(string? path)
-    {
         var rules = new ReconcileRules();
-        JsonDocument document;
-        try
-        {
-            if (path is null || !File.Exists(path))
-                return rules;
-            document = JsonDocument.Parse(
-                File.ReadAllText(path),
-                new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
+        if (PathOf<PlexReconcilerConfig>(configurationService) is not { } path)
             return rules;
-        }
+        using var visible = ParseObject(path);
+        using var backup = ParseObject(BackupPathFor(path));
 
-        using (document)
-        {
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-                return rules;
-            if (Read<List<int>>(document.RootElement, nameof(PlexSections)) is { } sections)
-                // Shoko refuses to save an id below 1, and the rc.3 checks never let one be stored.
-                rules.PlexSections = [.. sections.Where(id => id >= PlexReconcilerConfig.MinSectionId)];
-            if (Read<List<PathMapEntry>>(document.RootElement, nameof(PathMap)) is { } pathMap)
-                rules.PathMap = pathMap;
-            if (Read<R2bPolicy?>(document.RootElement, nameof(R2bPolicy)) is { } policy && Enum.IsDefined(policy))
-                rules.R2bPolicy = policy;
-        }
-
+        JsonElement? Find(string name) => FindKey(visible, name) ?? FindKey(backup, name);
+        if (Read<List<int>>(Find(nameof(PlexSections))) is { } sections)
+            // Shoko refuses to save an id below 1, and the rc.3 checks never let one be stored.
+            rules.PlexSections = [.. sections.Where(id => id >= PlexReconcilerConfig.MinSectionId)];
+        if (Read<List<PathMapEntry>>(Find(nameof(PathMap))) is { } pathMap)
+            rules.PathMap = pathMap;
+        if (Read<R2bPolicy?>(Find(nameof(R2bPolicy))) is { } policy && Enum.IsDefined(policy))
+            rules.R2bPolicy = policy;
         return rules;
     }
 
-    /// <summary>The value under <paramref name="name"/> (any case), or <c>null</c> when it is missing or unreadable.</summary>
-    private static T? Read<T>(JsonElement root, string name)
+    /// <summary>The file beside the visible configuration's that keeps its rc.3 keys until the rules exist.</summary>
+    internal static string BackupPathFor(string visiblePath) =>
+        Path.Join(Path.GetDirectoryName(visiblePath), Path.GetFileNameWithoutExtension(visiblePath) + ".legacy-rules.json");
+
+    /// <summary>
+    /// Before the first load of the rules: copies the visible configuration's file aside while it still holds any of
+    /// the three rc.3 keys, so they survive a save of the visible configuration (which drops them) even when the
+    /// rules cannot be created yet. Does nothing once the rules file exists, and never overwrites a backup. Failures
+    /// are logged: this runs in Setup, which must not fail.
+    /// </summary>
+    public static void BackUpLegacyRules(IConfigurationService configurationService, ILogger? logger)
     {
-        foreach (var property in root.EnumerateObject())
+        try
         {
-            if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-                continue;
-            try
+            if (PathOf<ReconcileRules>(configurationService) is not { } rulesPath || File.Exists(rulesPath)
+                || PathOf<PlexReconcilerConfig>(configurationService) is not { } visiblePath)
+                return;
+            var backupPath = BackupPathFor(visiblePath);
+            if (File.Exists(backupPath))
+                return;
+            using (var visible = ParseObject(visiblePath))
             {
-                return property.Value.Deserialize<T>(LegacyJson);
+                if (FindKey(visible, nameof(PlexSections)) is null && FindKey(visible, nameof(PathMap)) is null
+                    && FindKey(visible, nameof(R2bPolicy)) is null)
+                    return;
             }
-            catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException)
-            {
-                return default;
-            }
+
+            File.Copy(visiblePath, backupPath, overwrite: false);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogError(ex, "The library, path map and re-watch settings could not be backed up");
+        }
+    }
+
+    private static string? PathOf<TConfig>(IConfigurationService configurationService)
+        where TConfig : class, IConfiguration, new()
+    {
+        try
+        {
+            return configurationService.GetConfigurationInfo<TConfig>()?.Path;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The JSON object in the file, or <c>null</c> when it is missing, unreadable or not an object.</summary>
+    private static JsonDocument? ParseObject(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return null;
+            var document = JsonDocument.Parse(
+                File.ReadAllText(path),
+                new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            if (document.RootElement.ValueKind == JsonValueKind.Object)
+                return document;
+            document.Dispose();
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The value under <paramref name="name"/>, matched ignoring case as Shoko reads it; <c>null</c> when absent.</summary>
+    private static JsonElement? FindKey(JsonDocument? document, string name)
+    {
+        if (document is null)
+            return null;
+        foreach (var property in document.RootElement.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                return property.Value;
         }
 
-        return default;
+        return null;
+    }
+
+    /// <summary>The value as <typeparamref name="T"/>, or <c>null</c> when it is missing or unreadable.</summary>
+    private static T? Read<T>(JsonElement? value)
+    {
+        if (value is not { } element)
+            return default;
+        try
+        {
+            return element.Deserialize<T>(LegacyJson);
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException)
+        {
+            return default;
+        }
     }
 
     /// <summary>

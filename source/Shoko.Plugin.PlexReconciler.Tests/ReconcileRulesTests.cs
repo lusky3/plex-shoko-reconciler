@@ -303,4 +303,126 @@ public sealed class ReconcileRulesTests : IDisposable
 
         new Plugin().Setup(provider);
     }
+
+    /// <summary>
+    /// Shoko's configuration service over real files in <paramref name="tmp"/>: the rules load runs
+    /// <paramref name="loadRules"/>, which by default does what Shoko does without a rules file (calls New).
+    /// </summary>
+    private static (Mock<IConfigurationService> Service, string VisiblePath, string RulesPath) ShokoOver(
+        TempDirectory tmp, Func<IConfigurationService, ReconcileRules>? loadRules = null)
+    {
+        var service = new Mock<IConfigurationService>();
+        var visiblePath = tmp.File("plex-reconciler.json");
+        var rulesPath = tmp.File("reconcile-rules.json");
+        var visibleInfo = TestConfigurationInfo.For<PlexReconcilerConfig>(service.Object, visiblePath);
+        var rulesInfo = TestConfigurationInfo.For<ReconcileRules>(service.Object, rulesPath);
+        service.Setup(s => s.GetConfigurationInfo<PlexReconcilerConfig>()).Returns(visibleInfo);
+        service.Setup(s => s.GetConfigurationInfo<ReconcileRules>()).Returns(rulesInfo);
+        service.Setup(s => s.CreateProvider<PlexReconcilerConfig>())
+            .Returns(() => new ConfigurationProvider<PlexReconcilerConfig>(service.Object));
+        service.Setup(s => s.CreateProvider<ReconcileRules>())
+            .Returns(() => new ConfigurationProvider<ReconcileRules>(service.Object));
+        service.Setup(s => s.Load(visibleInfo, It.IsAny<bool>())).Returns(new PlexReconcilerConfig());
+        service.Setup(s => s.Load(rulesInfo, It.IsAny<bool>()))
+            .Returns(() => (loadRules ?? (cs => ReconcileRules.New(cs, Mock.Of<IPluginManager>())))(service.Object));
+        return (service, visiblePath, rulesPath);
+    }
+
+    [Fact]
+    public void Setup_BacksUpLegacyKeysBeforeLoadingRules()
+    {
+        using var tmp = new TempDirectory();
+        string? backupAtLoad = null;
+        var (service, visible, _) = ShokoOver(tmp, _ =>
+        {
+            var backup = tmp.File("plex-reconciler.legacy-rules.json");
+            backupAtLoad = File.Exists(backup) ? File.ReadAllText(backup) : null;
+            return new ReconcileRules();
+        });
+        File.WriteAllText(visible, LegacyFile);
+        using var provider = Container(service.Object, tmp.Path);
+
+        new Plugin().Setup(provider);
+
+        Assert.Equal(LegacyFile, backupAtLoad);
+    }
+
+    [Fact]
+    public void Setup_DoesNotOverwriteAnExistingBackup()
+    {
+        using var tmp = new TempDirectory();
+        var (service, visible, _) = ShokoOver(tmp, _ => new ReconcileRules());
+        File.WriteAllText(visible, LegacyFile);
+        var backup = tmp.File("plex-reconciler.legacy-rules.json");
+        File.WriteAllText(backup, """{ "PlexSections": [9] }""");
+        using var provider = Container(service.Object, tmp.Path);
+
+        new Plugin().Setup(provider);
+
+        Assert.Equal("""{ "PlexSections": [9] }""", File.ReadAllText(backup));
+    }
+
+    [Fact]
+    public void Setup_SkipsTheBackupWhenRulesAlreadyExist()
+    {
+        using var tmp = new TempDirectory();
+        var (service, visible, rules) = ShokoOver(tmp, _ => new ReconcileRules());
+        File.WriteAllText(visible, LegacyFile);
+        File.WriteAllText(rules, """{ "PlexSections": [4] }""");
+        using var provider = Container(service.Object, tmp.Path);
+
+        new Plugin().Setup(provider);
+
+        Assert.False(File.Exists(tmp.File("plex-reconciler.legacy-rules.json")));
+    }
+
+    [Fact]
+    public void Setup_SkipsTheBackupWhenTheVisibleConfigHasNoLegacyKeys()
+    {
+        using var tmp = new TempDirectory();
+        var (service, visible, _) = ShokoOver(tmp, _ => new ReconcileRules());
+        File.WriteAllText(visible, """{ "PlexUrl": "http://plex:32400" }""");
+        using var provider = Container(service.Object, tmp.Path);
+
+        new Plugin().Setup(provider);
+
+        Assert.False(File.Exists(tmp.File("plex-reconciler.legacy-rules.json")));
+    }
+
+    [Fact]
+    public void New_ReadsTheBackupWhenTheVisibleConfigLostTheKeys()
+    {
+        var path = _tmp.File("plex-reconciler.json");
+        File.WriteAllText(_tmp.File("plex-reconciler.legacy-rules.json"), LegacyFile);
+        // Re-saved by Shoko after the move: the three keys are gone, except a library list chosen since.
+        File.WriteAllText(path, """{ "PlexUrl": "http://plex:32400", "PlexSections": [9] }""");
+
+        var rules = NewFrom(path);
+
+        Assert.Equal([9], rules.PlexSections);
+        Assert.Equal([new PathMapEntry("/data/anime", "/mnt/anime"), new PathMapEntry("", "")], rules.PathMap);
+        Assert.Equal(R2bPolicy.Ignore, rules.R2bPolicy);
+    }
+
+    // The loss this guards against: the rules cannot be created at Setup, the visible configuration is then saved
+    // (Shoko's form or the plugin's own Plex link), which drops the three keys, and only later do the rules load.
+    [Fact]
+    public void RulesThatFailToLoadAtSetupStillGetTheRc3ValuesAfterTheVisibleConfigIsSaved()
+    {
+        using var tmp = new TempDirectory();
+        var loads = 0;
+        var (service, visible, _) = ShokoOver(tmp, cs =>
+            ++loads == 1 ? throw new IOException("disk full") : ReconcileRules.New(cs, Mock.Of<IPluginManager>()));
+        File.WriteAllText(visible, LegacyFile);
+        using var provider = Container(service.Object, tmp.Path);
+
+        new Plugin().Setup(provider);
+        File.WriteAllText(visible, """{ "PlexUrl": "http://plex:32400", "PlexToken": "secret" }""");
+        var rules = provider.GetRequiredService<IReconcileSettings>().Rules;
+
+        Assert.Equal(2, loads);
+        Assert.Equal([4, 7], rules.PlexSections);
+        Assert.Equal([new PathMapEntry("/data/anime", "/mnt/anime"), new PathMapEntry("", "")], rules.PathMap);
+        Assert.Equal(R2bPolicy.Ignore, rules.R2bPolicy);
+    }
 }

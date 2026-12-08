@@ -87,7 +87,10 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
     public void Setup(IServiceProvider serviceProvider)
     {
         var settings = serviceProvider.GetRequiredService<IReconcileSettings>();
-        LoadRules(settings, serviceProvider.GetService<ILogger<Plugin>>());
+        var logger = serviceProvider.GetService<ILogger<Plugin>>();
+        if (serviceProvider.GetService<IConfigurationService>() is { } configurationService)
+            ReconcileRules.BackUpLegacyRules(configurationService, logger);
+        LoadRules(settings, logger);
         var worker = serviceProvider.GetRequiredService<ReconcileWorker>();
         var writer = serviceProvider.GetRequiredService<ShokoWatchWriter>();
         serviceProvider.GetRequiredService<IUserDataService>().VideoUserDataSaved +=
@@ -99,7 +102,8 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
     /// path map and re-watch rule out of the visible configuration's file) before anything can save the visible
     /// configuration, which drops the keys it no longer declares. Setup runs before Shoko starts the web host and the
     /// hosted services, so no page, webhook or run of this plugin can save first. A failure is logged, not thrown:
-    /// a plugin that throws here stops Shoko from finishing its start.
+    /// a plugin that throws here stops Shoko from finishing its start. The backup Setup makes first
+    /// (<see cref="ReconcileRules.BackUpLegacyRules"/>) keeps the values for a later load if this one fails.
     /// </summary>
     internal static void LoadRules(IReconcileSettings settings, ILogger? logger)
     {
