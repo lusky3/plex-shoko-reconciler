@@ -41,7 +41,8 @@ public sealed class ReconcileRunner(
     ReportWriter reports,
     IReconcileSettings settings,
     TimeProvider time,
-    ILogger<ReconcileRunner> logger)
+    ILogger<ReconcileRunner> logger,
+    PxarLedgerDropIn? pxarDropIn = null)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
 
@@ -85,7 +86,7 @@ public sealed class ReconcileRunner(
         var actions = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, ledger, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct,
-            holdBackSets: written.UnreadableRows.Count > 0);
+            HoldBackReason(written));
         var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
         var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
         var meta = Meta(runId, apply, scope, state, source);
@@ -104,6 +105,25 @@ public sealed class ReconcileRunner(
         var counts = Tally(outcomes, executor.ShokoChanged);
         LogTally(meta, counts);
         return new RunResult(runId, counts, reportPath, state) { UnreadableLedgerRows = written.UnreadableRows };
+    }
+
+    /// <summary>
+    /// Why this run writes no watch date to Shoko, or null when it may: an unreadable applied watch in the ledger,
+    /// or a PXAR ledger dropped in that has not been imported (its R1 marks are missing, so PXAR's own scrobble times
+    /// would read as Plex watches).
+    /// </summary>
+    private string? HoldBackReason(LedgerState written)
+    {
+        if (written.UnreadableRows.Count > 0)
+            return Reasons.LedgerRowUnreadable;
+        if (pxarDropIn?.Waiting == true)
+        {
+            logger.LogWarning(
+                "{File} is waiting to be imported; no watch date is written until it is (restart Shoko) or the file is removed",
+                PxarLedgerDropIn.FileName);
+            return Reasons.PxarLedgerNotImported;
+        }
+        return null;
     }
 
     /// <summary>What earlier runs wrote, as the planner needs it.</summary>
@@ -254,7 +274,7 @@ public sealed class ReconcileRunner(
         int budget,
         FileStateLookup fileState,
         CancellationToken stop,
-        bool holdBackSets)
+        string? holdBackReason)
     {
         private readonly Dictionary<int, Status> _setStatus = [];
 
@@ -298,8 +318,8 @@ public sealed class ReconcileRunner(
         {
             if (ledger.SeenSuccess(action))
                 return new Outcome(action, Status.SkippedLedger);
-            if (holdBackSets && action.Kind == ActionKind.SetFileWatched)
-                return new Outcome(action, Status.Skipped, Reasons.LedgerRowUnreadable);
+            if (holdBackReason is not null && action.Kind == ActionKind.SetFileWatched)
+                return new Outcome(action, Status.Skipped, holdBackReason);
             if (!PrerequisiteMet(action))
                 return new Outcome(action, Status.Skipped, Reasons.PrerequisiteNotApplied);
             if (!apply)

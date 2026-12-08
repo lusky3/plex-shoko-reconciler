@@ -42,6 +42,9 @@ public static class Reasons
     /// <summary>An applied ledger row cannot be read, so no watch date is written in the run.</summary>
     public const string LedgerRowUnreadable = "ledger_row_unreadable";
 
+    /// <summary>A PXAR ledger dropped into the data directory has not been imported, so no watch date is written in the run.</summary>
+    public const string PxarLedgerNotImported = "pxar_ledger_not_imported";
+
     /// <summary>The write was made and the ledger then failed to record it (CSV detail of the partial report).</summary>
     public const string LedgerWriteFailed = "ledger_write_failed";
 

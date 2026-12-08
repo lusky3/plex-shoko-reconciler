@@ -298,6 +298,13 @@ The CSV is written under a temporary name and renamed after the meta file exists
 
 Ledger (`LedgerStore`). A SQLite file with one table, `actions`, in the schema of PXAR's `ledger.sqlite`, so an existing ledger can be carried over. Columns: `id`, `run_id`, `rule`, `kind`, `rating_key`, `file_id`, `fid`, `eids`, `when_ts`, `status`, `detail`, `created_at`, `before`, `after`, `attempts`, `last_attempt_at`. Missing columns are added to an older ledger on open.
 
+PXAR import (`LedgerStore.ImportPxar`, `PxarLedgerDropIn`). During `Setup`, a `pxar-ledger.sqlite` in the plugin's data directory is imported and then renamed to `pxar-ledger.sqlite.imported`. A UTC timestamp is added when that name is taken. The PXAR file is opened read-only. The import copies these rows:
+
+- R1 `mark_plex_played` rows that are `applied`, `pending` or `failed` and have a rating key.
+- R2 and R2b `set_file_watched` rows that are `applied` and readable by the planner.
+
+Everything else is skipped and counted. Imported rows keep PXAR's columns, get a `pxar:` run id prefix and `attempts` 1, and are not added twice. A file that can't be imported is logged and kept, and `Setup` never throws. When watches were imported, the log warns that their Shoko file ids are only right if Shoko kept its database. While a dropped-in file has not been imported since Shoko started (the import failed, or the file arrived later), runs write no watch date: R2 and R2b actions are skipped with detail `pxar_ledger_not_imported`, and R1 goes on. Removing the file ends this. See `specs/pxar-ledger-import.md`.
+
 - It holds `applied` and `failed` rows, plus `pending` for an R1 whose result was never recorded. Planned, skipped, capped and reported actions are only in the reports.
 - `before` and `after` are JSON: before a write, `anidb_state`, `anidb_viewdate`, `plex_view_count`, `shoko_last_watched_at` and `shoko_watched_count`; after it, `plex_played` for R1 or `shoko_last_watched_at` for a SET.
 - A write that fails the same way as its previous attempt (same kind, same rating key or file id, same detail) adds no row. The existing row's `attempts` goes up by one and its `last_attempt_at` is set. A failure with a different detail, or one after an applied row, gets a new row.
