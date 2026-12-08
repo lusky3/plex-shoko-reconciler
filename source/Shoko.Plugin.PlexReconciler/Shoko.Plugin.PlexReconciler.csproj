@@ -12,7 +12,13 @@
     <ItemGroup>
         <PackageReference Include="Shoko.Abstractions" Version="6.0.0" ExcludeAssets="runtime" />
         <PackageReference Include="Shoko.BuildTools.Targets" Version="0.8.1" PrivateAssets="All" ExcludeAssets="runtime" />
-        <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+        <!--
+            Shoko shares every assembly the server ships and never uses a copy a plugin ships, so Microsoft.Data.Sqlite
+            comes from the server (through EF Core's SQLite provider) at the server's version. Reference the provider
+            for compiling only, at the version the Shoko plugin docs name. Compiling against a newer one fails at
+            startup with "Could not load file or assembly 'Microsoft.Data.Sqlite, Version=10.0.15.0'".
+        -->
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.12" ExcludeAssets="runtime;native" PrivateAssets="all" />
     </ItemGroup>
 
     <ItemGroup>
