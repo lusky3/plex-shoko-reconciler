@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Shoko.Plugin.PlexReconciler.Domain;
 
 /// <summary>What <see cref="PathMatcher.Lookup"/> found for one Plex path.</summary>
@@ -25,7 +27,8 @@ public sealed record PathMapEntry([property: System.ComponentModel.DataAnnotatio
 
 /// <summary>
 /// Maps Plex file paths to Shoko files. Plex and Shoko may run on different systems, so <c>\</c> and <c>/</c> are the
-/// same separator everywhere: in Plex paths, Shoko paths and both <c>PathMap</c> prefixes.
+/// same separator everywhere: in Plex paths, Shoko paths and both <c>PathMap</c> prefixes. The same goes for the
+/// Unicode form of a name and for repeated separators.
 /// </summary>
 public sealed class PathMatcher
 {
@@ -64,7 +67,38 @@ public sealed class PathMatcher
         return files;
     }
 
-    private static string Normalize(string path) => path.Replace('\\', '/');
+    /// <summary>
+    /// A path as the matcher compares it: <c>/</c> as the only separator, Unicode form C, and one separator where
+    /// the path has several in a row. Two at the very start are kept, because they begin a network path. Plex and
+    /// Shoko can name the same file in different Unicode forms when they run on different systems.
+    /// </summary>
+    private static string Normalize(string path)
+    {
+        var slashed = FormC(path.Replace('\\', '/'));
+        if (!slashed.Contains("//", StringComparison.Ordinal))
+            return slashed;
+        var result = new StringBuilder(slashed.Length);
+        foreach (var c in slashed)
+        {
+            // position 1 is the second of two leading separators
+            if (c != '/' || result.Length == 0 || result[^1] != '/' || result.Length == 1)
+                result.Append(c);
+        }
+        return result.ToString();
+    }
+
+    /// <summary>The text in Unicode form C. Text that is not valid Unicode has no such form and is returned as it is.</summary>
+    private static string FormC(string text)
+    {
+        try
+        {
+            return text.Normalize(NormalizationForm.FormC);
+        }
+        catch (ArgumentException)
+        {
+            return text;
+        }
+    }
 
     /// <summary>
     /// A path map prefix as the matcher compares it: one separator, no trailing separator. Two prefixes with the
