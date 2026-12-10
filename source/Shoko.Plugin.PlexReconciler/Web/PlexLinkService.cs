@@ -36,6 +36,9 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
 
     private readonly Lock _gate = new();
     private PendingPlexLink? _pending;
+
+    /// <summary>The client identifier <see cref="_pending"/> was started with: plex.tv ties the PIN to it.</summary>
+    private string _pendingClientId = "";
     private long? _linkedPinId;
     private long? _expiredPinId;
 
@@ -83,12 +86,14 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
     /// <exception cref="PlexException">plex.tv could not be reached; the earlier pending PIN is kept.</exception>
     public async Task<PendingPlexLink> StartAsync(CancellationToken ct = default)
     {
-        var pin = await oauth.StartPinAsync(EnsureClientIdentifier(), ct).ConfigureAwait(false);
+        var clientId = EnsureClientIdentifier();
+        var pin = await oauth.StartPinAsync(clientId, ct).ConfigureAwait(false);
         var now = clock.GetUtcNow();
         var pending = new PendingPlexLink(pin.PinId, pin.Code, pin.AuthUrl, now, Deadline(pin, now));
         lock (_gate)
         {
             _pending = pending;
+            _pendingClientId = clientId;
             _linkedPinId = null;
             _expiredPinId = null;
         }
@@ -117,18 +122,21 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
     /// <exception cref="PlexException">plex.tv could not be reached; the PIN stays pending.</exception>
     public async Task<PlexLinkState> CompleteAsync(long pinId, CancellationToken ct = default)
     {
+        string clientId;
         lock (_gate)
         {
             if (_linkedPinId == pinId)
                 return PlexLinkState.Linked;
             if (Live()?.PinId != pinId)
                 return _expiredPinId == pinId ? PlexLinkState.Expired : PlexLinkState.UnknownPin;
+            // Not the stored identifier: it may have changed since the PIN was started.
+            clientId = _pendingClientId;
         }
 
         string? token;
         try
         {
-            token = await oauth.PollPinAsync(pinId, settings.Current.PlexClientIdentifier, ct).ConfigureAwait(false);
+            token = await oauth.PollPinAsync(pinId, clientId, ct).ConfigureAwait(false);
         }
         catch (PlexPinExpiredException)
         {

@@ -148,6 +148,24 @@ public sealed class PlexLinkServiceTests
         Assert.Equal([(pending.PinId, "client-1")], _oauth.Polls);
     }
 
+    // plex.tv ties a PIN to the client identifier that started it.
+    [Fact]
+    public async Task APinIsPolledWithTheClientIdentifierItWasStartedWith()
+    {
+        var first = await _link.StartAsync(Ct);
+        _config.PlexClientIdentifier = "client-2";
+
+        await _link.CompleteAsync(first.PinId, Ct);
+
+        Assert.Equal([(first.PinId, "client-1")], _oauth.Polls);
+
+        var second = await _link.StartAsync(Ct);
+        _config.PlexClientIdentifier = "";
+        await _link.CompleteAsync(second.PinId, Ct);
+
+        Assert.Equal((second.PinId, "client-2"), _oauth.Polls[^1]);
+    }
+
     [Fact]
     public async Task CompleteStoresTheTokenAndClearsThePendingPin()
     {
