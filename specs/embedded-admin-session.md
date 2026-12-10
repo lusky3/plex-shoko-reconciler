@@ -36,7 +36,7 @@ authentication, a login form, ending a session when the admin signs out of Shoko
    60 minutes without a request, or after 12 hours. At most 64 sessions exist; the oldest go first. A restart ends them
    all and the bootstrap signs in again.
 6. The admin pages, `/pxar/auth/plex/*` and `/pxar/api/*` require the `PxarAdmin` policy: Shoko's Admin policy, or a
-   valid session cookie. The answers for no login (401) and a non-admin (403) are unchanged. State changes keep the
+   valid session cookie. The answers for no login (401) and a non-admin (403) are unchanged. (Since audit batch G this holds for callers that do not ask for `text/html`; a browser gets the sign-in redirect or the expired-session page, see G-X2 in `specs/audit-g-review-fixes.md`.) State changes keep the
    same cross-site check. `/pxar/trigger` and `/pxar/webhook/plex` do not accept the cookie.
 7. An unknown, forged or expired cookie is the same as no cookie.
 8. The bootstrap page and `session.js` carry `Cache-Control: no-store` and `nosniff`. Only the bootstrap page's CSP

@@ -15,7 +15,7 @@ The plugin writes to Shoko, not to AniDB directly: it saves the file's watch dat
 ## Prerequisites
 
 - Shoko Server 6. The plugin targets .NET 10 and `Shoko.Abstractions` 6.0.0; Shoko 5 is not supported.
-- A Shoko admin account. The plugin page and its API need Shoko's Admin policy. Open the page from Shoko's web UI while signed in: it picks up your Shoko session by itself and keeps its own sign-in for up to an hour of inactivity. Shoko's web UI gives embedded pages no credentials of their own, so opening `/pxar` directly in a browser tab without going through the web UI answers 401.
+- A Shoko admin account. The plugin page and its API need Shoko's Admin policy. Open the page from Shoko's web UI while signed in: it picks up your Shoko session by itself and keeps its own sign-in for up to an hour of inactivity. Shoko's web UI gives embedded pages no credentials of their own, so opening `/pxar` directly in a browser tab without going through the web UI sends you to the plugin's sign-in page, which only works inside the web UI (a script or `curl` gets a 401). When the sign-in expires, the next page you open signs in again by itself, and a form you submit after it expired tells you nothing was saved.
 - A Plex Media Server that the Shoko host can reach over HTTP or HTTPS, and the Plex account that owns it. Play history is read for the server owner's account only.
 - Plex Pass, only if you want Plex webhooks. Everything else works without it.
 
@@ -172,7 +172,7 @@ The admin pages use their own form routes. For scripts there are JSON routes und
 - `POST /pxar/auth/plex/poll?pinId=<id>`: asks plex.tv whether the request was approved and, if so, stores the token. `{ "linked": true }` or `{ "linked": false }`; 410 `pin_expired` when the request ran out of time; 409 `unknown_pin` for any other id.
 - `GET /pxar/auth/plex/poll?pinId=<id>`: the same answers from what the server already knows. It asks plex.tv nothing and stores nothing, so only the POST completes a link.
 - `GET /pxar/auth/plex/resources`: the servers the linked account owns.
-- `POST /pxar/auth/plex/unlink`: removes the stored token and the saved server address. Library choices are kept.
+- `POST /pxar/auth/plex/unlink`: removes the stored token and the saved server address, and signs the token out at plex.tv. Answers `{ "linked": false, "signedOut": true }`; `signedOut` is false when plex.tv could not be reached, and then the "Shoko Plex Reconciler" device should be removed by hand in your Plex account. Library choices are kept. Unlinking from the Status page does the same. A token you typed in by hand is signed out too.
 
 ## Where things live
 
