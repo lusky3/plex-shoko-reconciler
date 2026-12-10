@@ -265,6 +265,36 @@ public sealed class PlexOAuthClientTests
         Assert.StartsWith("GET /api/v2/resources?", head);
     }
 
+    private sealed class OversizedHandler(long length, bool declaredLength) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Calls++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ZeroContent(length, declaredLength) });
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARegisteredClientRefusesAResponseBodyOver4MiBAsAPlexException(bool declaredLength)
+    {
+        Assert.Equal(4L * 1024 * 1024, PlexOAuthClient.MaxResponseBytes);
+        var handler = new OversizedHandler(PlexOAuthClient.MaxResponseBytes + 1, declaredLength);
+        var services = new ServiceCollection();
+        services.AddPlexOAuthClient().ConfigurePrimaryHttpMessageHandler(() => handler);
+        await using var provider = services.BuildServiceProvider();
+        var client = provider.GetRequiredService<IPlexOAuthClient>();
+
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken));
+
+        Assert.Equal("plex.tv GET api/v2/resources failed (HttpRequestException)", ex.Message);
+        Assert.Equal(1, handler.Calls);
+    }
+
     private sealed class ThrowingHandler(Exception error) : HttpMessageHandler
     {
         public int Calls { get; private set; }

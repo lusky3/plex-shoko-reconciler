@@ -80,6 +80,27 @@ internal sealed class RedirectingServer : IAsyncDisposable
     }
 }
 
+/// <summary>
+/// A response body of <paramref name="length"/> zero bytes that is written in small pieces, so no test holds it in
+/// memory itself. With <paramref name="declareLength"/> it announces its length like a <c>Content-Length</c> header;
+/// without, it is only found to be too long while it is read.
+/// </summary>
+internal sealed class ZeroContent(long length, bool declareLength) : HttpContent
+{
+    protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+    {
+        var chunk = new byte[64 * 1024];
+        for (var left = length; left > 0; left -= chunk.Length)
+            await stream.WriteAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, left)));
+    }
+
+    protected override bool TryComputeLength(out long computed)
+    {
+        computed = declareLength ? length : 0;
+        return declareLength;
+    }
+}
+
 public sealed class PlexClientTests
 {
     private const string BaseUrl = "http://plex:32400";
@@ -963,6 +984,42 @@ public sealed class PlexClientTests
         var plex = provider.GetRequiredService<IPlexClient>();
         var sections = await plex.GetSectionsAsync(TestContext.Current.CancellationToken);
         Assert.Equal([new PlexSection(2, "Anime", "show")], sections);
+    }
+
+    [Fact]
+    public void TheRegisteredClientBuffersAtMost64MiBOfAResponse()
+    {
+        var services = new ServiceCollection();
+        services.AddPlexClient(_ => DefaultConnection);
+        using var provider = services.BuildServiceProvider();
+
+        var namedClient = provider.GetRequiredService<IHttpClientFactory>().CreateClient(PlexClient.HttpClientName);
+
+        Assert.Equal(64L * 1024 * 1024, PlexClient.MaxResponseBytes);
+        Assert.Equal(PlexClient.MaxResponseBytes, namedClient.MaxResponseContentBufferSize);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AResponseBodyOverTheCapFailsAsAPlexException(bool declaredLength)
+    {
+        var handler = new FakeHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ZeroContent(PlexClient.MaxResponseBytes + 1, declaredLength),
+        });
+        var services = new ServiceCollection();
+        services.AddPlexClient(_ => DefaultConnection)
+            .ConfigurePrimaryHttpMessageHandler(() => handler);
+        using var provider = services.BuildServiceProvider();
+        var plex = provider.GetRequiredService<IPlexClient>();
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            plex.GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /library/sections failed: HttpRequestException", ex.Message);
+        Assert.DoesNotContain(Token, ex.ToString());
+        Assert.Single(handler.Requests);
     }
 
     [Fact]

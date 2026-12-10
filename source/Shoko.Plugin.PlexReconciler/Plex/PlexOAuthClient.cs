@@ -15,6 +15,9 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
     public static readonly Uri BaseAddress = new("https://plex.tv/");
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
 
+    /// <summary>The most the registered client buffers of one plex.tv response: 4 MiB.</summary>
+    public const long MaxResponseBytes = 4L * 1024 * 1024;
+
     private readonly HttpClient _http;
 
     public PlexOAuthClient(HttpClient http)

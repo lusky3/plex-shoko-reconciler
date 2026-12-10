@@ -22,6 +22,13 @@ public sealed class PlexClient : IPlexClient
     public const string DefaultClientIdentifier = "Shoko.Plugin.PlexReconciler";
     public static readonly TimeSpan DefaultReadTimeout = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan DefaultWriteTimeout = TimeSpan.FromSeconds(25);
+
+    /// <summary>
+    /// The most the registered client buffers of one response: 64 MiB. A page of <see cref="DefaultPageSize"/>
+    /// episodes is far smaller; a larger body fails the request instead of filling memory.
+    /// </summary>
+    public const long MaxResponseBytes = 64L * 1024 * 1024;
+
     public const int DefaultPageSize = 500;
     public const int DefaultMaxPages = 1000;
     public const int OwnerAccountId = 1;
