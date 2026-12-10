@@ -3,6 +3,7 @@ using Shoko.Abstractions.ScheduledActions;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Runtime;
+using Shoko.Plugin.PlexReconciler.Shoko;
 
 namespace Shoko.Plugin.PlexReconciler.Actions;
 
@@ -62,7 +63,16 @@ public abstract class ReconcileScheduledAction(ReconcileWorker worker, IReconcil
     public async Task Execute(IProgress<decimal> progress, CancellationToken token)
     {
         progress.Report(0);
-        var result = await worker.RunAndRecordAsync(apply, RunScope.Full, RunSources.ScheduledAction, token);
+        RunResult result;
+        try
+        {
+            result = await worker.RunAndRecordAsync(apply, RunScope.Full, RunSources.ScheduledAction, token);
+        }
+        catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
+        {
+            throw new InvalidOperationException("Shoko is still starting; the action was not run.");
+        }
+
         if (result.Snapshot == SnapshotState.Unavailable)
         {
             // The run returned normally but did nothing; throwing makes Shoko's queue show the job as failed.

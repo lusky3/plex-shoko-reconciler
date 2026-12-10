@@ -189,6 +189,25 @@ public sealed class ReconcileScheduledActionTests : IDisposable
     }
 
     [Fact]
+    public async Task NotReadyFailsTheActionWithPlainMessage()
+    {
+        _h.NewWatch();
+        var attempts = 0;
+        _h.Plex.OnList = () =>
+        {
+            attempts++;
+            throw new global::Shoko.Abstractions.Core.Exceptions.DatabaseNotReadyException("not ready");
+        };
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => Apply().Execute(new Reports(), Ct));
+
+        Assert.Contains("Shoko is still starting", failure.Message);
+        Assert.Equal(WorkerStatus.Waiting, _worker.Status.LastStatus);
+        Assert.Equal(0, _worker.ConsecutiveFailures);
+        Assert.Equal(_h.Rules.PlexSections!.Count, attempts);
+    }
+
+    [Fact]
     public async Task Execute_FailsWhenShokoCouldNotBeRead()
     {
         _h.Shoko.Unavailable = true;

@@ -343,24 +343,45 @@ public sealed class ReconcileWorker(
     /// </summary>
     internal async Task RunOneAsync(TriggerRequest request, CancellationToken ct)
     {
+        for (var attempt = 0; !await TryRunOnceAsync(request, ct).ConfigureAwait(false); attempt++)
+        {
+            var delay = NotReadyBackOff(attempt);
+            logger.LogInformation(
+                "Shoko is still starting; the run from {Source} will be tried again in {Seconds} s", request.Source, (int)delay.TotalSeconds);
+            await Task.Delay(delay, _clock, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>How long to wait before retrying a run that found Shoko's database not ready: 15 s, 30 s, then 60 s.</summary>
+    internal static TimeSpan NotReadyBackOff(int attempt) =>
+        attempt switch { 0 => TimeSpan.FromSeconds(15), 1 => TimeSpan.FromSeconds(30), _ => TimeSpan.FromSeconds(60) };
+
+    /// <summary>One attempt at <see cref="RunOneAsync"/>'s request. False when Shoko's database was not ready, so it should be retried.</summary>
+    private async Task<bool> TryRunOnceAsync(TriggerRequest request, CancellationToken ct)
+    {
         IReadOnlyList<string> missing;
         try
         {
             missing = MissingSettings(settings.Current, settings.Rules);
+        }
+        catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
+        {
+            MarkWaiting();
+            return false;
         }
         catch (Exception ex)
         {
             var type = ex.GetType().Name;
             Finish(null, WorkerStatus.ErrorPrefix + type, SettingsUnreadable(type), failed: true, endsRun: false);
             logger.LogError(ex, "run from {Source} not started: the plugin settings could not be loaded", request.Source);
-            return;
+            return true;
         }
         if (missing.Count > 0)
         {
             var what = "Not configured: missing " + string.Join(", ", missing);
             logger.LogInformation("run from {Source} skipped. {Reason}", request.Source, what);
             Finish(null, WorkerStatus.NotConfigured, what, failed: false, endsRun: false);
-            return;
+            return true;
         }
 
         var scope = IsFullRun(request)
@@ -374,10 +395,15 @@ public sealed class ReconcileWorker(
         {
             throw;
         }
+        catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
+        {
+            return false;
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "run from {Source} failed", request.Source);
         }
+        return true;
     }
 
     /// <summary>
@@ -401,6 +427,13 @@ public sealed class ReconcileWorker(
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 Update(s => s with { RunStartedAt = null, ActiveApply = null, ActiveSource = null });
+                throw;
+            }
+            catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
+            {
+                // Not a failure: Shoko is still starting. The caller decides whether to retry.
+                Update(s => s with { LastStatus = WorkerStatus.Waiting, RunStartedAt = null, ActiveApply = null, ActiveSource = null });
+                logger.LogInformation("Shoko is still starting; the run from {Source} could not read its data yet", source);
                 throw;
             }
             catch (Exception ex)

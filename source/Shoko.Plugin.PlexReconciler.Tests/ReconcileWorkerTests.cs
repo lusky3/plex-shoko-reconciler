@@ -407,6 +407,100 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Equal(0, _h.Plex.Reads);
     }
 
+    // ---- Shoko's database not ready during a run -----------------------------------------------------------------
+
+    private static Exception NotReady() => new global::Shoko.Abstractions.Core.Exceptions.DatabaseNotReadyException("not ready");
+
+    [Fact]
+    public async Task NotReadyRunIsRetriedWithBackOff()
+    {
+        _h.NewWatch();
+        var attempts = new SemaphoreSlim(0);
+        var count = 0;
+        _h.Plex.OnList = () =>
+        {
+            var n = Interlocked.Increment(ref count);
+            attempts.Release();
+            if (n <= 3)
+                throw NotReady();
+        };
+        var sections = _h.Rules.PlexSections!.Count;
+        Assert.Equal(1, sections);
+        var worker = Worker();
+        await worker.StartAsync(Ct);
+        worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+
+        foreach (var (attempt, delay) in new[] { (1, 15), (2, 30), (3, 60) })
+        {
+            await attempts.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            await Until(worker, s => s.LastStatus == WorkerStatus.Waiting && s.RunStartedAt is null);
+            await Task.Delay(50, Ct);
+            Assert.Equal(attempt, Volatile.Read(ref count));
+            Assert.Equal(0, worker.ConsecutiveFailures);
+            Assert.DoesNotContain(WorkerStatus.ErrorPrefix, worker.Status.LastStatus);
+
+            _time.Advance(TimeSpan.FromSeconds(delay - 1));
+            await Task.Delay(50, Ct);
+            Assert.Equal(attempt, Volatile.Read(ref count));
+
+            _time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        await Until(worker, s => s is { LastStatus: "ok", QueuedRequests: 0, RunStartedAt: null });
+        Assert.Equal(4, Volatile.Read(ref count));
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.Single(Directory.GetFiles(_tmp.File("reports"), "*.json"));
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task NotReadyFromSettingsReadIsWaiting()
+    {
+        _h.NewWatch();
+        var worker = Worker();
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.EffectivePollMinutes is not null);
+        var reads = 0;
+        _settings.Throw = NotReady();
+        _settings.OnRead = () =>
+        {
+            if (Interlocked.Increment(ref reads) > 1)
+                _settings.Throw = null;
+        };
+        worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+        await Task.Delay(50, Ct);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await Until(worker, s => s is { LastStatus: "ok", QueuedRequests: 0, RunStartedAt: null });
+
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task StopDuringBackOffExitsCleanly()
+    {
+        _h.NewWatch();
+        _h.Plex.OnList = () => throw NotReady();
+        var worker = Worker();
+        await worker.StartAsync(Ct);
+        worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting && s.RunStartedAt is null);
+        await Task.Delay(50, Ct);
+
+        await worker.StopAsync(Ct);
+
+        Assert.False(worker.Status.LoopRunning);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+    }
+
     [Fact]
     public async Task ScheduledRunWaitsForStartup()
     {
@@ -486,7 +580,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         _settings.Throw = new ConfigurationValidationFailure();
         var worker = Worker();
         await worker.StartAsync(Ct);
-        await Until(worker, s => s.LoopRunning);
+        await Until(worker, s => s is { LoopRunning: true, EffectivePollMinutes: not null });
 
         var status = worker.Status;
         Assert.Equal(0, status.EffectivePollMinutes);

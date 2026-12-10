@@ -333,7 +333,9 @@ Not configured. Before each run the worker checks for a Plex token, a Plex URL a
 
 Unloadable settings. Every read of the settings by the worker is inside error handling, because Shoko validates a stored configuration when it loads it and that can throw. At start, a failed read leaves the loop running with polling off until Shoko restarts. Before a run, a failed read ends that request with status `error:<ExceptionType>` and an error text that starts with "The plugin settings could not be loaded"; it counts as a failed run and the next request reads the settings again. The text names the exception type only, never its message.
 
-Status. `WorkerStatus` is an immutable snapshot: last result and its time, last status (`ok`, `failed`, `snapshot_unavailable`, `ledger_unreadable`, `not_configured` or `error:<ExceptionType>`), last error text, the kind of Plex failure when there was one, consecutive failures, heartbeat, the active run's start, mode and source, queue length, next poll time. A run counts as failed when it throws, when any write failed, when the snapshot was unavailable, or when it held back its SETs for an unreadable ledger row (status `ledger_unreadable`, with an error text that names the first row id). After a run that threw or was skipped, the last result is null so old counts are not shown beside a new failure. The loop refreshes its heartbeat every minute.
+Database not ready. A run that reads Shoko while its database is not ready throws `DatabaseNotReadyException`, matched by its full type name because Shoko.Abstractions 6.0.0 lacks the type. The snapshot reader rethrows it as `ShokoNotReadyException`, which is not a `ShokoException`, so the runner does not turn it into `snapshot_unavailable`. The worker records status `waiting` without counting a failure, logs at Information and retries the same request after 15 s, then 30 s, then every 60 s, until a run gets past it. A scheduled action that hits it fails with "Shoko is still starting; the action was not run." and is not retried.
+
+Status. `WorkerStatus` is an immutable snapshot: last result and its time, last status (`waiting`, `ok`, `failed`, `snapshot_unavailable`, `ledger_unreadable`, `not_configured` or `error:<ExceptionType>`), last error text, the kind of Plex failure when there was one, consecutive failures, heartbeat, the active run's start, mode and source, queue length, next poll time. A run counts as failed when it throws, when any write failed, when the snapshot was unavailable, or when it held back its SETs for an unreadable ledger row (status `ledger_unreadable`, with an error text that names the first row id). After a run that threw or was skipped, the last result is null so old counts are not shown beside a new failure. The loop refreshes its heartbeat every minute.
 
 ## 6. Plex link
 
@@ -400,7 +402,7 @@ Anonymous. Returns `{ status, loop, snapshot, lastRun, failedRuns, unhealthy }`.
 
 - 200 while the loop is alive and fewer than 3 runs in a row have failed; otherwise 503.
 - The loop is alive while it is running and either an active run is younger than 360 minutes or, when idle, its heartbeat is no older than twice the poll interval plus 5 minutes. The poll interval is the one the loop runs with (`WorkerStatus.EffectivePollMinutes`, 0 before the loop starts), not the setting, and the route does not read the settings.
-- `status` is the worker's last status, or `starting` before the first run. `snapshot` is the snapshot state of the last run that produced a result.
+- `status` is the worker's last status, or `starting` before the first run. It is `waiting` while a run waits for Shoko to start or retries after Shoko's database was not ready; that is not a failure, so `failedRuns` is unchanged. `snapshot` is the snapshot state of the last run that produced a result.
 
 ## 8. Admin UI (`/pxar`)
 

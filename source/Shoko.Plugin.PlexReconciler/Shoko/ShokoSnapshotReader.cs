@@ -31,6 +31,10 @@ public sealed class ShokoSnapshotReader(
         {
             entries = await mylist.GetEntriesAsync(MylistFetchMode.Auto, ct).ConfigureAwait(false);
         }
+        catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
+        {
+            throw new ShokoNotReadyException("Shoko is still starting", ex);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             throw new ShokoException($"MyList unavailable ({ex.GetType().Name})", ex);

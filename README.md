@@ -64,7 +64,7 @@ Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI
 | Re-watch of a newer release | `R2bPolicy` | `Record` | Not in Shoko's settings form: set in the Rules panel on the Status page. `Record`: a re-watch of a different release gets its own watch date (R3). `Ignore`: such re-watches are only listed in the report. |
 | Snapshot max age (hours) | `SnapshotMaxAgeHours` | 26 | Currently has no effect. Shoko doesn't expose when it fetched the MyList, so the plugin can't measure its age. What holds back R2 and R3 writes is an empty MyList. Accepts 1 or more. |
 | Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko together. The rest are reported as `capped` and wait for the next run. 0 allows none. |
-| Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs. 0 turns polling off. Values above 10080 (7 days) are treated as 7 days. When on, a run also starts when Shoko starts. A change needs a Shoko restart. |
+| Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs. 0 turns polling off. Values above 10080 (7 days) are treated as 7 days. When on, a run also starts once Shoko has finished starting, and waits until then. A change needs a Shoko restart. |
 | Run when Shoko marks a file watched | `EnableR1EventTrigger` | off | Queues a full apply run whenever a file is saved as watched in Shoko. The plugin's own writes don't trigger it. |
 | Webhook token | `WebhookToken` | random, 32 hex characters | Shared secret for the Plex webhook and `/pxar/trigger`. Empty or only spaces: the webhook is disabled and `/pxar/trigger` accepts only a Shoko admin API key. Masked in the settings page, so set your own value if you need to paste it somewhere. |
 | Shoko user id | `ShokoUserId` | empty | The Shoko user whose watch data is read and written. Empty uses the first admin user. |
@@ -158,6 +158,8 @@ Both need a Shoko admin and return JSON.
 ### `GET /pxar/healthz`
 
 Needs no login. Answers 200 while the background worker is alive and fewer than 3 runs in a row have failed, otherwise 503. The body has `status`, `loop`, `snapshot`, `lastRun`, `failedRuns` and `unhealthy`.
+
+`status` is `waiting` while a run waits for Shoko to finish starting, or retries because Shoko's database is not ready yet (after 15 seconds, then 30 seconds, then every 60 seconds). Waiting is not a failure: `failedRuns` does not change and healthz still answers 200.
 
 ### Plex link API
 
