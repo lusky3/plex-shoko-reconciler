@@ -142,8 +142,66 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
 
 ## plex.tv sign-out
 
-To be filled in by the implementer of G-X1: the call used, the source it was taken from, and what was and was not
-verified.
+### The call
+
+`DELETE https://plex.tv/api/v2/users/signout` with the headers `X-Plex-Token` (the token to sign out),
+`X-Plex-Client-Identifier`, `X-Plex-Product` and `Accept: application/json`. No body and no query string, so the
+token is never in a URL. It is sent by `PlexOAuthClient.SignOutAsync` through the plex.tv client the link flow
+already uses: 30 second timeout, redirects not followed.
+
+How the answer is read:
+
+- Any 2xx status counts as signed out. The body is not read.
+- 401 also counts as done: plex.tv no longer accepts the token, which is what the sign-out is for.
+- Anything else (another status, no answer, a timeout) is a `PlexException`. The link service logs it by its type
+  alone and tells the admin to remove the device by hand.
+
+### Sources
+
+- python-plexapi, `plexapi/myplex.py`
+  (<https://raw.githubusercontent.com/pkkid/python-plexapi/master/plexapi/myplex.py>):
+  `SIGNOUT = 'https://plex.tv/api/v2/users/signout'` and `signout()` sends it with the session's DELETE method and
+  the account token in `X-Plex-Token`. Its `query()` accepts 200, 201 and 204 as success. Its documentation
+  (<https://python-plexapi.readthedocs.io/en/latest/modules/myplex.html>) says: "Sign out of the Plex account.
+  Invalidates the authentication token."
+- PlexConnect, `PlexAPI.py` (<https://raw.githubusercontent.com/iBaa/PlexConnect/master/PlexAPI.py>):
+  `MyPlexSignOut` sends a DELETE to `/api/v2/users/signout` with only the `X-Plex-Token` header.
+- Plex forum thread from March 2023
+  (<https://forums.plex.tv/t/sign-out-plex-tv-api-endpoint-changed-plexconnect-erroring-on-sign-out-attempt-now/835439>):
+  the old `users/sign_out.xml` call stopped working for PlexConnect, a community member named
+  `/api/v2/users/signout` with DELETE as the replacement, and the reporter confirmed that it fixed sign-out. No
+  Plex employee answered in the thread.
+- Plex's developer documentation (<https://developer.plex.tv/pms/>) does not describe this call. It covers the
+  media server and the newer JWT device tokens, and its only sign-out entry is `DELETE /myplex/account` on a media
+  server, which unclaims the server and is a different thing. So there is no official description of the call.
+- Not used: `DELETE https://plex.tv/devices/{id}.xml` (python-plexapi `MyPlexDevice.delete`) removes a device by
+  its plex.tv device id. It needs an extra request to find the id of the device the token belongs to, and that
+  request would have to work with a token that may already be invalid. Plex's own open-source Kodi client
+  (`plexnet/myplexaccount.py`) only forgets its token locally and calls nothing.
+
+### What was checked against plex.tv
+
+One request on 10 December 2026, with a made-up token and a made-up client identifier and no account:
+
+- `DELETE https://plex.tv/api/v2/users/signout` answered `401` with
+  `{"errors":[{"code":1001,"message":"User could not be authenticated"}]}`.
+- The same request to a path that does not exist (`api/v2/users/signout-no-such-route`) answered `404` with
+  `{"status":404,"error":"Not Found"}`.
+
+So the route exists, accepts DELETE, reads the token from the header, and answers 401 for a token it does not know.
+
+### What was not checked
+
+- A successful sign-out. That needs a real account token, and none was used. The success status (python-plexapi
+  allows 200, 201 or 204) and the claim that the token stops working afterwards rest on the sources above, not on a
+  test of ours. This is why every 2xx is accepted and the body is ignored.
+- Whether the "Shoko Plex Reconciler" entry disappears from the account's authorised devices after a sign-out, or
+  only its token stops working.
+- Whether plex.tv treats a token typed in by hand (one that belongs to another device, such as a browser) the same
+  way. The call carries nothing but the token, so it is expected to sign out whatever device the token belongs to.
+
+A maintainer with a throwaway link can confirm all three: link, unlink, then check that a request to
+`https://plex.tv/api/v2/user` with the old token answers 401.
 
 ## Shoko date kinds
 
