@@ -109,7 +109,8 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _worker = new ReconcileWorker(_h.Runner, settings, NullLogger<ReconcileWorker>.Instance);
         // The worker is never started here; the pages are shown as they look while its loop runs.
         _worker.Update(s => s with { LoopRunning = true });
-        _reports = new ReportWriter(_tmp.File("reports"));
+        // The same store the worker's runner writes to, so a run's reports are the ones the pages and the scans read.
+        _reports = new ReportWriter(_h.ReportsPath);
         _ledger = new LedgerStore(_tmp.File("ledger.sqlite"));
 
         // No snapshot reader is registered: a page that asked for one would fail.
@@ -615,7 +616,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     private string StateFingerprint()
     {
         var link = _app.Services.GetRequiredService<PlexLinkService>();
-        var reports = Directory.Exists(_tmp.File("reports")) ? Directory.GetFiles(_tmp.File("reports")).Length : 0;
+        var reports = Directory.Exists(_h.ReportsPath) ? Directory.GetFiles(_h.ReportsPath).Length : 0;
         return string.Join(
             '|',
             _config.PlexToken, _config.PlexUrl, string.Join(',', _rules.PlexSections), _rules.R2bPolicy, string.Join(',', _rules.PathMap), _config.PlexClientIdentifier,
@@ -1628,7 +1629,8 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
             Assert.DoesNotContain(token, string.Join(' ', response.Headers.SelectMany(h => h.Value)));
         }
         Assert.DoesNotContain(_logs.Lines, l => l.Contains(token, StringComparison.Ordinal));
-        var files = Directory.Exists(_tmp.File("reports")) ? Directory.GetFiles(_tmp.File("reports"), "*", SearchOption.AllDirectories) : [];
+        var files = Directory.GetFiles(_h.ReportsPath, "*", SearchOption.AllDirectories);
+        Assert.NotEmpty(files);
         foreach (var file in files)
             Assert.DoesNotContain(token, await File.ReadAllTextAsync(file, Ct));
     }

@@ -51,6 +51,9 @@ public sealed class ReconcileWorker(
     private readonly SemaphoreSlim _signal = new(0);
     private bool _completed;
 
+    /// <summary>How many runs have found Shoko's database not ready; the start-up wait reads it to keep their status.</summary>
+    private int _runWaits;
+
     /// <summary>Held for the whole of <see cref="RunAndRecordAsync"/>, so the active-run fields describe one run.</summary>
     private readonly SemaphoreSlim _runTurn = new(1, 1);
 
@@ -222,6 +225,7 @@ public sealed class ReconcileWorker(
     /// </summary>
     private async Task<bool> WaitForShokoAsync(CancellationToken ct)
     {
+        var runWaitsBefore = Volatile.Read(ref _runWaits);
         try
         {
             var startup = _startup.Value;
@@ -243,7 +247,8 @@ public sealed class ReconcileWorker(
             StopAfterStartupFailure(type, $"Waiting for Shoko to start failed ({type}), so the plugin does not run. Shoko's log has the details.");
             return false;
         }
-        Update(s => s.LastStatus == WorkerStatus.Waiting ? s with { LastStatus = null } : s);
+        // Clear only this wait's own status: a run that found Shoko not ready meanwhile keeps its "waiting".
+        Update(s => s.LastStatus == WorkerStatus.Waiting && Volatile.Read(ref _runWaits) == runWaitsBefore ? s with { LastStatus = null } : s);
         return true;
     }
 
@@ -251,6 +256,7 @@ public sealed class ReconcileWorker(
     private void StopAfterStartupFailure(string exceptionType, string error)
     {
         Finish(null, WorkerStatus.ErrorPrefix + exceptionType, error, failed: true, endsRun: false);
+        Update(s => s with { StartupFailed = true });
         lock (_gate)
         {
             _pending.Clear();
@@ -457,6 +463,7 @@ public sealed class ReconcileWorker(
             catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
             {
                 // Not a failure: Shoko is still starting. The caller decides whether to retry.
+                Interlocked.Increment(ref _runWaits);
                 Update(s => s with
                 {
                     LastStatus = WorkerStatus.Waiting, LastError = null, RunStartedAt = null, ActiveApply = null, ActiveSource = null,
@@ -542,6 +549,7 @@ public sealed class ReconcileWorker(
 /// <c>PollMinutes</c> only applies after a restart.
 /// </param>
 /// <param name="LastPlexFailure">The kind of Plex failure that ended the last attempt; <c>null</c> when it ended any other way.</param>
+/// <param name="StartupFailed">Shoko reported that its start-up failed: no run can start until Shoko is restarted, and healthz says so.</param>
 public sealed record WorkerStatus(
     RunResult? LastRun,
     DateTimeOffset? LastRunAt,
@@ -556,7 +564,8 @@ public sealed record WorkerStatus(
     string? ActiveSource = null,
     int QueuedRequests = 0,
     int? EffectivePollMinutes = null,
-    PlexFailureKind? LastPlexFailure = null)
+    PlexFailureKind? LastPlexFailure = null,
+    bool StartupFailed = false)
 {
     /// <summary>The <see cref="LastStatus"/> of an attempt skipped because Plex is not set up yet.</summary>
     public const string NotConfigured = "not_configured";

@@ -1134,6 +1134,26 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task HealthzIsUnavailableOnceShokoFailedToStart()
+    {
+        _worker.Update(s => s with
+        {
+            LoopRunning = true,
+            Heartbeat = DateTimeOffset.UtcNow,
+            ConsecutiveFailures = 1,
+            LastStatus = "error:StartupFailedException",
+            StartupFailed = true,
+        });
+
+        var response = await _client.GetAsync("/pxar/healthz", Ct);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        var body = await Json(response);
+        Assert.Equal("Shoko failed to start; the plugin does not run", body.GetProperty("unhealthy").GetString());
+        Assert.Equal("ok", body.GetProperty("loop").GetString());
+    }
+
+    [Fact]
     public async Task HealthzIsUnavailableAfterThreeFailedRuns()
     {
         _worker.Update(s => s with
