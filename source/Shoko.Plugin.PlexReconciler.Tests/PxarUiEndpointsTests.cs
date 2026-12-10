@@ -1883,6 +1883,52 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("Use this address", page);
     }
 
+    private const string UseThisAddress = "<button type=\"submit\" class=\"primary\">Use this address</button>";
+
+    private static string ServerForm(string uri) =>
+        $"<form method=\"post\" action=\"/pxar/link/server\"><input type=\"hidden\" name=\"uri\" value=\"{uri}\">{UseThisAddress}</form>";
+
+    [Fact]
+    public async Task TheServerPickerMarksPlainHttpAddressesAndOffersOnlyLocalOnes()
+    {
+        _oauth.Servers =
+        [
+            new PlexServer("Home",
+            [
+                new PlexServerConnection("http://plex:32400", true),
+                new PlexServerConnection("http://203.0.113.7:32400", false),
+                new PlexServerConnection("https://remote.example:443", false),
+            ]),
+        ];
+
+        var page = await Get("/pxar/link/servers");
+
+        Assert.Contains("<td>local network, <span class=\"warn\">not encrypted</span></td><td>" + ServerForm("http://plex:32400") + "</td>", page);
+        Assert.Contains(
+            "<td>remote, <span class=\"warn\">not encrypted</span></td>"
+            + "<td>Not offered: the Plex token would be sent unencrypted outside the local network. "
+            + "If this address is really wanted, type it into Plex URL in the Shoko settings.</td>",
+            page);
+        Assert.DoesNotContain(ServerForm("http://203.0.113.7:32400"), page);
+        Assert.Contains("<td>remote</td><td>" + ServerForm("https://remote.example:443") + "</td>", page);
+    }
+
+    [Fact]
+    public async Task APlainHttpAddressThatIsNotLocalIsRefusedWithoutBeingContacted()
+    {
+        _oauth.Servers = [new PlexServer("Home", [new PlexServerConnection("http://203.0.113.7:32400", false)])];
+
+        var refused = await Post("/pxar/link/server", ("uri", "http://203.0.113.7:32400"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        var page = await Body(refused);
+        Assert.Contains("is not encrypted and not on the local network", page);
+        Assert.Contains("type it into Plex URL in the Shoko settings", page);
+        Assert.Contains("href=\"/pxar/link/servers\"", page);
+        Assert.Empty(_probe.Probed);
+        Assert.Equal("http://plex:32400", _config.PlexUrl);
+    }
+
     [Fact]
     public async Task AServerAddressIsTestedBeforeItIsSaved()
     {

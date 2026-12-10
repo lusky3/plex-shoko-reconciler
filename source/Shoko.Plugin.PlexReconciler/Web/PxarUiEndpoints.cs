@@ -555,8 +555,12 @@ public static class PxarUiEndpoints
         {
             // Only an address plex.tv lists for this account may receive the account token.
             var servers = await oauth.GetResourcesAsync(config.PlexToken, config.PlexClientIdentifier, ct);
-            if (!servers.Any(s => s.Connections.Any(c => c.Uri == uri)))
+            var listed = servers.SelectMany(s => s.Connections).Where(c => c.Uri == uri).ToList();
+            if (listed.Count == 0)
                 return BadRequest("Unknown server address.", NavPage.Status, RetryLink("/pxar/link/servers", "Back to the server list"));
+            // The list offers no button for such an address; a hand-made post gets the same answer.
+            if (!listed.Any(c => c.CanBePicked))
+                return Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.AddressNotEncrypted(uri));
         }
         catch (PlexException ex)
         {

@@ -158,6 +158,26 @@ public sealed class PlexOAuthClientTests
     }
 
     [Fact]
+    public async Task AConnectionSaysWhetherItsAddressIsPlainHttp()
+    {
+        var (client, _) = Make("""
+            [
+              {"name":"Home","provides":"server","owned":true,"connections":[
+                {"uri":"http://10.0.0.2:32400","local":true},
+                {"uri":"HTTP://203.0.113.7:32400","local":false},
+                {"uri":"https://10-0-0-2.abc.plex.direct:32400","local":true},
+                {"uri":"https://relay.plex.direct:443","local":false}]}
+            ]
+            """);
+
+        var servers = await client.GetResourcesAsync("secret-token", "cid", TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [(true, true), (true, false), (false, true), (false, false)],
+            Assert.Single(servers).Connections.Select(c => (c.PlainHttp, c.Local)));
+    }
+
+    [Fact]
     public async Task ResourcesLeaveOutServersTheAccountDoesNotOwn()
     {
         // The account token goes to whichever server is picked, so a server shared by someone else must not be offered.

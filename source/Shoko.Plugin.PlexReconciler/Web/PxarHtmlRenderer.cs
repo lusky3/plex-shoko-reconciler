@@ -684,6 +684,16 @@ public static class PxarHtmlRenderer
             + Actions(PostButton(ButtonKind.Danger, "/pxar/link/unlink", "Remove the token"), Cancel)),
         NavPage.Status);
 
+    /// <summary>Where an address the pages do not offer can still be set, in the words every page about it uses.</summary>
+    private const string TypeItInSettings = "If this address is really wanted, type it into Plex URL in the Shoko settings.";
+
+    /// <summary>The answer to picking a plain <c>http</c> address that is not on the local network.</summary>
+    public static string AddressNotEncrypted(string uri) => Message(
+        "Address not encrypted",
+        $"{uri} is not encrypted and not on the local network, so the Plex token is not sent to it and the address was not saved. {TypeItInSettings}",
+        NavPage.Status,
+        Link("/pxar/link/servers", "Pick a different address"), BackToStatus);
+
     /// <param name="currentUrl">The saved server address, marked in the list.</param>
     public static string Servers(IReadOnlyList<PlexServer> servers, string currentUrl)
     {
@@ -691,9 +701,11 @@ public static class PxarHtmlRenderer
         {
             s.Name,
             c.Uri == currentUrl ? Markup.Text(c.Uri) + Raw(" <strong>(current)</strong>") : c.Uri,
-            c.Local ? "local network" : "remote",
-            Raw($"<form method=\"post\" action=\"/pxar/link/server\"><input type=\"hidden\" name=\"uri\" value=\"{E(c.Uri)}\">"
-                + "<button type=\"submit\" class=\"primary\">Use this address</button></form>"),
+            Markup.Text(c.Local ? "local network" : "remote") + (c.PlainHttp ? Raw(", ") + Span("warn", "not encrypted") : Raw("")),
+            c.CanBePicked
+                ? Raw($"<form method=\"post\" action=\"/pxar/link/server\"><input type=\"hidden\" name=\"uri\" value=\"{E(c.Uri)}\">"
+                    + "<button type=\"submit\" class=\"primary\">Use this address</button></form>")
+                : $"Not offered: the Plex token would be sent unencrypted outside the local network. {TypeItInSettings}",
         }));
         var body = "<h1>Choose a Plex server</h1>"
             + "<p class=\"note\">Shoko checks that the server answers at the address before saving it.</p>"
