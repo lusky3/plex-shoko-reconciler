@@ -73,8 +73,8 @@ On a published GitHub release, a second job checks the zip files against those s
 The script reads the diff between the base branch and the pull request. `AGENTS.md` section 2 has the exact list of what it blocks; in short, it fails when:
 
 - more test cases were removed than added, unless test removal was allowed by a maintainer's label. It counts xUnit `[Fact]` and `[Theory]` attributes in the test project and vitest `it(` and `test(` cases.
-- an added line skips or focuses a test, or suppresses a warning or a lint rule. This covers C# (`Skip =`, `#pragma warning disable`, `SuppressMessage` and others), MSBuild files (`NoWarn`, changes to `TreatWarningsAsErrors`) and TypeScript (`.skip(`, `.only(`, `@ts-ignore` and others).
-- a dependency version goes down, or a `package.json` version stops being an exact pin.
+- an added line skips or focuses a test, or suppresses a warning or a lint rule. This covers C# (`Skip =`, `#pragma warning disable`, `SuppressMessage` and others), MSBuild files (`NoWarn`, `WarningLevel`, a `Nullable` other than `enable`, analyzers turned off, changes to `TreatWarningsAsErrors`) and TypeScript (`.skip(`, `.only(`, `@ts-ignore` and others).
+- a dependency version goes down, a `package.json` version stops being an exact pin, or a NuGet version floats or is a range.
 - a pull request written by an agent changes a protected path: the workflows, the guardrail script, `renovate.json`, and the gate configuration files listed in `AGENTS.md`. A pull request counts as written by an agent when any commit has a bot author, committer or co-author, or, in CI, when its branch name starts with `claude/`, `renovate/` or `dependabot/` or a bot account opened it. Renovate's own digest and tool version bumps are exempt.
 
 Locally, `pnpm run check` runs lint, typecheck, the vitest tests and then the script against `origin/main`. `pnpm run check:dotnet` runs the .NET build and tests, and `pnpm run check:all` runs both. Set `BASE_REF` to compare with another ref. The script fails if the ref can't be found, so fetch it first.
