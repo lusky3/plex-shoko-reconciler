@@ -45,7 +45,7 @@ public sealed record RunProblem(ProblemKind Kind, string Detail)
         var detail = lastError ?? "";
         return lastStatus switch
         {
-            null or WorkerStatus.Ok => None,
+            null or WorkerStatus.Ok or WorkerStatus.Waiting => None,
             WorkerStatus.NotConfigured => new(ProblemKind.NotConfigured, detail),
             WorkerStatus.SnapshotUnavailable => new(ProblemKind.SnapshotUnavailable, detail),
             WorkerStatus.Failed => new(ProblemKind.FailedWrites, detail),

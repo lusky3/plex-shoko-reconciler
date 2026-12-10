@@ -484,6 +484,7 @@ public static class PxarHtmlRenderer
         WorkerStatus.SnapshotUnavailable => Span("bad", "MyList unavailable"),
         WorkerStatus.LedgerUnreadable => Span("bad", "Watch dates held back"),
         WorkerStatus.NotConfigured => Span("warn", "Did not start"),
+        WorkerStatus.Waiting => Span("warn", "Waiting for Shoko to start"),
         _ => Span("bad", "Failed"),
     };
 

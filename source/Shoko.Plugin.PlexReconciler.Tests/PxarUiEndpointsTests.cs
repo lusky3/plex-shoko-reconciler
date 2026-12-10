@@ -1228,6 +1228,16 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task WaitingForShokoIsShownAsWaitingNotAsAFailure()
+    {
+        _worker.Update(s => s with { LoopRunning = true, Heartbeat = Start, LastStatus = WorkerStatus.Waiting });
+        var page = await Get("/pxar");
+        Assert.Contains("Waiting for Shoko to start", page);
+        Assert.DoesNotContain(">Failed</span>", page);
+        Assert.DoesNotContain("unexpected error", page);
+    }
+
+    [Fact]
     public async Task ARunThatDidNotStartNamesTheMissingSettingsWithLinks()
     {
         _config.PlexUrl = "";

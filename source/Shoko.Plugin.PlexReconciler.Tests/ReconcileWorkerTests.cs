@@ -2,6 +2,8 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
+using Shoko.Abstractions.Core.Exceptions;
+using Shoko.Abstractions.Core.Services;
 using Shoko.Abstractions.User;
 using Shoko.Abstractions.User.Enums;
 using Shoko.Abstractions.User.Events;
@@ -87,6 +89,19 @@ public sealed class ReconcileWorkerTests : IDisposable
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private ReconcileWorker Worker() => new(_runner, _settings, _log, _time);
+
+    /// <summary>A Shoko whose start-up finishes when <paramref name="startup"/> does; <c>IsStarted</c> follows it.</summary>
+    private static ISystemService ShokoStarting(TaskCompletionSource startup)
+    {
+        var shoko = new Mock<ISystemService>();
+        shoko.Setup(x => x.IsStarted).Returns(() => startup.Task.IsCompletedSuccessfully);
+        shoko.Setup(x => x.WaitForStartupAsync()).Returns(() => startup.Task);
+        return shoko.Object;
+    }
+
+    private ReconcileWorker WorkerWaitingFor(TaskCompletionSource startup) => new(_runner, _settings, _log, _time, ShokoStarting(startup));
+
+    private static TaskCompletionSource NewStartup() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Completes as soon as the worker's status satisfies <paramref name="condition"/>; no polling, no sleeping.</summary>
     private static async Task Until(ReconcileWorker worker, Func<WorkerStatus, bool> condition)
@@ -300,6 +315,114 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Equal(Start + TimeSpan.FromMinutes(30), worker.Status.NextPollAt);
         Assert.Equal(readsAfterStartup * 2, _h.Plex.Reads);
         await worker.StopAsync(Ct);
+    }
+
+    // ---- waiting for Shoko to start ------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task RunsWaitUntilShokoHasStarted()
+    {
+        _h.Config.PollMinutes = 15;
+        _h.NewWatch(1, 1001, 51, "rk1");
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.True(worker.Status.LoopRunning);
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(["rk1"], true, "plex_webhook")));
+        Assert.Equal(0, _h.Plex.Reads);
+
+        startup.SetResult();
+        var sections = _h.Rules.PlexSections!.Count;
+        await Until(worker, s => s is { QueuedRequests: 0, RunStartedAt: null, LastStatus: "ok" } && _h.Plex.Reads == 2 * sections);
+
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task StartupFailureIsRecordedAndNothingRuns()
+    {
+        _h.Config.PollMinutes = 15;
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        startup.SetException(new StartupFailedException("database is broken", new InvalidOperationException("inner")));
+        await Until(worker, s => s.LastStatus == "error:StartupFailedException");
+
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+        Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error);
+        await worker.StopAsync(Ct);
+        Assert.False(worker.Status.LoopRunning);
+        Assert.Equal(0, _h.Plex.Reads);
+    }
+
+    [Fact]
+    public void WaitingKeepsAnExistingFailureStreak()
+    {
+        var worker = Worker();
+        worker.Update(s => s with { ConsecutiveFailures = 2, LastStatus = "error:PlexException" });
+
+        worker.MarkWaiting();
+
+        Assert.Equal(WorkerStatus.Waiting, worker.Status.LastStatus);
+        Assert.Equal(2, worker.ConsecutiveFailures);
+    }
+
+    [Fact]
+    public async Task AlreadyStartedShokoRunsAtOnce()
+    {
+        _h.Config.PollMinutes = 15;
+        _h.NewWatch();
+        var startup = NewStartup();
+        startup.SetResult();
+        var seen = new List<string?>();
+        var worker = WorkerWaitingFor(startup);
+        worker.StatusChanged += s => { lock (seen) seen.Add(s.LastStatus); };
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s is { LoopRunning: true, LastStatus: "ok" });
+
+        lock (seen)
+            Assert.DoesNotContain(WorkerStatus.Waiting, seen);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task StopWhileWaitingExitsCleanly()
+    {
+        _h.Config.PollMinutes = 15;
+        var worker = WorkerWaitingFor(NewStartup());
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        await worker.StopAsync(Ct);
+
+        Assert.False(worker.Status.LoopRunning);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+    }
+
+    [Fact]
+    public async Task ScheduledRunWaitsForStartup()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+
+        var run = worker.RunAndRecordAsync(true, RunScope.Full, "scheduled", Ct);
+        await Task.Delay(50, Ct);
+        Assert.False(run.IsCompleted);
+        Assert.Equal(0, _h.Plex.Reads);
+
+        startup.SetResult();
+        await run.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.True(_h.Plex.Reads > 0);
+        Assert.Equal(WorkerStatus.Ok, worker.Status.LastStatus);
     }
 
     [Fact]
