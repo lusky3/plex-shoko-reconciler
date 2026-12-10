@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,6 +23,12 @@ public static class PxarAdminSession
         services.AddAuthorizationCore(options =>
             options.AddPolicy(PolicyName, policy => policy.AddRequirements(new AdminOrSessionRequirement())));
         services.AddSingleton<IAuthorizationHandler, AdminOrSessionHandler>();
+        // A scheme of the plugin's own, named by the page routes alone. Shoko's schemes and defaults are untouched.
+        services.Configure<AuthenticationOptions>(options =>
+        {
+            if (!options.SchemeMap.ContainsKey(PxarPageRefusal.SchemeName))
+                options.AddScheme<PxarPageRefusal>(PxarPageRefusal.SchemeName, displayName: null);
+        });
         return services;
     }
 

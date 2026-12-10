@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -51,20 +52,17 @@ public static class PxarUiEndpoints
         ArgumentNullException.ThrowIfNull(routes);
         // The anonymous sign-in for the iframe, which carries no credentials (see PxarSessionEndpoints).
         routes.MapPxarSessionEndpoints();
-        var ui = routes.MapGroup("/pxar").RequireAuthorization(PxarAdminSession.PolicyName);
+        // The policy is the same as on the JSON routes and is checked by the authorization middleware. The scheme
+        // only words the refusal for a browser (see PxarPageRefusal); it lets nobody in.
+        var ui = routes.MapGroup("/pxar").RequireAuthorization(
+            new AuthorizeAttribute(PxarAdminSession.PolicyName) { AuthenticationSchemes = PxarPageRefusal.SchemeName });
         ui.AddEndpointFilter(async (ctx, next) =>
         {
-            var headers = ctx.HttpContext.Response.Headers;
-            headers.ContentSecurityPolicy = ContentSecurityPolicy;
-            headers.XContentTypeOptions = "nosniff";
-            headers.CacheControl = "no-store";
-            headers["Referrer-Policy"] = ReferrerPolicy;
+            SetPageHeaders(ctx.HttpContext.Response);
             return await next(ctx);
         });
         // POSTs come from a form inside the embedded iframe: refuse any that another site initiated.
-        var post = ui.MapGroup("").RequireSameOrigin(() => Html(
-            StatusCodes.Status403Forbidden,
-            PxarHtmlRenderer.Message("Forbidden", "Cross-origin request refused.", NavPage.Status)));
+        var post = ui.MapGroup("").RequireSameOrigin(CrossOriginRefused);
 
         ui.MapGet("", Status);
         ui.MapGet("/run/apply", ApplyConfirm);
@@ -90,6 +88,39 @@ public static class PxarUiEndpoints
         ui.MapGet("/link/unlink", LinkUnlinkConfirm);
         post.MapPost("/link/unlink", LinkUnlink);
         return routes;
+    }
+
+    /// <summary>The headers every answer of the admin pages carries.</summary>
+    internal static void SetPageHeaders(HttpResponse response)
+    {
+        var headers = response.Headers;
+        headers.ContentSecurityPolicy = ContentSecurityPolicy;
+        headers.XContentTypeOptions = "nosniff";
+        headers.CacheControl = "no-store";
+        headers["Referrer-Policy"] = ReferrerPolicy;
+    }
+
+    private static IResult CrossOriginRefused() => Html(
+        StatusCodes.Status403Forbidden,
+        PxarHtmlRenderer.Message("Forbidden", "Cross-origin request refused.", NavPage.Status));
+
+    /// <summary>
+    /// The plugin's own answer to a page request the admin policy has refused, or <c>null</c> when the caller keeps
+    /// Shoko's bare refusal. Only a caller whose <c>Accept</c> header names <c>text/html</c> gets one: a GET goes to
+    /// the sign-in page, and a POST is told that nothing was saved. A cross-site POST gets the cross-site refusal
+    /// first, as it would with a session. Nothing here depends on whether the caller ever had a session.
+    /// </summary>
+    internal static IResult? SignedOutAnswer(HttpRequest request)
+    {
+        if (!request.Headers.Accept.Any(value => value?.Contains("text/html", StringComparison.OrdinalIgnoreCase) == true))
+            return null;
+        if (HttpMethods.IsGet(request.Method))
+            return SeeOther(PxarSessionEndpoints.SignInAddress(request.Path));
+        if (!HttpMethods.IsPost(request.Method))
+            return null;
+        return SameOrigin.IsSameOrigin(request)
+            ? Html(StatusCodes.Status401Unauthorized, PxarHtmlRenderer.SessionExpired())
+            : CrossOriginRefused();
     }
 
     private static IResult Html(int status, string html) =>
