@@ -15,10 +15,11 @@ using Shoko.Plugin.PlexReconciler.Storage;
 namespace Shoko.Plugin.PlexReconciler.Web;
 
 /// <summary>
-/// The server-rendered admin pages of SPEC section 8. No JavaScript: every action is a form or a link, and the pages
-/// are served under a CSP that forbids scripts. Every route needs Shoko's Admin policy or the admin session cookie
-/// (<see cref="PxarAdminSession"/>); only the sign-in page itself runs a script. A GET only reads; what
-/// changes state is a POST that must come from Shoko's own origin.
+/// The server-rendered admin pages of SPEC section 8. Every action is a form or a link, and the pages are served under
+/// a CSP that forbids scripts. Two exceptions: the sign-in page (<see cref="PxarSessionEndpoints"/>) and the answer
+/// that shows a new webhook token, whose copy button runs one script allowed by its hash. Every route needs Shoko's
+/// Admin policy or the admin session cookie (<see cref="PxarAdminSession"/>). A GET only reads; what changes state is
+/// a POST that must come from Shoko's own origin.
 /// </summary>
 public static class PxarUiEndpoints
 {
@@ -28,6 +29,13 @@ public static class PxarUiEndpoints
     /// </summary>
     public const string ContentSecurityPolicy =
         "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'";
+
+    /// <summary>
+    /// <see cref="ContentSecurityPolicy"/> plus the hash of <see cref="PxarHtmlRenderer.CopyScript"/>, for the one
+    /// answer that shows a new webhook token. No other script can run there either.
+    /// </summary>
+    public static readonly string TokenAnswerContentSecurityPolicy =
+        ContentSecurityPolicy + "; script-src " + PxarHtmlRenderer.CopyScriptSource;
 
     /// <summary>
     /// Keeps page addresses out of requests to other sites. Not <c>no-referrer</c>: with that policy a browser sends
@@ -223,7 +231,10 @@ public static class PxarUiEndpoints
 
         try
         {
-            return Page(StatusPage(request, settings, worker, reports, rulesForm: null, NewTokenNotice, token));
+            var page = Page(StatusPage(request, settings, worker, reports, rulesForm: null, NewTokenNotice, token));
+            // The only /pxar answer with a script: the copy button, allowed by its hash and nothing else.
+            request.HttpContext.Response.Headers.ContentSecurityPolicy = TokenAnswerContentSecurityPolicy;
+            return page;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

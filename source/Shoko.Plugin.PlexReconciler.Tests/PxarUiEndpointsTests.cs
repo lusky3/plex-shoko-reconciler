@@ -1449,7 +1449,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.OK, r.StatusCode);
         Assert.Null(r.Headers.Location);
         Assert.Contains("no-store", r.Headers.GetValues("Cache-Control").Single());
-        Assert.Equal(Csp, r.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.StartsWith(Csp + "; script-src 'sha256-", r.Headers.GetValues("Content-Security-Policy").Single());
         Assert.Equal("nosniff", r.Headers.GetValues("X-Content-Type-Options").Single());
         Assert.Equal("same-origin", r.Headers.GetValues("Referrer-Policy").Single());
         var token = _config.WebhookToken;
@@ -1457,7 +1457,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.NotEqual(old, token);
         var page = await Body(r);
         Assert.Contains("New webhook token saved. Copy it now; it won&#39;t be shown again.", page);
-        Assert.Contains($"<code>{token}</code>", page);
+        Assert.Contains($"<code id=\"new-token\" class=\"token\">{token}</code>", page);
         Assert.Contains($"<code>http://localhost/pxar/webhook/plex?token={token}</code>", page);
         Assert.Contains($"{{&quot;X-Pxar-Token&quot;: &quot;{token}&quot;}}", page);
         Assert.DoesNotContain("YOUR_WEBHOOK_TOKEN", page);
@@ -1477,9 +1477,47 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
         var page = await Body(await Post("/pxar/webhook-token"));
 
-        Assert.Contains($"<code>{_config.WebhookToken}</code>", page);
+        Assert.Contains($"<code id=\"new-token\" class=\"token\">{_config.WebhookToken}</code>", page);
         Assert.DoesNotContain("http-equiv=\"refresh\"", page);
     }
+
+    private static readonly System.Text.RegularExpressions.Regex InlineScript =
+        new("<script>(.*?)</script>", System.Text.RegularExpressions.RegexOptions.Singleline);
+
+    [Fact]
+    public async Task TheTokenAnswerAllowsOnlyItsOwnCopyScript()
+    {
+        var r = await Post("/pxar/webhook-token");
+        var page = await Body(r);
+        var token = _config.WebhookToken;
+
+        Assert.Contains($"<code id=\"new-token\" class=\"token\">{token}</code>", page);
+        Assert.Contains("<button type=\"button\" data-copy=\"new-token\" hidden>Copy</button>", page);
+        Assert.Contains("<span id=\"new-token-status\" role=\"status\" aria-live=\"polite\"></span>", page);
+        var script = Assert.Single(InlineScript.Matches(page)).Groups[1].Value;
+        Assert.DoesNotContain(token, script);
+        Assert.Contains("navigator.clipboard", script);
+        Assert.Contains("execCommand('copy')", script);
+        var hash = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(script)));
+        Assert.Equal($"{Csp}; script-src 'sha256-{hash}'", r.Headers.GetValues("Content-Security-Policy").Single());
+    }
+
+    [Theory]
+    [InlineData("/pxar")]
+    [InlineData("/pxar/webhook-token")]
+    public async Task OtherPagesCarryNoScriptAndTheUsualPolicy(string path)
+    {
+        var r = await Send(HttpMethod.Get, path);
+        var page = await Body(r);
+
+        Assert.DoesNotContain("<script", page);
+        Assert.DoesNotContain("data-copy", page);
+        Assert.Equal(Csp, r.Headers.GetValues("Content-Security-Policy").Single());
+    }
+
+    [Fact]
+    public void HiddenElementsStayHiddenDespiteButtonStyles() =>
+        Assert.Contains("[hidden]{display:none!important}", PxarStyle.Css);
 
     [Fact]
     public async Task TheTokenConfirmPageChangesNothing()

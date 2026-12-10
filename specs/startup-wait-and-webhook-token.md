@@ -50,8 +50,9 @@ With polling on, the worker queues a run as soon as its hosted service starts. S
    - a note that Tautulli's Test Notifications sends the dialog's own header and data fields, so the header must be filled in there too, and that a test with empty data queues a full apply run.
 2. Confirming posts to `/pxar/webhook-token` (same-origin rule as every `/pxar` POST). The plugin generates 16 random bytes from a cryptographic RNG as 32 lowercase hex characters (the same function as the setting's default), saves it as `WebhookToken` through the plugin settings, and answers 200 with the Status page showing the new token once, in the panel and in the examples. The answer is not a redirect, so the token never appears in a URL; `/pxar` responses are already `Cache-Control: no-store`.
 3. The saved token takes effect on the next request; no restart.
-4. A save that fails validation answers 400 with the message; any other failure is logged (without the token) and answers 500 "See the Shoko log". The old token stays in place.
-5. The existing token is never shown again: no "Reveal". The token never appears in a log line, a report, `/pxar/healthz`, the runs API, a redirect, or any page other than that one answer.
+4. In that answer, a "Copy" button next to the token copies it to the clipboard (the clipboard API on HTTPS or localhost, a select-and-copy fallback on plain HTTP) and says "Copied." in a status line. The button is a small fixed inline script that holds no secret. Only that answer's `Content-Security-Policy` allows it, by its SHA-256 hash; every other `/pxar` page keeps its no-script policy. The button starts `hidden` and the script reveals it, so without scripts there is no dead button. The token text also selects as a whole on one click (`user-select: all`), for copying by hand.
+5. A save that fails validation answers 400 with the message; any other failure is logged (without the token) and answers 500 "See the Shoko log". The old token stays in place.
+6. The existing token is never shown again: no "Reveal". The token never appears in a log line, a report, `/pxar/healthz`, the runs API, a redirect, or any page other than that one answer.
 
 ### Acceptance criteria
 
@@ -61,3 +62,4 @@ With polling on, the worker queues a run as soon as its hosted service starts. S
 10. The token appears in no captured log line, no report file, no `/pxar/healthz` or runs API body, and no `Location` header.
 11. With an empty token the panel says the webhook is disabled.
 12. README and SPEC.md describe the waiting state and the token panel, and README "Triggers and API" has the Tautulli test-dialog note.
+13. The token answer has a hidden "Copy" button for the new token and one inline script; its `Content-Security-Policy` is the usual `/pxar` policy plus `script-src` with that script's SHA-256 hash, and the script contains no token. Every other `/pxar` page has no script and the usual policy.

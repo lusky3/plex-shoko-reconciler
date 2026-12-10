@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
@@ -338,7 +339,12 @@ public static class PxarHtmlRenderer
         else
             sb.Append("<p class=\"warn\">Webhook disabled. <code>/pxar/trigger</code> accepts only a Shoko admin API key.</p>");
         if (!string.IsNullOrEmpty(v.NewWebhookToken))
-            sb.Append($"<p>New token: <code>{E(v.NewWebhookToken)}</code></p>");
+        {
+            sb.Append($"<p>New token: <code id=\"new-token\" class=\"token\">{E(v.NewWebhookToken)}</code> "
+                + "<button type=\"button\" data-copy=\"new-token\" hidden>Copy</button> "
+                + "<span id=\"new-token-status\" role=\"status\" aria-live=\"polite\"></span></p>");
+            sb.Append($"<script>{CopyScript}</script>");
+        }
         sb.Append(Actions(Link("/pxar/webhook-token", "Generate new token")));
 
         var token = string.IsNullOrEmpty(v.NewWebhookToken) ? TokenPlaceholder : v.NewWebhookToken;
@@ -355,6 +361,45 @@ public static class PxarHtmlRenderer
             + "Use the address Plex and Tautulli reach Shoko on if it differs from this one.</p>");
         return sb.ToString();
     }
+
+    /// <summary>
+    /// Reveals each <c>button[data-copy]</c> and copies the text of the element it names. The clipboard API needs HTTPS
+    /// or localhost; on plain HTTP the script selects the text and asks the browser to copy it. It holds no secret: it
+    /// reads the token from the page. Only the answer that shows a new token runs it, allowed by
+    /// <see cref="CopyScriptSource"/> in that answer's policy.
+    /// </summary>
+    public const string CopyScript = """
+        (function () {
+          document.querySelectorAll('button[data-copy]').forEach(function (button) {
+            var source = document.getElementById(button.dataset.copy);
+            var status = document.getElementById(button.dataset.copy + '-status');
+            if (!source) { return; }
+            function say(text) { if (status) { status.textContent = text; } }
+            function selectAndCopy() {
+              var range = document.createRange();
+              range.selectNodeContents(source);
+              var selection = window.getSelection();
+              selection.removeAllRanges();
+              selection.addRange(range);
+              var copied = false;
+              try { copied = document.execCommand('copy'); } catch (e) { copied = false; }
+              say(copied ? 'Copied.' : 'Selected. Press Ctrl+C to copy.');
+            }
+            button.hidden = false;
+            button.addEventListener('click', function () {
+              if (navigator.clipboard && window.isSecureContext) {
+                navigator.clipboard.writeText(source.textContent).then(function () { say('Copied.'); }, selectAndCopy);
+              } else {
+                selectAndCopy();
+              }
+            });
+          });
+        })();
+        """;
+
+    /// <summary>The <c>script-src</c> source that allows <see cref="CopyScript"/> and no other script.</summary>
+    public static readonly string CopyScriptSource =
+        "'sha256-" + Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(CopyScript))) + "'";
 
     /// <summary>Asks before replacing the webhook token, since the old one stops working at once.</summary>
     public static string WebhookTokenConfirm() => Message(
