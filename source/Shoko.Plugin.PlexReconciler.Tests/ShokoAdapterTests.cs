@@ -142,6 +142,69 @@ public sealed class ShokoAdapterTests
         Assert.IsType<ShokoNotReadyException>(failure);
     }
 
+    // Without this the run ended as error:InvalidOperationException with no report, unlike a failed MyList read.
+    [Fact]
+    public async Task VideoListFailureBecomesShokoException()
+    {
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetAllVideos()).Throws(new InvalidOperationException("boom at /secret/path"));
+
+        var failure = await Assert.ThrowsAsync<ShokoException>(() => Reader(Mylist(), videos).ReadAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Shoko's videos could not be listed (InvalidOperationException)", failure.Message);
+        Assert.IsType<InvalidOperationException>(failure.InnerException);
+    }
+
+    [Fact]
+    public async Task AVideoThatCannotBeReadWhileListingBecomesShokoException()
+    {
+        var broken = Video(1, "/shoko/a/e1.mkv");
+        broken.SetupGet(v => v.CrossReferences).Throws(new NullReferenceException());
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetAllVideos()).Returns([broken.Object]);
+
+        var failure = await Assert.ThrowsAsync<ShokoException>(() => Reader(Mylist(), videos).ReadAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Shoko's videos could not be listed (NullReferenceException)", failure.Message);
+    }
+
+    [Fact]
+    public async Task ACancellationWhileListingVideosStaysACancellation()
+    {
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetAllVideos()).Throws(new OperationCanceledException());
+
+        var failure = await Record.ExceptionAsync(() => Reader(Mylist(), videos).ReadAsync(TestContext.Current.CancellationToken));
+
+        Assert.IsType<OperationCanceledException>(failure);
+    }
+
+    // What the worker and the Status page then see: a run that ended with a report, not one that threw.
+    [Fact]
+    public async Task AVideoListFailureEndsTheRunWithSnapshotUnavailableAndAReport()
+    {
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetAllVideos()).Throws(new InvalidOperationException("boom"));
+        using var h = new RunnerHarness();
+        using var ledger = new Storage.LedgerStore(h.LedgerPath + ".reader");
+        var runner = new Runtime.ReconcileRunner(
+            h.Plex,
+            Reader(Mylist(), videos),
+            h.Shoko,
+            ledger,
+            new Storage.ReportWriter(h.ReportsPath),
+            h.Settings,
+            h.Clock,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Runtime.ReconcileRunner>.Instance);
+
+        var result = await runner.RunAsync(apply: true, ct: TestContext.Current.CancellationToken);
+
+        Assert.Equal(Domain.SnapshotState.Unavailable, result.Snapshot);
+        Assert.Equal("Shoko's videos could not be listed (InvalidOperationException)", result.Detail);
+        Assert.True(File.Exists(result.ReportPath));
+        Assert.Equal(0, h.Plex.Reads);
+    }
+
     [Fact]
     public void UnrecognisedReleaseHasNoFid()
     {

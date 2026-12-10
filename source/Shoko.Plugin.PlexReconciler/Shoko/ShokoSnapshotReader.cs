@@ -54,6 +54,12 @@ public sealed class ShokoSnapshotReader(
         {
             throw new ShokoNotReadyException("Shoko is still starting", ex);
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Reported like a failed MyList read, so the run ends with a report. Only the type is named: Shoko's
+            // own message may hold a path.
+            throw new ShokoException($"Shoko's videos could not be listed ({ex.GetType().Name})", ex);
+        }
         return new ShokoSnapshot(files, new MyListIndex(entries.Select(ToSnapshotEntry)), fetchedAt, fresh);
     }
 
