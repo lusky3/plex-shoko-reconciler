@@ -55,15 +55,42 @@ public sealed class PlexLinkServiceTests
 
         public Task<IReadOnlyList<PlexServer>> GetResourcesAsync(string token, string clientId, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<PlexServer>>([]);
+
+        /// <summary>Every token plex.tv was asked to sign out, with the client identifier that was sent.</summary>
+        public List<(string Token, string ClientId)> SignOuts { get; } = [];
+
+        /// <summary>When set, the sign-out fails with it.</summary>
+        public Exception? SignOutThrow { get; set; }
+
+        /// <summary>Runs when a sign-out arrives, so a test can see what was already saved by then.</summary>
+        public Action? OnSignOut { get; set; }
+
+        /// <summary>When set, a sign-out waits here before answering.</summary>
+        public Task? HoldSignOut { get; set; }
+
+        /// <summary>The cancellation each sign-out was given.</summary>
+        public List<CancellationToken> SignOutCancellation { get; } = [];
+
+        public async Task SignOutAsync(string token, string clientId, CancellationToken ct = default)
+        {
+            SignOuts.Add((token, clientId));
+            SignOutCancellation.Add(ct);
+            OnSignOut?.Invoke();
+            if (HoldSignOut is { } hold)
+                await hold.WaitAsync(ct);
+            if (SignOutThrow is { } failure)
+                throw failure;
+        }
     }
 
+    private readonly CapturingLogger<PlexLinkService> _log = new();
     private readonly PlexReconcilerConfig _config = new() { PlexClientIdentifier = "client-1" };
     private readonly ReconcileRules _rules = new() { PlexSections = [4, 7] };
     private readonly FakeOAuth _oauth = new();
     private readonly FakeTimeProvider _time = new(Start);
     private readonly PlexLinkService _link;
 
-    public PlexLinkServiceTests() => _link = new PlexLinkService(new FakeSettings(_config, _rules), _oauth, _time);
+    public PlexLinkServiceTests() => _link = new PlexLinkService(new FakeSettings(_config, _rules), _oauth, _time, _log);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -319,7 +346,7 @@ public sealed class PlexLinkServiceTests
         _config.PlexToken = "linked-token";
         var pending = await _link.StartAsync(Ct);
 
-        _link.Unlink();
+        await _link.UnlinkAsync();
 
         Assert.Equal("", _config.PlexToken);
         Assert.False(_link.IsLinked);
@@ -329,12 +356,12 @@ public sealed class PlexLinkServiceTests
 
     // The saved address belongs to the linked account: the next account's token must not be sent to it.
     [Fact]
-    public void UnlinkClearsTheServerAddressAndKeepsTheLibraries()
+    public async Task UnlinkClearsTheServerAddressAndKeepsTheLibraries()
     {
         _config.PlexToken = "linked-token";
         _config.PlexUrl = "http://plex:32400";
 
-        _link.Unlink();
+        await _link.UnlinkAsync();
 
         Assert.Equal("", _config.PlexToken);
         Assert.Equal("", _config.PlexUrl);
@@ -390,7 +417,7 @@ public sealed class PlexLinkServiceTests
         _oauth.Approved[pending.PinId] = "plex-auth-token";
         await _link.CompleteAsync(pending.PinId, Ct);
 
-        _link.Unlink();
+        await _link.UnlinkAsync();
 
         Assert.Equal(PlexLinkState.UnknownPin, await _link.CompleteAsync(pending.PinId, Ct));
         Assert.Equal("", _config.PlexToken);
@@ -405,7 +432,7 @@ public sealed class PlexLinkServiceTests
         _oauth.HoldPoll = release.Task;
 
         var completing = _link.CompleteAsync(pending.PinId, Ct);
-        _link.Unlink();
+        await _link.UnlinkAsync();
         release.SetResult();
 
         Assert.Equal(PlexLinkState.UnknownPin, await completing);
@@ -427,6 +454,7 @@ public sealed class PlexLinkServiceTests
         Assert.Equal([PlexLinkState.Linked, PlexLinkState.Linked], await Task.WhenAll(first, second));
         Assert.Equal("plex-auth-token", _config.PlexToken);
         Assert.Null(_link.Pending);
+        Assert.Empty(_oauth.SignOuts);
     }
 
     [Fact]
@@ -448,9 +476,236 @@ public sealed class PlexLinkServiceTests
         var pending = await link.StartAsync(Ct);
         settings.UpdateThrow = new IOException("disk is read-only");
 
-        Assert.Throws<IOException>(link.Unlink);
+        await Assert.ThrowsAsync<IOException>(link.UnlinkAsync);
 
         Assert.Equal(pending, link.Pending);
         Assert.Equal(PlexLinkState.Pending, link.Peek(pending.PinId));
+    }
+
+    // ---- signing a removed token out at plex.tv (G-X1) ------------------------------------------------------
+
+    [Fact]
+    public async Task UnlinkSavesFirstAndThenSignsTheOldTokenOut()
+    {
+        _config.PlexToken = "linked-token";
+        _config.PlexUrl = "http://plex:32400";
+        (string Token, string Url)? savedWhenPlexWasAsked = null;
+        _oauth.OnSignOut = () => savedWhenPlexWasAsked = (_config.PlexToken, _config.PlexUrl);
+
+        Assert.Equal(PlexSignOut.SignedOut, await _link.UnlinkAsync());
+
+        Assert.Equal([("linked-token", "client-1")], _oauth.SignOuts);
+        Assert.Equal(("", ""), savedWhenPlexWasAsked);
+        Assert.Empty(_log.Entries);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    public async Task AnUnlinkWithNoTokenStoredAsksPlexNothing(string stored)
+    {
+        _config.PlexToken = stored;
+        _config.PlexUrl = "http://typed:32400";
+
+        Assert.Equal(PlexSignOut.NothingStored, await _link.UnlinkAsync());
+
+        Assert.Empty(_oauth.SignOuts);
+        Assert.Equal("", _config.PlexUrl);
+    }
+
+    public static TheoryData<Exception> SignOutFailures => new()
+    {
+        new PlexException("plex.tv DELETE api/v2/users/signout failed for linked-token"),
+        new TaskCanceledException("gave up on linked-token"),
+        new InvalidOperationException("linked-token"),
+    };
+
+    [Theory]
+    [MemberData(nameof(SignOutFailures))]
+    public async Task AnUnlinkWhoseSignOutFailsStillUnlinksAndLogsTheFailureByTypeOnly(Exception failure)
+    {
+        _config.PlexToken = "linked-token";
+        _config.PlexUrl = "http://plex:32400";
+        var pending = await _link.StartAsync(Ct);
+        _oauth.SignOutThrow = failure;
+
+        Assert.Equal(PlexSignOut.Failed, await _link.UnlinkAsync());
+
+        Assert.Equal(("", ""), (_config.PlexToken, _config.PlexUrl));
+        Assert.False(_link.IsLinked);
+        Assert.Null(_link.Pending);
+        Assert.Equal(PlexLinkState.UnknownPin, _link.Peek(pending.PinId));
+        var (level, message) = Assert.Single(_log.Entries);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Warning, level);
+        Assert.Contains(failure.GetType().Name, message);
+        Assert.Contains("Shoko Plex Reconciler", message);
+        Assert.DoesNotContain("linked-token", message);
+        Assert.DoesNotContain("gave up", message);
+    }
+
+    [Fact]
+    public async Task AnUnlinkThatCannotBeSavedMakesNoPlexCall()
+    {
+        _config.PlexToken = "linked-token";
+        var settings = new FakeSettings(_config, _rules) { UpdateThrow = new IOException("disk is read-only") };
+        var link = new PlexLinkService(settings, _oauth, _time, _log);
+
+        await Assert.ThrowsAsync<IOException>(link.UnlinkAsync);
+
+        Assert.Equal("linked-token", _config.PlexToken);
+        Assert.Empty(_oauth.SignOuts);
+        Assert.Empty(_log.Entries);
+    }
+
+    // The settings lock is not held while plex.tv is asked: everything else the service does keeps working.
+    [Fact]
+    public async Task TheLinkStaysUsableWhileASignOutWaitsForPlex()
+    {
+        _config.PlexToken = "linked-token";
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _oauth.HoldSignOut = release.Task;
+
+        var unlinking = _link.UnlinkAsync();
+        Assert.False(unlinking.IsCompleted);
+        Assert.Equal("", _config.PlexToken);
+        var pending = await Task.Run(() => _link.StartAsync(Ct), Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.Equal(pending, await Task.Run(() => _link.Pending, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        release.SetResult();
+
+        Assert.Equal(PlexSignOut.SignedOut, await unlinking);
+        Assert.Equal(pending, _link.Pending);
+    }
+
+    // The local change is already saved: a caller that went away must not leave the token working at plex.tv.
+    [Fact]
+    public async Task ASignOutIsNotTiedToTheCallersCancellation()
+    {
+        _config.PlexToken = "first-account-token";
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "second-account-token";
+        using var caller = new CancellationTokenSource();
+
+        await _link.CompleteAsync(pending.PinId, caller.Token);
+
+        Assert.False(Assert.Single(_oauth.SignOutCancellation).CanBeCanceled);
+    }
+
+    [Fact]
+    public async Task ATokenReplacedByANewLinkIsSignedOutAfterTheNewOneIsStored()
+    {
+        _config.PlexToken = "first-account-token";
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "second-account-token";
+        string? storedWhenPlexWasAsked = null;
+        _oauth.OnSignOut = () => storedWhenPlexWasAsked = _config.PlexToken;
+
+        Assert.Equal(PlexLinkState.Linked, await _link.CompleteAsync(pending.PinId, Ct));
+
+        Assert.Equal([("first-account-token", "client-1")], _oauth.SignOuts);
+        Assert.Equal("second-account-token", storedWhenPlexWasAsked);
+        Assert.Equal("second-account-token", _config.PlexToken);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("plex-auth-token")]
+    public async Task ALinkThatReplacesNoOtherTokenSignsNothingOut(string stored)
+    {
+        _config.PlexToken = stored;
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "plex-auth-token";
+
+        Assert.Equal(PlexLinkState.Linked, await _link.CompleteAsync(pending.PinId, Ct));
+        Assert.Equal(PlexLinkState.Linked, await _link.CompleteAsync(pending.PinId, Ct));
+
+        Assert.Empty(_oauth.SignOuts);
+    }
+
+    [Theory]
+    [MemberData(nameof(SignOutFailures))]
+    public async Task ALinkWhoseOldTokenCannotBeSignedOutIsStillLinked(Exception failure)
+    {
+        _config.PlexToken = "linked-token";
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "second-account-token";
+        _oauth.SignOutThrow = failure;
+
+        Assert.Equal(PlexLinkState.Linked, await _link.CompleteAsync(pending.PinId, Ct));
+
+        Assert.Equal("second-account-token", _config.PlexToken);
+        Assert.Equal(PlexLinkState.Linked, _link.Peek(pending.PinId));
+        var (_, message) = Assert.Single(_log.Entries);
+        Assert.Contains(failure.GetType().Name, message);
+        Assert.DoesNotContain("linked-token", message);
+        Assert.DoesNotContain("second-account-token", message);
+    }
+
+    // An approved token is a working account token even when nobody is waiting for it any more.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnApprovedTokenWhosePinWasSupersededIsSignedOut(bool supersededByUnlink)
+    {
+        _config.PlexToken = "linked-token";
+        var first = await _link.StartAsync(Ct);
+        _oauth.Approved[first.PinId] = "superseded-token";
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _oauth.HoldPoll = release.Task;
+
+        var completing = _link.CompleteAsync(first.PinId, Ct);
+        if (supersededByUnlink)
+            await _link.UnlinkAsync();
+        else
+            await _link.StartAsync(Ct);
+        _oauth.SignOuts.Clear();
+        release.SetResult();
+
+        Assert.Equal(PlexLinkState.UnknownPin, await completing);
+        Assert.Equal([("superseded-token", "client-1")], _oauth.SignOuts);
+        Assert.Equal(supersededByUnlink ? "" : "linked-token", _config.PlexToken);
+    }
+
+    [Fact]
+    public async Task ASupersededTokenThatCannotBeSignedOutIsStillRefused()
+    {
+        var first = await _link.StartAsync(Ct);
+        _oauth.Approved[first.PinId] = "superseded-token";
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _oauth.HoldPoll = release.Task;
+        _oauth.SignOutThrow = new PlexException("plex.tv DELETE failed for superseded-token");
+
+        var completing = _link.CompleteAsync(first.PinId, Ct);
+        var second = await _link.StartAsync(Ct);
+        release.SetResult();
+
+        Assert.Equal(PlexLinkState.UnknownPin, await completing);
+        Assert.Equal("", _config.PlexToken);
+        Assert.Equal(second, _link.Pending);
+        Assert.DoesNotContain(_log.Entries, e => e.Message.Contains("superseded-token", StringComparison.Ordinal));
+        Assert.Contains(_log.Entries, e => e.Message.Contains("PlexException", StringComparison.Ordinal));
+    }
+
+    // A second completion of a PIN that was linked just before a new link was started carries the token in use.
+    [Fact]
+    public async Task ALateCompletionCarryingTheStoredTokenDoesNotSignItOut()
+    {
+        var first = await _link.StartAsync(Ct);
+        _oauth.Approved[first.PinId] = "plex-auth-token";
+        var releaseEarly = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        _oauth.HoldPoll = releaseEarly.Task;
+        var early = _link.CompleteAsync(first.PinId, Ct);
+        _oauth.HoldPoll = releaseLate.Task;
+        var late = _link.CompleteAsync(first.PinId, Ct);
+        _oauth.HoldPoll = null;
+        releaseEarly.SetResult();
+        Assert.Equal(PlexLinkState.Linked, await early);
+        await _link.StartAsync(Ct);
+        releaseLate.SetResult();
+
+        Assert.Equal(PlexLinkState.UnknownPin, await late);
+        Assert.Empty(_oauth.SignOuts);
+        Assert.Equal("plex-auth-token", _config.PlexToken);
     }
 }

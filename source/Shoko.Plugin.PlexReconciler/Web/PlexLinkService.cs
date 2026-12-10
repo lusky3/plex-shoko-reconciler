@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Plex;
 
@@ -24,13 +26,30 @@ public enum PlexLinkState
     Expired,
 }
 
+/// <summary>What happened at plex.tv to a token that was removed here.</summary>
+public enum PlexSignOut
+{
+    /// <summary>No token was stored, so there was nothing to sign out.</summary>
+    NothingStored,
+
+    /// <summary>plex.tv signed the token out, or already refused it.</summary>
+    SignedOut,
+
+    /// <summary>plex.tv could not be asked or refused: the token may still work until its device is removed by hand.</summary>
+    Failed,
+}
+
 /// <summary>
 /// The Plex account link (SPEC section 6): one pending PIN at a time, kept on the server. Only that PIN can be
 /// completed, so a caller cannot make the server store the token of a PIN somebody else created and approved.
+/// A token the link no longer wants is also signed out at plex.tv, after the local change and without failing it.
 /// A singleton shared by the JSON routes and the admin pages; safe to call from any thread.
 /// </summary>
-public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClient oauth, TimeProvider clock)
+public sealed class PlexLinkService(
+    IReconcileSettings settings, IPlexOAuthClient oauth, TimeProvider clock, ILogger<PlexLinkService>? logger = null)
 {
+    private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
+
     /// <summary>How long a started PIN stays pending here: long enough for an admin to approve it on plex.tv.</summary>
     public static readonly TimeSpan PinLifetime = TimeSpan.FromMinutes(30);
 
@@ -151,24 +170,67 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
         if (string.IsNullOrEmpty(token))
             return PlexLinkState.Pending;
 
+        // The token this completion leaves without a use, if any. It is signed out after the lock is released.
+        string unwanted;
+        PlexLinkState state;
         lock (_gate)
         {
             if (_linkedPinId == pinId)
                 return PlexLinkState.Linked;
-            // The link was restarted or removed while plex.tv answered: that token is no longer wanted.
             if (_pending?.PinId != pinId)
-                return PlexLinkState.UnknownPin;
-            settings.Update(c =>
             {
-                // The saved address belongs to the account that was linked before: another account's token must
-                // not be sent to it. A first link keeps an address typed in the settings.
-                if (!string.IsNullOrEmpty(c.PlexToken) && !string.Equals(c.PlexToken, token, StringComparison.Ordinal))
-                    c.PlexUrl = "";
-                c.PlexToken = token;
-            });
-            _pending = null;
-            _linkedPinId = pinId;
-            return PlexLinkState.Linked;
+                // The link was restarted or removed while plex.tv answered: that token is no longer wanted. It is
+                // a working account token all the same, so it is signed out, unless it is the one in use: a second
+                // completion of a PIN that was linked just before a new link was started carries the stored token.
+                unwanted = string.Equals(settings.Current.PlexToken, token, StringComparison.Ordinal) ? "" : token;
+                state = PlexLinkState.UnknownPin;
+            }
+            else
+            {
+                var replaced = "";
+                settings.Update(c =>
+                {
+                    // The saved address belongs to the account that was linked before: another account's token must
+                    // not be sent to it. A first link keeps an address typed in the settings.
+                    if (!string.IsNullOrEmpty(c.PlexToken) && !string.Equals(c.PlexToken, token, StringComparison.Ordinal))
+                    {
+                        replaced = c.PlexToken;
+                        c.PlexUrl = "";
+                    }
+                    c.PlexToken = token;
+                });
+                _pending = null;
+                _linkedPinId = pinId;
+                unwanted = replaced;
+                state = PlexLinkState.Linked;
+            }
+        }
+        await SignOutAsync(unwanted, clientId).ConfigureAwait(false);
+        return state;
+    }
+
+    /// <summary>
+    /// Signs a token that was just removed here out at plex.tv, so a copy of it stops working. Best effort: it never
+    /// throws, and a failure is logged by its type alone, because the text of a failure may quote the request. Call
+    /// it without <see cref="_gate"/> held: it waits for plex.tv. The caller's cancellation is not passed on. The
+    /// local change is already saved, and a browser that went away must not leave the token working; the plex.tv
+    /// client's own timeout ends the wait.
+    /// </summary>
+    private async Task<PlexSignOut> SignOutAsync(string token, string clientId)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+            return PlexSignOut.NothingStored;
+        try
+        {
+            await oauth.SignOutAsync(token, clientId, CancellationToken.None).ConfigureAwait(false);
+            return PlexSignOut.SignedOut;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                "The removed Plex token could not be signed out at plex.tv ({Type}). Remove the \"{Product}\" device in the Plex account's authorised devices.",
+                ex.GetType().Name, PlexOAuthClient.Product);
+            return PlexSignOut.Failed;
         }
     }
 
@@ -190,15 +252,21 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
 
     /// <summary>
     /// Removes the stored Plex token and the server address that belongs to it, and forgets any pending PIN. The
-    /// library choices are kept.
+    /// library choices are kept. The removed token is then signed out at plex.tv; the result says how that went, and
+    /// the unlink stands either way.
     /// </summary>
-    public void Unlink()
+    /// <exception cref="Exception">The settings could not be saved: nothing has changed and plex.tv was not called.</exception>
+    public async Task<PlexSignOut> UnlinkAsync()
     {
+        var removed = "";
+        var clientId = "";
         lock (_gate)
         {
             // Save first: if the save throws, nothing has changed, the pending PIN included.
             settings.Update(c =>
             {
+                removed = c.PlexToken;
+                clientId = c.PlexClientIdentifier;
                 c.PlexToken = "";
                 c.PlexUrl = "";
             });
@@ -206,5 +274,6 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
             _linkedPinId = null;
             _expiredPinId = null;
         }
+        return await SignOutAsync(removed, clientId).ConfigureAwait(false);
     }
 }

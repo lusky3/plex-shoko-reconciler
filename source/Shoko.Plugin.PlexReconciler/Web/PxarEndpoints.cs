@@ -51,7 +51,7 @@ public static class PxarEndpoints
         auth.MapPost("/poll", PollAsync);
         auth.MapGet("/poll", PollState);
         auth.MapGet("/resources", ResourcesAsync);
-        auth.MapPost("/unlink", Unlink);
+        auth.MapPost("/unlink", UnlinkAsync);
 
         var api = routes.MapGroup("/pxar/api").RequireAuthorization(PxarAdminSession.PolicyName).AddEndpointFilter(NoStoreAsync);
         api.MapGet("/runs", ApiRuns);
@@ -149,17 +149,22 @@ public static class PxarEndpoints
         }
     }
 
-    private static IResult Unlink([FromServices] PlexLinkService link, [FromServices] ILoggerFactory loggers)
+    /// <summary>
+    /// Removes the link. <c>signedOut</c> is true when the removed token was also signed out at plex.tv; when it is
+    /// false, either no token was stored or plex.tv could not be asked and the device has to be removed by hand.
+    /// </summary>
+    private static async Task<IResult> UnlinkAsync([FromServices] PlexLinkService link, [FromServices] ILoggerFactory loggers)
     {
+        PlexSignOut signOut;
         try
         {
-            link.Unlink();
+            signOut = await link.UnlinkAsync();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return SettingsNotSaved(loggers, ex);
         }
-        return Results.Json(new { linked = false });
+        return Results.Json(new { linked = false, signedOut = signOut == PlexSignOut.SignedOut });
     }
 
     // ---- Plex Pass webhook ---------------------------------------------------------------------------------

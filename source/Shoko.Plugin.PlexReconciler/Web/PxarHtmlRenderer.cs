@@ -702,6 +702,8 @@ public static class PxarHtmlRenderer
     public static string Unlink() => Layout(
         "Unlink Plex",
         Card("<h1>Unlink Plex</h1><p>Remove the stored Plex token and server address? Library choices are kept.</p>"
+            + "<p>The token is also signed out at plex.tv, so a copy of it stops working. A token typed in by hand, "
+            + "for example one copied from a browser, is signed out as well: that browser has to sign in to Plex again.</p>"
             + "<p class=\"note\">Runs cannot start until Plex is linked again.</p>"
             + Actions(PostButton(ButtonKind.Danger, "/pxar/link/unlink", "Remove the token"), Cancel)),
         NavPage.Status);

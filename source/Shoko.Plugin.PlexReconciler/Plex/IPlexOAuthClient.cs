@@ -45,4 +45,11 @@ public interface IPlexOAuthClient
 
     /// <summary>The Plex Media Servers the account owns. Servers shared by other accounts are left out.</summary>
     Task<IReadOnlyList<PlexServer>> GetResourcesAsync(string token, string clientId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Signs <paramref name="token"/> out at plex.tv, so it stops working everywhere. A token plex.tv already
+    /// refuses counts as signed out. The token travels in a header, never in the address.
+    /// </summary>
+    /// <exception cref="PlexException">plex.tv could not be reached or refused the call; the token may still work.</exception>
+    Task SignOutAsync(string token, string clientId, CancellationToken ct = default);
 }

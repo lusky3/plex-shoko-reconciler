@@ -226,6 +226,98 @@ public sealed class PlexOAuthClientTests
         Assert.Equal((PlexFailureKind.TokenRejected, 401), (ex.Kind, ex.StatusCode));
     }
 
+    // ---- sign-out (G-X1) -----------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(HttpStatusCode.NoContent, "")]
+    [InlineData(HttpStatusCode.OK, "")]
+    [InlineData(HttpStatusCode.OK, "not json {")]
+    public async Task SignOutSendsADeleteWithTheTokenInAHeaderAndNothingInTheAddress(HttpStatusCode status, string body)
+    {
+        var (client, handler) = Make(body, status);
+
+        // A stored token may carry a space or a line break around it.
+        await client.SignOutAsync(" secret-token\n", "cid", TestContext.Current.CancellationToken);
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Delete, request.Method);
+        Assert.Equal("https://plex.tv/api/v2/users/signout", request.RequestUri!.ToString());
+        Assert.Equal("", request.RequestUri.Query);
+        Assert.Null(request.Content);
+        Assert.Equal("secret-token", request.Headers.GetValues("X-Plex-Token").Single());
+        Assert.Equal("cid", request.Headers.GetValues("X-Plex-Client-Identifier").Single());
+        Assert.Equal("Shoko Plex Reconciler", request.Headers.GetValues("X-Plex-Product").Single());
+        Assert.Equal("application/json", request.Headers.Accept.ToString());
+    }
+
+    // plex.tv answers 401 for a token it does not accept: there is nothing left to sign out.
+    [Fact]
+    public async Task SignOutOfATokenPlexNoLongerAcceptsIsDone()
+    {
+        var (client, handler) = Make(
+            """{"errors":[{"code":1001,"message":"User could not be authenticated"}]}""", HttpStatusCode.Unauthorized);
+
+        await client.SignOutAsync("secret-token", "cid", TestContext.Current.CancellationToken);
+
+        Assert.Single(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError, 500)]
+    [InlineData(HttpStatusCode.TooManyRequests, 429)]
+    [InlineData(HttpStatusCode.Forbidden, 403)]
+    [InlineData(HttpStatusCode.NotFound, 404)]
+    [InlineData(HttpStatusCode.Found, 302)]
+    public async Task ASignOutPlexRefusesThrowsWithTheStatusAndWithoutTheToken(HttpStatusCode status, int code)
+    {
+        var (client, _) = Make("secret-token", status);
+
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.SignOutAsync("secret-token", "cid", TestContext.Current.CancellationToken));
+
+        Assert.Equal($"plex.tv DELETE api/v2/users/signout failed with HTTP {code}", ex.Message);
+        Assert.Equal(code, ex.StatusCode);
+        Assert.IsNotType<PlexPinExpiredException>(ex);
+    }
+
+    [Fact]
+    public async Task ASignOutThatTimesOutIsAPlexExceptionWithoutTheToken()
+    {
+        var client = new PlexOAuthClient(new HttpClient(new ThrowingHandler(new TaskCanceledException("gave up on secret-token"))));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.SignOutAsync("secret-token", "cid", TestContext.Current.CancellationToken));
+
+        Assert.Equal("plex.tv DELETE api/v2/users/signout timed out", ex.Message);
+        Assert.Equal(PlexFailureKind.NoAnswer, ex.Kind);
+    }
+
+    [Fact]
+    public async Task ASignOutThatGetsNoAnswerIsAPlexExceptionWithoutTheToken()
+    {
+        var client = new PlexOAuthClient(new HttpClient(new ThrowingHandler(new HttpRequestException("reset secret-token"))));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.SignOutAsync("secret-token", "cid", TestContext.Current.CancellationToken));
+
+        Assert.Equal("plex.tv DELETE api/v2/users/signout failed (HttpRequestException)", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData("tok\nX-Evil: 1")]
+    public async Task ASignOutWithoutAUsableTokenSendsNothing(string token)
+    {
+        var (client, handler) = Make("", HttpStatusCode.NoContent);
+
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.SignOutAsync(token, "cid", TestContext.Current.CancellationToken));
+
+        Assert.DoesNotContain("X-Evil", ex.Message);
+        Assert.Empty(handler.Requests);
+    }
+
     [Fact]
     public async Task AHandBuiltHttpClientIsLeftUnchangedAndStillReachesPlexTv()
     {

@@ -1008,7 +1008,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [InlineData("queued=already", "An apply run is already waiting.")]
     [InlineData("queued=already-dry", "A dry run is already waiting.")]
     [InlineData("queued=full", "The queue is full. Try again shortly.")]
-    [InlineData("unlinked=1", "The Plex token and server address were removed. Library choices are kept for linking again.")]
+    [InlineData("unlinked=1", "The Plex token and server address were removed, and the token was signed out at plex.tv. Library choices are kept for linking again.")]
+    [InlineData("unlinked=local", "The Plex token and server address were removed here, but the token could not be signed out at plex.tv. To stop it working, remove the &quot;Shoko Plex Reconciler&quot; device under authorised devices in your Plex account. Library choices are kept for linking again.")]
+    [InlineData("unlinked=none", "No Plex token was stored. The server address was removed. Library choices are kept for linking again.")]
     [InlineData("saved=libraries", "Libraries saved.")]
     public async Task TheStatusPageShowsAFixedNoticeForAKnownOutcome(string query, string notice) =>
         Assert.Contains($"<p class=\"notice\" role=\"status\">{notice}</p>", await Get("/pxar?" + query));
@@ -2285,7 +2287,12 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("Remove the stored Plex token and server address? Library choices are kept.", confirm);
         Assert.Contains("<form method=\"post\" action=\"/pxar/link/unlink\"><button type=\"submit\" class=\"danger\">Remove the token</button></form>", confirm);
         Assert.Contains("<a href=\"/pxar\">Cancel</a>", confirm);
+        Assert.Contains(
+            "<p>The token is also signed out at plex.tv, so a copy of it stops working. A token typed in by hand, for example one "
+            + "copied from a browser, is signed out as well: that browser has to sign in to Plex again.</p>",
+            confirm);
         Assert.Equal(PlexSecret, _config.PlexToken);
+        Assert.Empty(_oauth.SignOuts);
 
         var unlink = await Post("/pxar/link/unlink");
         Assert.Equal(HttpStatusCode.SeeOther, unlink.StatusCode);
@@ -2293,6 +2300,63 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Equal("", _config.PlexToken);
         Assert.Equal("", _config.PlexUrl);
         Assert.Equal([4], _rules.PlexSections);
+        Assert.Equal((PlexSecret, _config.PlexClientIdentifier), Assert.Single(_oauth.SignOuts));
+    }
+
+    // G-X1: the unlink stands when plex.tv cannot sign the token out, and the Status page says what is left to do.
+    [Fact]
+    public async Task AnUnlinkWhoseTokenCannotBeSignedOutStillUnlinksAndSaysSo()
+    {
+        _oauth.SignOutFail = true;
+
+        var unlink = await Post("/pxar/link/unlink");
+
+        Assert.Equal(HttpStatusCode.SeeOther, unlink.StatusCode);
+        Assert.Equal("/pxar?unlinked=local", unlink.Headers.Location!.OriginalString);
+        Assert.Equal(("", ""), (_config.PlexToken, _config.PlexUrl));
+        Assert.Equal(PlexSecret, Assert.Single(_oauth.SignOuts).Token);
+        var status = await Get(unlink.Headers.Location.OriginalString);
+        Assert.Contains("could not be signed out at plex.tv", status);
+        Assert.Contains("remove the &quot;Shoko Plex Reconciler&quot; device", status);
+        Assert.DoesNotContain(PlexSecret, status);
+        Assert.DoesNotContain(FakePlexOAuth.SecretInFailures, status);
+        // The log names the failure by its type alone: the fake's failure text quotes the token.
+        Assert.Contains(_logs.Lines, l => l.Contains("could not be signed out at plex.tv (PlexException)", StringComparison.Ordinal));
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains(PlexSecret, StringComparison.Ordinal));
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains(FakePlexOAuth.SecretInFailures, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AnUnlinkWithNoTokenStoredAsksPlexNothingAndSaysSo()
+    {
+        _config.PlexToken = "";
+
+        var unlink = await Post("/pxar/link/unlink");
+
+        Assert.Equal("/pxar?unlinked=none", unlink.Headers.Location!.OriginalString);
+        Assert.Equal("", _config.PlexUrl);
+        Assert.Empty(_oauth.SignOuts);
+    }
+
+    // G-X1: a token a new link replaces is signed out, and the link completes whatever plex.tv answers to that.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATokenReplacedByANewLinkIsSignedOutAndNeverShown(bool plexFails)
+    {
+        await Post("/pxar/link/start");
+        _oauth.PollToken = "NEW-TOKEN";
+        _oauth.SignOutFail = plexFails;
+
+        var check = await Post("/pxar/link/check", (PxarUiEndpoints.PinField, "99"));
+
+        Assert.Equal(HttpStatusCode.SeeOther, check.StatusCode);
+        Assert.Equal("/pxar/link/servers", check.Headers.Location!.OriginalString);
+        Assert.Equal("NEW-TOKEN", _config.PlexToken);
+        Assert.Equal(PlexSecret, Assert.Single(_oauth.SignOuts).Token);
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains(PlexSecret, StringComparison.Ordinal));
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains("NEW-TOKEN", StringComparison.Ordinal));
+        Assert.Equal(plexFails, _logs.Lines.Any(l => l.Contains("could not be signed out at plex.tv (PlexException)", StringComparison.Ordinal)));
     }
 
     // ---- settings saves that fail ----------------------------------------------------------------------------
@@ -2330,6 +2394,8 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.DoesNotContain(PlexSecret, page);
         Assert.Equal((PlexSecret, "http://old:32400"), (_config.PlexToken, _config.PlexUrl));
         Assert.Equal([4], _rules.PlexSections);
+        // Nothing changed here, so plex.tv is not asked to sign the token out.
+        Assert.Empty(_oauth.SignOuts);
         // The log names the failure by its type alone: the text of a save failure may quote stored values.
         Assert.Contains(_logs.Lines, l => l.Contains("InvalidOperationException", StringComparison.Ordinal));
         Assert.DoesNotContain(_logs.Lines, l => l.Contains("disk is read-only", StringComparison.Ordinal));

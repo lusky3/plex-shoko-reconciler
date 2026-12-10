@@ -86,7 +86,7 @@ public static class PxarUiEndpoints
         ui.MapGet("/link/sections", LinkLibrariesAsync);
         post.MapPost("/link/sections", LinkSaveLibrariesAsync);
         ui.MapGet("/link/unlink", LinkUnlinkConfirm);
-        post.MapPost("/link/unlink", LinkUnlink);
+        post.MapPost("/link/unlink", LinkUnlinkAsync);
         return routes;
     }
 
@@ -171,6 +171,11 @@ public static class PxarUiEndpoints
 
     // ---- status and starting a run -------------------------------------------------------------------------
 
+    // The values of "unlinked" on the Status page, one for each way an unlink can end at plex.tv.
+    private const string UnlinkedSignedOut = "1";
+    private const string UnlinkedNotSignedOut = "local";
+    private const string UnlinkedNothingStored = "none";
+
     /// <summary>
     /// What the last form did, as a fixed sentence. Only known values of known parameters are mapped, so no text
     /// from the query string is ever shown.
@@ -183,7 +188,10 @@ public static class PxarUiEndpoints
             "already" => "An apply run is already waiting.",
             "already-dry" => "A dry run is already waiting.",
             "full" => "The queue is full. Try again shortly.",
-            _ => query["unlinked"] == "1" ? "The Plex token and server address were removed. Library choices are kept for linking again."
+            _ => query["unlinked"] == UnlinkedSignedOut ? "The Plex token and server address were removed, and the token was signed out at plex.tv. Library choices are kept for linking again."
+                : query["unlinked"] == UnlinkedNotSignedOut ? "The Plex token and server address were removed here, but the token could not be signed out at plex.tv. "
+                    + $"To stop it working, remove the \"{PlexOAuthClient.Product}\" device under authorised devices in your Plex account. Library choices are kept for linking again."
+                : query["unlinked"] == UnlinkedNothingStored ? "No Plex token was stored. The server address was removed. Library choices are kept for linking again."
                 : query["saved"] == "libraries" ? "Libraries saved."
                 : query["saved"] == "rules" ? "Rules saved."
                 : null,
@@ -720,16 +728,23 @@ public static class PxarUiEndpoints
     private static IResult LinkUnlinkConfirm([FromServices] PlexLinkService link) =>
         link.IsLinked ? Page(PxarHtmlRenderer.Unlink()) : SeeOther("/pxar");
 
-    private static IResult LinkUnlink([FromServices] PlexLinkService link, [FromServices] ILogger<ReconcileWorker> logger)
+    /// <summary>Removes the link, then says on the Status page whether the token was also signed out at plex.tv.</summary>
+    private static async Task<IResult> LinkUnlinkAsync([FromServices] PlexLinkService link, [FromServices] ILogger<ReconcileWorker> logger)
     {
+        PlexSignOut signOut;
         try
         {
-            link.Unlink();
+            signOut = await link.UnlinkAsync();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return SaveFailed(ex, "the removal of the Plex link", logger);
         }
-        return SeeOther("/pxar?unlinked=1");
+        return SeeOther("/pxar?unlinked=" + signOut switch
+        {
+            PlexSignOut.SignedOut => UnlinkedSignedOut,
+            PlexSignOut.Failed => UnlinkedNotSignedOut,
+            _ => UnlinkedNothingStored,
+        });
     }
 }
