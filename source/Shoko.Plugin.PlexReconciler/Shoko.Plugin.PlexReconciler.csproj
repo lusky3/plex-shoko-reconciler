@@ -5,6 +5,8 @@
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
         <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <!-- packages.lock.json records every package a restore resolved; CI restores in locked mode. -->
+        <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
         <Version>0.1.0-rc.6</Version>
         <RootNamespace>Shoko.Plugin.PlexReconciler</RootNamespace>
     </PropertyGroup>

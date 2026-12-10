@@ -251,6 +251,8 @@ pnpm install --frozen-lockfile
 pnpm run check
 ```
 
+NuGet packages are locked: each project has a `packages.lock.json`, CI restores with `--locked-mode`, and `nuget.config` allows nuget.org only. After you change a package, run `dotnet restore Shoko.Plugin.PlexReconciler.slnx` and commit the updated lock files.
+
 `pnpm run check` runs `oxlint`, `tsc --noEmit`, `vitest run --coverage` and `node scripts/factory-guardrails.mjs`. `pnpm run check:all` runs that and then the .NET build and tests in Release.
 
 The release zip is produced by `dotnet shoko-build` (from `Shoko.BuildTools`, restored with `dotnet tool restore`). The exact command is in `.github/workflows/release.yml`.
