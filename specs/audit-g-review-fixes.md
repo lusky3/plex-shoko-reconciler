@@ -246,7 +246,6 @@ and a value read back from its database has no kind.
 - `.github/workflows/`: locked NuGet restore, a check that the manifest version matches the tag, uploading release
   assets only after the manifest check, build attestation and plugin code coverage.
 - `global.json` and `mise.toml`: floating SDK and Node versions.
-- The plugin version in the project file is still `0.1.0-rc.5`.
 
 ## Not done, with reasons
 
