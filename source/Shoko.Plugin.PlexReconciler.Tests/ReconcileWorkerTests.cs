@@ -812,7 +812,8 @@ public sealed class ReconcileWorkerTests : IDisposable
         _h.NewWatch();
         var worker = Worker();
         await worker.StartAsync(Ct);
-        await Until(worker, s => s.LoopRunning);
+        // Past the start-up read of the poll interval: that read would fail too and count a second failure.
+        await Until(worker, s => s.EffectivePollMinutes is not null);
 
         _settings.Throw = new ConfigurationValidationFailure();
         Assert.True(worker.Enqueue(new TriggerRequest(null, true, "web_ui")));
