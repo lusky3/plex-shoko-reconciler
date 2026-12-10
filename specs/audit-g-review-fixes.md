@@ -106,6 +106,45 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
 - **G-S10** `SPEC.md` section 6 and the README describe G-R1, G-R2, G-P1, G-P2, G-P8 and G-P9 where they describe
   the behaviour today.
 
+### Second round: token sign-out, expired sessions and three refactors (G-X)
+
+- **G-X1** Removing a Plex token the link flow no longer wants also signs it out at plex.tv, so a copy of it (in a
+  backup or a leaked settings file) stops working. This applies to unlinking, to a token replaced by a new link, and
+  to an approved token that is dropped because its PIN was superseded. The plex.tv call and how far it could be
+  verified are recorded under "plex.tv sign-out" below.
+  - The local change comes first and never depends on plex.tv: the settings are saved, then the sign-out is tried.
+  - The sign-out is best effort with the plex.tv client's usual timeout. A failure is logged by its type alone and
+    never fails the unlink or the link.
+  - After an unlink the Status page says which happened: the token was signed out at plex.tv, or it could not be and
+    the "Shoko Plex Reconciler" device should be removed by hand in the Plex account's authorised devices.
+  - The unlink confirmation says the token is also signed out at plex.tv, and that a token typed in by hand (for
+    example one copied from a browser) is signed out as well.
+  - The token never appears in a URL, a log line or an error message.
+- **G-X2** A browser whose admin session has expired is told so, with the plugin's own pages.
+  - A GET for a `/pxar` page (not `/pxar/api/`, `/pxar/healthz`, `/pxar/trigger`, `/pxar/webhook/` or
+    `/pxar/auth/`) from a caller that is not an admin and whose `Accept` header asks for `text/html` answers 303 to
+    `/pxar/session?to=<target>`, where the target is one of the values `/pxar/session` already accepts and falls back
+    to the Status page.
+  - A POST to such a page route from that caller answers 401 with a small HTML page: the session has expired,
+    nothing was saved, and a link to sign in again. The same-origin rule still applies first.
+  - Every other caller and route answers as before: JSON routes keep their 401 `{ error, code }`, and a request
+    without `text/html` in `Accept` keeps the bare 401.
+  - The check fails closed. A caller is let through only when the `PxarAdmin` policy succeeds; any exception while
+    checking counts as not signed in. No handler of a protected route runs for a caller that is not an admin.
+- **G-X3** Three refactors with no change in behaviour. No test is removed or weakened, and a test changes only where
+  it names something that moved.
+  - `ReconcileWorker`: the trigger queue (pending requests, coalescing, the limits, closing) is its own class. The
+    worker keeps the loop, the start-up wait, the timers and run recording.
+  - `LedgerStore`: the PXAR import (reading the source file, choosing importable rows, the duplicate check and the
+    insert) is its own class. The store keeps opening, migration, reads and the runner's writes.
+  - `PlexClient`: one send method owns the timeout and the cancellation source for the whole exchange, body read
+    included, in place of the three nested send methods.
+
+## plex.tv sign-out
+
+To be filled in by the implementer of G-X1: the call used, the source it was taken from, and what was and was not
+verified.
+
 ## Shoko date kinds
 
 Read from Shoko Server's source at tags `v6.0.0` and `v6.0.1`. The server keeps most timestamps in its local time,
@@ -139,8 +178,6 @@ and a value read back from its database has no kind.
 
 ## Not done, with reasons
 
-- A session that outlives a revoked admin key: `specs/embedded-admin-session.md` puts ending a session out of scope.
-- Revoking the Plex token at plex.tv on unlink: needs a plex.tv call that could not be verified here.
-- A sign-in redirect when the session expires inside the embedded page.
-- Streaming report files instead of building them in memory.
-- Splitting `ReconcileWorker`, `LedgerStore` and the `PlexClient` send pipeline into smaller classes.
+- A session that outlives a revoked admin key: `specs/embedded-admin-session.md` puts ending a session out of scope,
+  and the maintainer confirmed leaving it.
+- Streaming report files instead of building them in memory: pending, by the maintainer's decision.
