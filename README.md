@@ -21,9 +21,9 @@ The plugin writes to Shoko, not to AniDB directly: it saves the file's watch dat
 
 ## Install
 
-No release has been published yet (`manifest.json` has an empty `releases` list), so for now you build the plugin yourself. See [Build and test](#build-and-test).
+Releases are published on the [GitHub releases page](https://github.com/lusky3/plex-shoko-reconciler/releases). The first ones are release candidates, from `v0.1.0-rc.1` on. The `manifest.json` in the repository root is only a seed with an empty `releases` list: the manifest that lists the releases is the one on the repository's `metadata` branch. To build the plugin yourself instead, see [Build and test](#build-and-test).
 
-Once a release exists, the release workflow attaches a zip per runtime to the GitHub release (named `<name>-<tag>-<runtime>.zip`) and commits the updated `manifest.json` to the `metadata` branch. Unpack the zip into Shoko's plugins folder and restart Shoko: plugins register their services when the server starts.
+For each release, the release workflow attaches a zip per runtime to the GitHub release (named `<name>-<tag>-<runtime>.zip`) and commits the updated `manifest.json` to the `metadata` branch. Unpack the zip into Shoko's plugins folder and restart Shoko: plugins register their services when the server starts.
 
 To get a zip without publishing a release, run the Release workflow by hand with a tag. A manual run builds the package and uploads it as a workflow artifact only.
 
