@@ -69,6 +69,9 @@ public static class PxarUiEndpoints
 
         post.MapPost("/rules", SaveRulesAsync);
 
+        ui.MapGet("/webhook-token", WebhookTokenConfirm);
+        post.MapPost("/webhook-token", GenerateWebhookToken);
+
         post.MapPost("/link/start", LinkStartAsync);
         ui.MapGet("/link/pending", LinkPending);
         post.MapPost("/link/check", LinkCheckAsync);
@@ -153,7 +156,8 @@ public static class PxarUiEndpoints
     /// answer to a refused save: it keeps what the admin typed.
     /// </summary>
     private static string StatusPage(
-        HttpRequest request, IReconcileSettings settings, ReconcileWorker worker, ReportReader reports, RulesView? rulesForm)
+        HttpRequest request, IReconcileSettings settings, ReconcileWorker worker, ReportReader reports, RulesView? rulesForm,
+        string? notice = null, string? newWebhookToken = null)
     {
         var config = settings.Current;
         var rules = settings.Rules;
@@ -161,13 +165,14 @@ public static class PxarUiEndpoints
         var last = LastRun(s, reports);
         return PxarHtmlRenderer.Status(new StatusView
         {
-            Notice = Notice(request.Query),
+            Notice = notice ?? Notice(request.Query),
             Rules = rulesForm ?? new RulesView(
                 rules.R2bPolicy.ToString(), [.. (rules.PathMap ?? []).Select(e => new PathMapRow(e.PlexPrefix ?? "", e.ShokoPrefix ?? ""))]),
             PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),
             PlexUrl = config.PlexUrl ?? "",
             PlexLibraries = rules.PlexSections ?? [],
             WebhookTokenSet = TokenGuard.IsSet(config.WebhookToken),
+            NewWebhookToken = newWebhookToken,
             PathMapEntries = rules.PathMap?.Count ?? 0,
             ShokoUserId = config.ShokoUserId,
             BaseUrl = request.Scheme + "://" + request.Host.Value,
@@ -185,6 +190,47 @@ public static class PxarUiEndpoints
             Problem = last.FromHistory ? RunProblem.None : RunProblem.From(s.LastStatus, s.LastError, s.LastPlexFailure),
             MissingSettings = ReconcileWorker.MissingSettings(config, rules),
         });
+    }
+
+    private const string NewTokenNotice = "New webhook token saved. Copy it now; it won't be shown again.";
+
+    private static IResult WebhookTokenConfirm() => Page(PxarHtmlRenderer.WebhookTokenConfirm());
+
+    /// <summary>
+    /// Saves a new webhook token and answers with the Status page showing it. The answer is a plain 200, never a
+    /// redirect, so the token is in no address; it is in no log line either, and the old token stays if the save fails.
+    /// </summary>
+    private static IResult GenerateWebhookToken(
+        HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] ReconcileWorker worker,
+        [FromServices] ReportReader reports, [FromServices] ILogger<ReconcileWorker> logger)
+    {
+        var token = PlexReconcilerConfig.NewWebhookToken();
+        try
+        {
+            settings.Update(c => c.WebhookToken = token);
+        }
+        catch (ConfigurationValidationException ex)
+        {
+            return BadRequest("Shoko refused the webhook token: " + ex.Message);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "The webhook token could not be saved");
+            return Html(
+                StatusCodes.Status500InternalServerError,
+                PxarHtmlRenderer.Message("Webhook token not saved", "The webhook token could not be saved. See the Shoko log for details.", NavPage.Status));
+        }
+
+        try
+        {
+            return Page(StatusPage(request, settings, worker, reports, rulesForm: null, NewTokenNotice, token));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The token is saved but the page around it cannot be drawn: show the token alone rather than lose it.
+            logger.LogError(ex, "The status page could not be drawn for the webhook token answer");
+            return Page(PxarHtmlRenderer.WebhookTokenOnly(token, NewTokenNotice));
+        }
     }
 
     private const string RulesSaved = "saved=rules";

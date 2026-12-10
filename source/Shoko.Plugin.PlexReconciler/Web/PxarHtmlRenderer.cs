@@ -279,8 +279,7 @@ public static class PxarHtmlRenderer
                 : Span("warn", "none selected: runs will scan nothing")
                   + (canPickLibraries ? Raw(" ") + Link("/pxar/link/sections", "Choose libraries") : Raw(""))),
             ("Path map", Plural(v.PathMapEntries, "entry", "entries")),
-            ("Shoko user", v.ShokoUserId is { } user ? "id " + user.ToString(CultureInfo.InvariantCulture) : "the first admin user"),
-            ("Webhook token", v.WebhookTokenSet ? "set" : Span("warn", "not set: the Plex webhook is disabled"))));
+            ("Shoko user", v.ShokoUserId is { } user ? "id " + user.ToString(CultureInfo.InvariantCulture) : "the first admin user")));
         plex.Append(v.PlexTokenStored
             ? Actions(
                 Link("/pxar/link/servers", "Choose server"),
@@ -288,15 +287,8 @@ public static class PxarHtmlRenderer
                 Link("/pxar/link/unlink", "Unlink Plex…"))
             : Actions(PostButton(ButtonKind.Primary, "/pxar/link/start", "Link with Plex")));
 
-        plex.Append("<h3>Addresses for Plex and Tautulli</h3>");
-        plex.Append($"<p>Plex webhook: <code>{E(v.BaseUrl + "/pxar/webhook/plex?token=" + TokenPlaceholder)}</code></p>");
-        plex.Append($"<p>Tautulli trigger: <code>{E(v.BaseUrl + "/pxar/trigger?token=" + TokenPlaceholder)}</code></p>");
-        plex.Append($"<p class=\"note\">Replace {TokenPlaceholder} with the Webhook token from the plugin settings. "
-            + "Use the address Plex and Tautulli reach Shoko on if it differs from this one.</p>");
-        if (!v.WebhookTokenSet)
-            plex.Append("<p class=\"warn\">The webhook token is empty: the Plex webhook is disabled and the trigger accepts only a Shoko admin API key.</p>");
-
         sb.Append(Panel("Plex", plex.ToString()));
+        sb.Append(Panel("Webhook token", WebhookPanel(v)));
         sb.Append(Panel("Rules", RulesForm(v.Rules)));
         sb.Append(Panel("AniDB MyList", MyList(v)));
 
@@ -331,6 +323,51 @@ public static class PxarHtmlRenderer
         sb.Append($"<footer><p class=\"note\">PXAR in these addresses is the short name of {ProductName}.</p></footer>");
         return Layout("Status", sb.ToString(), NavPage.Status, isSectionPage: true, refresh: refresh);
     }
+
+    /// <summary>
+    /// Whether a webhook token is set, the one just generated (only in the answer to generating it), and the settings
+    /// to paste into Tautulli and Plex. The stored token is never shown: the examples carry the new token when there
+    /// is one and <see cref="TokenPlaceholder"/> otherwise.
+    /// </summary>
+    private static string WebhookPanel(StatusView v)
+    {
+        var sb = new StringBuilder();
+        if (v.WebhookTokenSet)
+            sb.Append(KeyValues(("Webhook token", "set")));
+        else
+            sb.Append("<p class=\"warn\">Webhook disabled. <code>/pxar/trigger</code> accepts only a Shoko admin API key.</p>");
+        if (!string.IsNullOrEmpty(v.NewWebhookToken))
+            sb.Append($"<p>New token: <code>{E(v.NewWebhookToken)}</code></p>");
+        sb.Append(Actions(Link("/pxar/webhook-token", "Generate new token")));
+
+        var token = string.IsNullOrEmpty(v.NewWebhookToken) ? TokenPlaceholder : v.NewWebhookToken;
+        sb.Append("<h3>Tautulli</h3>");
+        sb.Append("<p>Webhook agent, trigger on Watched:</p>");
+        sb.Append($"<p>URL: <code>{E(v.BaseUrl + "/pxar/trigger")}</code>, method POST</p>");
+        sb.Append($"<p>JSON Headers: <code>{E("{\"X-Pxar-Token\": \"" + token + "\"}")}</code></p>");
+        sb.Append($"<p>JSON Data: <code>{E("{\"rating_key\": \"{rating_key}\"}")}</code></p>");
+        sb.Append("<p class=\"note\">Test Notifications sends the header and data fields of the dialog itself, not the saved ones, "
+            + "so fill the header in there too. A test with empty data queues a full apply run.</p>");
+        sb.Append("<h3>Plex</h3>");
+        sb.Append($"<p>Webhook URL: <code>{E(v.BaseUrl + "/pxar/webhook/plex?token=" + token)}</code></p>");
+        sb.Append($"<p class=\"note\">{(string.IsNullOrEmpty(v.NewWebhookToken) ? "Replace " + TokenPlaceholder + " with your webhook token; it is not shown here after it is generated. " : "")}"
+            + "Use the address Plex and Tautulli reach Shoko on if it differs from this one.</p>");
+        return sb.ToString();
+    }
+
+    /// <summary>Asks before replacing the webhook token, since the old one stops working at once.</summary>
+    public static string WebhookTokenConfirm() => Message(
+        "Generate a new webhook token?",
+        "The current webhook token stops working at once. Tautulli and Plex must be updated with the new one, which is shown once.",
+        NavPage.Status,
+        PostButton(ButtonKind.Danger, "/pxar/webhook-token", "Generate new token"),
+        Cancel);
+
+    /// <summary>The new token alone, for when the Status page around it cannot be drawn.</summary>
+    public static string WebhookTokenOnly(string token, string notice) => Message(
+        "Webhook token",
+        Raw($"{E(notice)} <code>{E(token)}</code>"),
+        NavPage.Status);
 
     /// <summary>
     /// The only editor of the path map and the re-watch rule, which Shoko's settings form cannot draw. Plain form

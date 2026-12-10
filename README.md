@@ -66,7 +66,7 @@ Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI
 | Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko together. The rest are reported as `capped` and wait for the next run. 0 allows none. |
 | Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs. 0 turns polling off. Values above 10080 (7 days) are treated as 7 days. When on, a run also starts once Shoko has finished starting, and waits until then. A change needs a Shoko restart. |
 | Run when Shoko marks a file watched | `EnableR1EventTrigger` | off | Queues a full apply run whenever a file is saved as watched in Shoko. The plugin's own writes don't trigger it. |
-| Webhook token | `WebhookToken` | random, 32 hex characters | Shared secret for the Plex webhook and `/pxar/trigger`. Empty or only spaces: the webhook is disabled and `/pxar/trigger` accepts only a Shoko admin API key. Masked in the settings page, so set your own value if you need to paste it somewhere. |
+| Webhook token | `WebhookToken` | random, 32 hex characters | Shared secret for the Plex webhook and `/pxar/trigger`. Empty or only spaces: the webhook is disabled and `/pxar/trigger` accepts only a Shoko admin API key. Masked in the settings page, so you can't read it there. The "Webhook token" panel on the Status page generates a new one and shows it once, with the Tautulli and Plex settings to paste it into. |
 | Shoko user id | `ShokoUserId` | empty | The Shoko user whose watch data is read and written. Empty uses the first admin user. |
 
 ## Rules
@@ -133,7 +133,9 @@ For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/
 
 ### `POST /pxar/trigger`
 
-For Tautulli and scripts.
+For Tautulli and scripts. In Tautulli, add a Webhook notification agent with the URL `<shoko-address>/pxar/trigger`, method POST, trigger on Watched, JSON Headers `{"X-Pxar-Token": "<token>"}` and JSON Data `{"rating_key": "{rating_key}"}`. The Status page shows these lines with your address and, right after you generate a token, the token.
+
+Tautulli's Test Notifications button sends the header and data fields of the dialog itself, not the saved ones, so fill the header in there too. A test with empty data queues a full apply run.
 
 - Auth: the token, or a Shoko admin API key sent the way Shoko's own API takes it. No credentials: 401. A valid key of a non-admin user: 403.
 - A request authorised as a Shoko admin (not by the token) is refused with 403 `cross_origin` when a browser says another site started it: `Sec-Fetch-Site: cross-site`, or an `Origin` or `Referer` on another host or port. Scripts and `curl` send none of these headers and are not affected.

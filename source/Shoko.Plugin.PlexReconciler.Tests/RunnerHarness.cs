@@ -49,7 +49,15 @@ internal sealed class FakeSettings(PlexReconcilerConfig config, ReconcileRules? 
         }
     }
 
-    public void Update(Action<PlexReconcilerConfig> change) => change(config);
+    /// <summary>When set, saving the plugin settings fails the way a refused save does.</summary>
+    public Exception? UpdateThrow { get; set; }
+
+    public void Update(Action<PlexReconcilerConfig> change)
+    {
+        if (UpdateThrow is { } failure)
+            throw failure;
+        change(config);
+    }
 
     /// <summary>When set, saving the rules fails the way a refused save does.</summary>
     public Exception? UpdateRulesThrow { get; set; }
