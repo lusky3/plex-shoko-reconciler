@@ -481,21 +481,31 @@ public sealed class ReconcileWorker(
                 throw;
             }
 
-            var failedWrites = result.Counts.GetValueOrDefault("failed");
-            if (result.Snapshot == SnapshotState.Unavailable)
-                Finish(result, WorkerStatus.SnapshotUnavailable, result.Detail.Length > 0 ? result.Detail : "The MyList snapshot is unavailable", failed: true);
-            else if (result.UnreadableLedgerRows.Count > 0)
-                Finish(result, WorkerStatus.LedgerUnreadable, LedgerUnreadable(result.UnreadableLedgerRows), failed: true);
-            else if (failedWrites > 0)
-                Finish(result, WorkerStatus.Failed, $"{failedWrites} write(s) failed; the run report has the details", failed: true);
-            else
-                Finish(result, WorkerStatus.Ok, null, failed: false);
+            var (status, error) = Classify(result);
+            Finish(result, status, error, failed: status != WorkerStatus.Ok);
             return result;
         }
         finally
         {
             _runTurn.Release();
         }
+    }
+
+    /// <summary>
+    /// How a run that returned is recorded: its <see cref="WorkerStatus.LastStatus"/> and, unless that is
+    /// <see cref="WorkerStatus.Ok"/>, why. A scheduled action reads the same answer, so Shoko's queue and the Status
+    /// page never disagree about a run.
+    /// </summary>
+    internal static (string Status, string? Error) Classify(RunResult result)
+    {
+        if (result.Snapshot == SnapshotState.Unavailable)
+            return (WorkerStatus.SnapshotUnavailable, result.Detail.Length > 0 ? result.Detail : "The MyList snapshot is unavailable");
+        if (result.UnreadableLedgerRows.Count > 0)
+            return (WorkerStatus.LedgerUnreadable, LedgerUnreadable(result.UnreadableLedgerRows));
+        var failedWrites = result.Counts.GetValueOrDefault("failed");
+        return failedWrites > 0
+            ? (WorkerStatus.Failed, $"{failedWrites} write(s) failed; the run report has the details")
+            : (WorkerStatus.Ok, null);
     }
 
     private static string LedgerUnreadable(IReadOnlyList<long> rowIds)
