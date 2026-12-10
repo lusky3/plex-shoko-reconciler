@@ -39,6 +39,9 @@ public static class Reasons
     public const string Shutdown = "shutdown";
     public const string ShokoAlreadyWatched = "shoko_already_watched";
 
+    /// <summary>The Plex address or token changed during the run, so the R1 mark was not sent to another server.</summary>
+    public const string PlexServerChanged = "plex_server_changed";
+
     /// <summary>An applied ledger row cannot be read, so no watch date is written in the run.</summary>
     public const string LedgerRowUnreadable = "ledger_row_unreadable";
 
