@@ -95,15 +95,16 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
         return pending;
     }
 
-    /// <summary>The earliest of plex.tv's expiry and <see cref="PinLifetime"/> from now.</summary>
+    /// <summary>
+    /// The earlier of plex.tv's expiry and <see cref="PinLifetime"/> from now. plex.tv's duration is used when it
+    /// gave one: its absolute time is read against this machine's clock, which may be wrong, so it only counts when
+    /// there is no duration.
+    /// </summary>
     private static DateTimeOffset Deadline(PlexPin pin, DateTimeOffset now)
     {
-        var deadline = now + PinLifetime;
-        if (pin.ExpiresAt is { } at && at < deadline)
-            deadline = at;
-        if (pin.ExpiresIn is { } span && now + span < deadline)
-            deadline = now + span;
-        return deadline;
+        var cap = now + PinLifetime;
+        var fromPlex = pin.ExpiresIn is { } span ? now + span : pin.ExpiresAt;
+        return fromPlex is { } at && at < cap ? at : cap;
     }
 
     /// <summary>

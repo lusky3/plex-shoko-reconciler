@@ -259,6 +259,32 @@ public sealed class PlexLinkServiceTests
         Assert.Null(_link.Pending);
     }
 
+    // plex.tv's absolute time is read against this machine's clock, which may be wrong; the duration is not.
+    [Theory]
+    [InlineData(-60)]
+    [InlineData(2)]
+    [InlineData(25)]
+    public async Task TheDurationFromPlexWinsOverItsAbsoluteExpiry(int expiresAtMinutesFromNow)
+    {
+        _oauth.ExpiresIn = TimeSpan.FromMinutes(10);
+        _oauth.ExpiresAt = Start.AddMinutes(expiresAtMinutesFromNow);
+
+        var pending = await _link.StartAsync(Ct);
+
+        Assert.Equal(Start.AddMinutes(10), pending.ExpiresAt);
+        Assert.Equal(pending, _link.Pending);
+    }
+
+    [Fact]
+    public async Task AnAbsoluteExpiryLaterThanThePinLifetimeIsCapped()
+    {
+        _oauth.ExpiresAt = Start.AddHours(6);
+
+        var pending = await _link.StartAsync(Ct);
+
+        Assert.Equal(Start + PlexLinkService.PinLifetime, pending.ExpiresAt);
+    }
+
     [Fact]
     public async Task AnExpiryFromPlexLaterThanThePinLifetimeIsCapped()
     {
