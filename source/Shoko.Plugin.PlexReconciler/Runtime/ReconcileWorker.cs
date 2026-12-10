@@ -142,10 +142,23 @@ public sealed class ReconcileWorker(
     }
 
     /// <summary>Ends the consumer loop once the waiting requests have run, and refuses new ones (test seam).</summary>
-    internal void CompleteQueue()
+    internal void CompleteQueue() => CloseQueue(discardWaiting: false);
+
+    /// <summary>
+    /// Refuses new requests and, when asked, drops the waiting ones. Both happen under one lock, so no request can
+    /// be accepted after the queue was emptied and before it was closed.
+    /// </summary>
+    private void CloseQueue(bool discardWaiting)
     {
         lock (_gate)
+        {
             _completed = true;
+            if (discardWaiting)
+            {
+                _pending.Clear();
+                PublishQueueLength();
+            }
+        }
         _signal.Release();
     }
 
@@ -257,12 +270,7 @@ public sealed class ReconcileWorker(
     {
         Finish(null, WorkerStatus.ErrorPrefix + exceptionType, error, failed: true, endsRun: false);
         Update(s => s with { StartupFailed = true });
-        lock (_gate)
-        {
-            _pending.Clear();
-            PublishQueueLength();
-        }
-        CompleteQueue();
+        CloseQueue(discardWaiting: true);
     }
 
     /// <summary>How <see cref="WorkerStatus.LastError"/> reads when Shoko failed to start.</summary>
