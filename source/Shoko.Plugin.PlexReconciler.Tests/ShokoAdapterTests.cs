@@ -129,6 +129,20 @@ public sealed class ShokoAdapterTests
     }
 
     [Fact]
+    public async Task SnapshotReaderRethrowsNotReadyFromTheVideoList()
+    {
+        var mylist = new Mock<IMylistService>();
+        mylist.Setup(m => m.GetEntriesAsync(It.IsAny<MylistFetchMode>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetAllVideos())
+            .Throws(new global::Shoko.Abstractions.Core.Exceptions.DatabaseNotReadyException("not ready"));
+
+        var failure = await Record.ExceptionAsync(() => Reader(mylist, videos).ReadAsync(TestContext.Current.CancellationToken));
+
+        Assert.IsType<ShokoNotReadyException>(failure);
+    }
+
+    [Fact]
     public void UnrecognisedReleaseHasNoFid()
     {
         var video = Video(1, "/x.mkv", fid: null);

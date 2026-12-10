@@ -1449,6 +1449,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.OK, r.StatusCode);
         Assert.Null(r.Headers.Location);
         Assert.Contains("no-store", r.Headers.GetValues("Cache-Control").Single());
+        Assert.Equal(Csp, r.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.Equal("nosniff", r.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.Equal("same-origin", r.Headers.GetValues("Referrer-Policy").Single());
         var token = _config.WebhookToken;
         Assert.Matches(Hex32, token);
         Assert.NotEqual(old, token);

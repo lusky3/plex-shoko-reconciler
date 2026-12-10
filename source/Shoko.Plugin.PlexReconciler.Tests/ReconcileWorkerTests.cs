@@ -362,6 +362,75 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Equal(0, _h.Plex.Reads);
     }
 
+    private ReconcileWorker WorkerWhoseStartupThrowsSynchronously()
+    {
+        var shoko = new Mock<ISystemService>();
+        shoko.Setup(x => x.IsStarted).Returns(false);
+        shoko.Setup(x => x.WaitForStartupAsync()).Throws(new InvalidOperationException("boom"));
+        return new ReconcileWorker(_runner, _settings, _log, _time, shoko.Object);
+    }
+
+    private async Task AssertUnexpectedStartupFailureIsOneFailedRun(ReconcileWorker worker)
+    {
+        _h.Config.PollMinutes = 15;
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == "error:InvalidOperationException");
+
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+        Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error);
+        Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest(null, true, "trigger")));
+        await worker.StopAsync(Ct);
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+        Assert.False(worker.Status.LoopRunning);
+        Assert.Equal("error:InvalidOperationException", worker.Status.LastStatus);
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+    }
+
+    [Fact]
+    public async Task AStartupWaitThatThrowsSynchronouslyIsOneFailedRun() =>
+        await AssertUnexpectedStartupFailureIsOneFailedRun(WorkerWhoseStartupThrowsSynchronously());
+
+    [Fact]
+    public async Task AStartupWaitThatFaultsWithAnyOtherErrorIsOneFailedRun()
+    {
+        var startup = NewStartup();
+        startup.SetException(new InvalidOperationException("boom"));
+        await AssertUnexpectedStartupFailureIsOneFailedRun(WorkerWaitingFor(startup));
+    }
+
+    [Fact]
+    public async Task AStartupFailureRefusesFurtherRequests()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        startup.SetException(new StartupFailedException("database is broken", new InvalidOperationException("inner")));
+        await Until(worker, s => s.LastStatus == "error:StartupFailedException");
+
+        Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest(null, true, "trigger")));
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task AStartupTaskCancelledByShokoWhileRunningIsOneFailedRun()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        startup.SetCanceled(Ct);
+        await Until(worker, s => s.LastStatus == "error:TaskCanceledException");
+
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        await worker.StopAsync(Ct);
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+    }
+
     [Fact]
     public void WaitingKeepsAnExistingFailureStreak()
     {
@@ -585,7 +654,6 @@ public sealed class ReconcileWorkerTests : IDisposable
         var worker = WorkerWaitingFor(startup);
 
         var run = worker.RunAndRecordAsync(true, RunScope.Full, "scheduled", Ct);
-        await Task.Delay(50, Ct);
         Assert.False(run.IsCompleted);
         Assert.Equal(0, _h.Plex.Reads);
 

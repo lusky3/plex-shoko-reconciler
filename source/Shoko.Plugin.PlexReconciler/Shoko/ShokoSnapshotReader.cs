@@ -45,7 +45,15 @@ public sealed class ShokoSnapshotReader(
         // as fetched now. SnapshotMaxAgeHours (1 or more) therefore changes nothing until Shoko exposes that time.
         DateTimeOffset? fetchedAt = entries.Count == 0 ? null : now;
         var fresh = fetchedAt is { } at && SnapshotFreshness.IsFresh(now - at, MaxAge(settings.Current.SnapshotMaxAgeHours));
-        var files = videos.GetAllVideos().Select(ToEntry).ToList();
+        List<ShokoVideoEntry> files;
+        try
+        {
+            files = videos.GetAllVideos().Select(ToEntry).ToList();
+        }
+        catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
+        {
+            throw new ShokoNotReadyException("Shoko is still starting", ex);
+        }
         return new ShokoSnapshot(files, new MyListIndex(entries.Select(ToSnapshotEntry)), fetchedAt, fresh);
     }
 

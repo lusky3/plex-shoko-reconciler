@@ -216,26 +216,47 @@ public sealed class ReconcileWorker(
     internal void MarkWaiting() => Update(s => s with { LastStatus = WorkerStatus.Waiting, LastError = null });
 
     /// <summary>
-    /// Waits until Shoko has started. False when Shoko failed to start (recorded as a failed attempt); a shutdown
-    /// during the wait throws <see cref="OperationCanceledException"/>.
+    /// Waits until Shoko has started. False when Shoko failed to start or its wait failed in any other way (recorded
+    /// as one failed attempt, and the queue stops taking requests); a shutdown during the wait throws
+    /// <see cref="OperationCanceledException"/>.
     /// </summary>
     private async Task<bool> WaitForShokoAsync(CancellationToken ct)
     {
-        var startup = _startup.Value;
-        if (!startup.IsCompletedSuccessfully)
-            MarkWaiting();
         try
         {
+            var startup = _startup.Value;
+            if (!startup.IsCompletedSuccessfully)
+                MarkWaiting();
             await startup.WaitAsync(ct).ConfigureAwait(false);
         }
         catch (StartupFailedException ex)
         {
             logger.LogError(ex, "Shoko failed to start; the reconcile worker will not run");
-            Finish(null, WorkerStatus.ErrorPrefix + nameof(StartupFailedException), StartupFailed, failed: true, endsRun: false);
+            StopAfterStartupFailure(nameof(StartupFailedException), StartupFailed);
+            return false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // Not a shutdown: Shoko's own wait threw. The loop must not fault, or the host could stop with it.
+            logger.LogError(ex, "waiting for Shoko to start failed; the reconcile worker will not run");
+            var type = ex.GetType().Name;
+            StopAfterStartupFailure(type, $"Waiting for Shoko to start failed ({type}), so the plugin does not run. Shoko's log has the details.");
             return false;
         }
         Update(s => s.LastStatus == WorkerStatus.Waiting ? s with { LastStatus = null } : s);
         return true;
+    }
+
+    /// <summary>Records the failed start-up as one failed attempt and refuses further requests, which could never run.</summary>
+    private void StopAfterStartupFailure(string exceptionType, string error)
+    {
+        Finish(null, WorkerStatus.ErrorPrefix + exceptionType, error, failed: true, endsRun: false);
+        lock (_gate)
+        {
+            _pending.Clear();
+            PublishQueueLength();
+        }
+        CompleteQueue();
     }
 
     /// <summary>How <see cref="WorkerStatus.LastError"/> reads when Shoko failed to start.</summary>
