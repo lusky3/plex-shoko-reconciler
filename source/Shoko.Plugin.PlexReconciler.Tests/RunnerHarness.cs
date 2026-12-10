@@ -126,6 +126,9 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter
     public List<MyListSnapshotEntry> MyList { get; set; } = [];
     public bool Fresh { get; set; } = true;
     public bool Unavailable { get; set; }
+
+    /// <summary>When set, the snapshot read throws it.</summary>
+    public Exception? ThrowOnRead { get; set; }
     public Dictionary<int, ShokoUserStats> Stats { get; } = [];
     public List<(int FileId, DateTimeOffset When)> Writes { get; } = [];
     public Action<int>? OnWrite { get; set; }
@@ -141,6 +144,8 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter
 
     public Task<ShokoSnapshot> ReadAsync(CancellationToken ct)
     {
+        if (ThrowOnRead is { } failure)
+            throw failure;
         if (Unavailable)
             throw new ShokoException("MyList unavailable");
         return Task.FromResult(new ShokoSnapshot([.. Files.Values], new MyListIndex(MyList), DateTimeOffset.UtcNow, Fresh));

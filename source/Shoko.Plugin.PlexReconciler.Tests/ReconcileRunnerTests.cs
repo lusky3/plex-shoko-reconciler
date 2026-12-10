@@ -337,6 +337,18 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Equal("unavailable", Storage.ReportWriter.LoadRunMeta(Path.ChangeExtension(result.ReportPath, ".json"))!.Snapshot);
     }
 
+    [Fact]
+    public async Task NotReadySnapshotPropagatesAndWritesNoReport()
+    {
+        _h.NewWatch();
+        _h.Shoko.ThrowOnRead = new ShokoNotReadyException("Shoko is still starting", new InvalidOperationException("inner"));
+
+        await Assert.ThrowsAsync<ShokoNotReadyException>(() => _h.Run());
+
+        Assert.Equal(0, _h.Plex.Reads);
+        Assert.False(Directory.Exists(_h.ReportsPath) && Directory.GetFiles(_h.ReportsPath).Length > 0);
+    }
+
     // unexpected exceptions -------------------------------------------------------------------------------------
     [Theory]
     [InlineData("get_video")]

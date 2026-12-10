@@ -212,8 +212,8 @@ public sealed class ReconcileWorker(
         }
     }
 
-    /// <summary>Records that the worker is waiting for Shoko to start; a failure streak and the last run are kept.</summary>
-    internal void MarkWaiting() => Update(s => s with { LastStatus = WorkerStatus.Waiting });
+    /// <summary>Records that the worker is waiting for Shoko; the last error is cleared, a failure streak and the last run are kept.</summary>
+    internal void MarkWaiting() => Update(s => s with { LastStatus = WorkerStatus.Waiting, LastError = null });
 
     /// <summary>
     /// Waits until Shoko has started. False when Shoko failed to start (recorded as a failed attempt); a shutdown
@@ -389,7 +389,7 @@ public sealed class ReconcileWorker(
             : new RunScope(RatingKeys: new HashSet<string>(request.RatingKeys!, StringComparer.Ordinal));
         try
         {
-            await RunAndRecordAsync(request.Apply, scope, request.Source, ct).ConfigureAwait(false);
+            await RunAndRecordCoreAsync(request.Apply, scope, request.Source, logNotReady: false, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -412,7 +412,11 @@ public sealed class ReconcileWorker(
     /// and healthz see every run. Runs take turns, so one run's end never clears another's active state. A thrown
     /// exception is recorded and then rethrown.
     /// </summary>
-    public async Task<RunResult> RunAndRecordAsync(bool apply, RunScope scope, string? source, CancellationToken ct)
+    public Task<RunResult> RunAndRecordAsync(bool apply, RunScope scope, string? source, CancellationToken ct) =>
+        RunAndRecordCoreAsync(apply, scope, source, logNotReady: true, ct);
+
+    /// <param name="logNotReady">Whether a not-ready run logs here; the queue's retry loop logs its own line instead.</param>
+    private async Task<RunResult> RunAndRecordCoreAsync(bool apply, RunScope scope, string? source, bool logNotReady, CancellationToken ct)
     {
         await _startup.Value.WaitAsync(ct).ConfigureAwait(false);
         await _runTurn.WaitAsync(ct).ConfigureAwait(false);
@@ -432,8 +436,12 @@ public sealed class ReconcileWorker(
             catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
             {
                 // Not a failure: Shoko is still starting. The caller decides whether to retry.
-                Update(s => s with { LastStatus = WorkerStatus.Waiting, RunStartedAt = null, ActiveApply = null, ActiveSource = null });
-                logger.LogInformation("Shoko is still starting; the run from {Source} could not read its data yet", source);
+                Update(s => s with
+                {
+                    LastStatus = WorkerStatus.Waiting, LastError = null, RunStartedAt = null, ActiveApply = null, ActiveSource = null,
+                });
+                if (logNotReady)
+                    logger.LogInformation("Shoko is still starting; the run from {Source} could not read its data yet", source);
                 throw;
             }
             catch (Exception ex)

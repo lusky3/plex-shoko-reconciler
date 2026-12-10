@@ -411,6 +411,45 @@ public sealed class ReconcileWorkerTests : IDisposable
 
     private static Exception NotReady() => new global::Shoko.Abstractions.Core.Exceptions.DatabaseNotReadyException("not ready");
 
+    /// <summary>Wraps a FakeTimeProvider and reports each one-shot timer (a <c>Task.Delay</c>) as it is created.</summary>
+    private sealed class DelayRecordingTime(FakeTimeProvider inner) : TimeProvider
+    {
+        private readonly SemaphoreSlim _created = new(0);
+        private readonly Queue<TimeSpan> _dues = new();
+
+        public FakeTimeProvider Inner => inner;
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override TimeZoneInfo LocalTimeZone => inner.LocalTimeZone;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = inner.CreateTimer(callback, state, dueTime, period);
+            if (period == Timeout.InfiniteTimeSpan)
+            {
+                lock (_dues)
+                    _dues.Enqueue(dueTime);
+                _created.Release();
+            }
+            return timer;
+        }
+
+        /// <summary>Waits for the next delay to be registered and returns how long it is.</summary>
+        public async Task<TimeSpan> NextDelayAsync()
+        {
+            Assert.True(await _created.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+            lock (_dues)
+                return _dues.Dequeue();
+        }
+    }
+
+    private ReconcileWorker WorkerOn(TimeProvider clock) => new(_runner, _settings, _log, clock);
+
     [Fact]
     public async Task NotReadyRunIsRetriedWithBackOff()
     {
@@ -424,23 +463,24 @@ public sealed class ReconcileWorkerTests : IDisposable
             if (n <= 3)
                 throw NotReady();
         };
-        var sections = _h.Rules.PlexSections!.Count;
-        Assert.Equal(1, sections);
-        var worker = Worker();
+        Assert.Single(_h.Rules.PlexSections!);
+        var clock = new DelayRecordingTime(_time);
+        var worker = WorkerOn(clock);
         await worker.StartAsync(Ct);
+        worker.Update(s => s with { LastError = "stale" });
         worker.TryEnqueue(new TriggerRequest(null, true, "test"));
 
-        foreach (var (attempt, delay) in new[] { (1, 15), (2, 30), (3, 60) })
+        foreach (var (attempt, seconds) in new[] { (1, 15), (2, 30), (3, 60) })
         {
-            await attempts.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            Assert.True(await attempts.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+            Assert.Equal(TimeSpan.FromSeconds(seconds), await clock.NextDelayAsync());
             await Until(worker, s => s.LastStatus == WorkerStatus.Waiting && s.RunStartedAt is null);
-            await Task.Delay(50, Ct);
             Assert.Equal(attempt, Volatile.Read(ref count));
             Assert.Equal(0, worker.ConsecutiveFailures);
+            Assert.Null(worker.Status.LastError);
             Assert.DoesNotContain(WorkerStatus.ErrorPrefix, worker.Status.LastStatus);
 
-            _time.Advance(TimeSpan.FromSeconds(delay - 1));
-            await Task.Delay(50, Ct);
+            _time.Advance(TimeSpan.FromSeconds(seconds - 1));
             Assert.Equal(attempt, Volatile.Read(ref count));
 
             _time.Advance(TimeSpan.FromSeconds(1));
@@ -455,10 +495,45 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task NotReadyRunLogsOneInformationLinePerWait()
+    {
+        _h.NewWatch();
+        _h.Plex.OnList = () => throw NotReady();
+        var clock = new DelayRecordingTime(_time);
+        var worker = WorkerOn(clock);
+        await worker.StartAsync(Ct);
+        worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+        await clock.NextDelayAsync();
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        Assert.Single(_log.Entries, e => e.Message.Contains("Shoko is still starting"));
+        Assert.All(_log.Entries, e => Assert.Null(e.Exception));
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task ADirectNotReadyRunLogsOnceAndWaits()
+    {
+        _h.NewWatch();
+        _h.Plex.OnList = () => throw NotReady();
+        var worker = Worker();
+        worker.Update(s => s with { LastError = "stale" });
+
+        await Assert.ThrowsAsync<global::Shoko.Abstractions.Core.Exceptions.DatabaseNotReadyException>(
+            () => worker.RunAndRecordAsync(true, RunScope.Full, "scheduled_action", Ct));
+
+        Assert.Single(_log.Entries, e => e is { Level: LogLevel.Information, Exception: null } && e.Message.Contains("Shoko is still starting"));
+        Assert.Equal(WorkerStatus.Waiting, worker.Status.LastStatus);
+        Assert.Null(worker.Status.LastError);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+    }
+
+    [Fact]
     public async Task NotReadyFromSettingsReadIsWaiting()
     {
         _h.NewWatch();
-        var worker = Worker();
+        var clock = new DelayRecordingTime(_time);
+        var worker = WorkerOn(clock);
         await worker.StartAsync(Ct);
         await Until(worker, s => s.EffectivePollMinutes is not null);
         var reads = 0;
@@ -470,8 +545,8 @@ public sealed class ReconcileWorkerTests : IDisposable
         };
         worker.TryEnqueue(new TriggerRequest(null, true, "test"));
 
+        Assert.Equal(TimeSpan.FromSeconds(15), await clock.NextDelayAsync());
         await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
-        await Task.Delay(50, Ct);
         Assert.Equal(0, worker.ConsecutiveFailures);
         Assert.Equal(0, _h.Plex.Reads);
 
@@ -488,15 +563,17 @@ public sealed class ReconcileWorkerTests : IDisposable
     {
         _h.NewWatch();
         _h.Plex.OnList = () => throw NotReady();
-        var worker = Worker();
+        var clock = new DelayRecordingTime(_time);
+        var worker = WorkerOn(clock);
         await worker.StartAsync(Ct);
         worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+        await clock.NextDelayAsync();
         await Until(worker, s => s.LastStatus == WorkerStatus.Waiting && s.RunStartedAt is null);
-        await Task.Delay(50, Ct);
 
         await worker.StopAsync(Ct);
 
         Assert.False(worker.Status.LoopRunning);
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
         Assert.Equal(0, worker.ConsecutiveFailures);
         Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
     }
