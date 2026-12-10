@@ -327,7 +327,7 @@ Queue. Requests (`TriggerRequest`: rating keys or none, apply or dry run, source
 
 Sources in use, as the constants of `RunSources`: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key`, `web_ui`, `scheduled_action`.
 
-Polling. With `PollMinutes` above 0 the worker queues a full apply run when it starts and then once per interval. The interval is read once at start (a stored value above 7 days is treated as 7 days), which is why a change needs a restart. `WorkerStatus.EffectivePollMinutes` is the interval in use.
+Polling. The worker first waits for Shoko to finish starting (`ISystemService.WaitForStartupAsync`), with status `waiting`. Only then does it read the poll interval: with `PollMinutes` above 0 it queues a full apply run and then one per interval. The interval is read once, after that wait (a stored value above 7 days is treated as 7 days), which is why a change needs a restart. `WorkerStatus.EffectivePollMinutes` is the interval in use. If Shoko fails to start, or the wait itself throws, that is recorded as one failed run (`error:<exception type>`), the worker logs it at Error, the queue stops taking requests (webhooks and triggers get the queue-full answer) and the worker does nothing more until Shoko restarts. Scheduled actions wait for Shoko to start in the same way.
 
 Not configured. Before each run the worker checks for a Plex token, a Plex URL and at least one library. If any is missing the run is skipped: status `not_configured`, an error text naming what is missing ("Plex token", "Plex URL", "Plex libraries"), and it does not count as a failure.
 
