@@ -108,10 +108,12 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
 
 ### Second round: token sign-out, expired sessions and three refactors (G-X)
 
-- **G-X1** Removing a Plex token the link flow no longer wants also signs it out at plex.tv, so a copy of it (in a
-  backup or a leaked settings file) stops working. This applies to unlinking, to a token replaced by a new link, and
-  to an approved token that is dropped because its PIN was superseded. The plex.tv call and how far it could be
-  verified are recorded under "plex.tv sign-out" below.
+- **G-X1** Unlinking also signs the removed Plex token out at plex.tv, so a copy of it (in a backup or a leaked
+  settings file) stops working. Only an unlink does this. A token that a new link replaces, and an approved token
+  that is dropped because its PIN was superseded, are not signed out: they belong to the same plex.tv device
+  (the same client identifier) as the token that stays in use, and it could not be verified that signing one out
+  leaves the other working. The plex.tv call and how far it could be verified are recorded under "plex.tv
+  sign-out" below.
   - The local change comes first and never depends on plex.tv: the settings are saved, then the sign-out is tried.
   - The sign-out is best effort with the plex.tv client's usual timeout. A failure is logged by its type alone and
     never fails the unlink or the link.
@@ -131,6 +133,13 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
     without `text/html` in `Accept` keeps the bare 401.
   - The check fails closed. A caller is let through only when the `PxarAdmin` policy succeeds; any exception while
     checking counts as not signed in. No handler of a protected route runs for a caller that is not an admin.
+  - It is built as an authentication scheme of the plugin's own that only the page routes name. That is safe
+    because Shoko Server sets its default authenticate and challenge schemes explicitly (`APIExtensions.cs` at
+    `v6.0.1`: `DefaultAuthenticateScheme` and `DefaultChallengeScheme` are `ShokoServer`), so a second registered
+    scheme does not change the server's default.
+  - A test in the worker suite changed in this round beyond a rename: it now waits until the loop has read the
+    poll interval before it makes the settings unreadable. Its assertions are unchanged; the old wait raced the
+    loop's own settings read.
 - **G-X3** Three refactors with no change in behaviour. No test is removed or weakened, and a test changes only where
   it names something that moved.
   - `ReconcileWorker`: the trigger queue (pending requests, coalescing, the limits, closing) is its own class. The
@@ -200,7 +209,12 @@ So the route exists, accepts DELETE, reads the token from the header, and answer
 - Whether plex.tv treats a token typed in by hand (one that belongs to another device, such as a browser) the same
   way. The call carries nothing but the token, so it is expected to sign out whatever device the token belongs to.
 
-A maintainer with a throwaway link can confirm all three: link, unlink, then check that a request to
+- Whether signing out one token ends another token of the same device. This is why a replaced or superseded
+  token is not signed out. To find out: link, link the same account again without unlinking, send the sign-out
+  for the first token by hand, and check that the second token still answers at `https://plex.tv/api/v2/user`.
+  If it does, the sign-out can be widened to replaced and superseded tokens.
+
+A maintainer with a throwaway link can confirm the first three: link, unlink, then check that a request to
 `https://plex.tv/api/v2/user` with the old token answers 401.
 
 ## Shoko date kinds

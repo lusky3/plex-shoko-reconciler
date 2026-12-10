@@ -2338,11 +2338,12 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Empty(_oauth.SignOuts);
     }
 
-    // G-X1: a token a new link replaces is signed out, and the link completes whatever plex.tv answers to that.
+    // G-X1: only an unlink signs a token out. A token a new link replaces is dropped without a plex.tv call, so
+    // the link completes whatever plex.tv would have answered.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ATokenReplacedByANewLinkIsSignedOutAndNeverShown(bool plexFails)
+    public async Task ATokenReplacedByANewLinkIsNotSignedOutAndNeverShown(bool plexFails)
     {
         await Post("/pxar/link/start");
         _oauth.PollToken = "NEW-TOKEN";
@@ -2353,10 +2354,10 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.SeeOther, check.StatusCode);
         Assert.Equal("/pxar/link/servers", check.Headers.Location!.OriginalString);
         Assert.Equal("NEW-TOKEN", _config.PlexToken);
-        Assert.Equal(PlexSecret, Assert.Single(_oauth.SignOuts).Token);
+        Assert.Empty(_oauth.SignOuts);
         Assert.DoesNotContain(_logs.Lines, l => l.Contains(PlexSecret, StringComparison.Ordinal));
         Assert.DoesNotContain(_logs.Lines, l => l.Contains("NEW-TOKEN", StringComparison.Ordinal));
-        Assert.Equal(plexFails, _logs.Lines.Any(l => l.Contains("could not be signed out at plex.tv (PlexException)", StringComparison.Ordinal)));
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains("could not be signed out", StringComparison.Ordinal));
     }
 
     // ---- settings saves that fail ----------------------------------------------------------------------------

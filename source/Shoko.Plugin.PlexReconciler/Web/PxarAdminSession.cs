@@ -9,7 +9,8 @@ namespace Shoko.Plugin.PlexReconciler.Web;
 /// <summary>
 /// The <see cref="PolicyName"/> policy the admin routes require: Shoko's own Admin policy (an admin API key, as before),
 /// or the session cookie that <see cref="PxarSessionEndpoints"/> hands to an admin. Because it is an authorization
-/// policy, a caller with neither is still answered 401 and a signed-in non-admin 403 by Shoko's own pipeline.
+/// policy, a caller with neither is still answered 401 and a signed-in non-admin 403 by Shoko's own pipeline,
+/// except a browser on the page routes, which gets the plugin's own answer (see <see cref="PxarPageRefusal"/>).
 /// </summary>
 public static class PxarAdminSession
 {

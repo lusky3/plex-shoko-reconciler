@@ -170,47 +170,37 @@ public sealed class PlexLinkService(
         if (string.IsNullOrEmpty(token))
             return PlexLinkState.Pending;
 
-        // The token this completion leaves without a use, if any. It is signed out after the lock is released.
-        string unwanted;
-        PlexLinkState state;
         lock (_gate)
         {
             if (_linkedPinId == pinId)
                 return PlexLinkState.Linked;
+            // The link was restarted or removed while plex.tv answered: that token is no longer wanted.
             if (_pending?.PinId != pinId)
+                return PlexLinkState.UnknownPin;
+            settings.Update(c =>
             {
-                // The link was restarted or removed while plex.tv answered: that token is no longer wanted. It is
-                // a working account token all the same, so it is signed out, unless it is the one in use: a second
-                // completion of a PIN that was linked just before a new link was started carries the stored token.
-                unwanted = string.Equals(settings.Current.PlexToken, token, StringComparison.Ordinal) ? "" : token;
-                state = PlexLinkState.UnknownPin;
-            }
-            else
-            {
-                var replaced = "";
-                settings.Update(c =>
-                {
-                    // The saved address belongs to the account that was linked before: another account's token must
-                    // not be sent to it. A first link keeps an address typed in the settings.
-                    if (!string.IsNullOrEmpty(c.PlexToken) && !string.Equals(c.PlexToken, token, StringComparison.Ordinal))
-                    {
-                        replaced = c.PlexToken;
-                        c.PlexUrl = "";
-                    }
-                    c.PlexToken = token;
-                });
-                _pending = null;
-                _linkedPinId = pinId;
-                unwanted = replaced;
-                state = PlexLinkState.Linked;
-            }
+                // The saved address belongs to the account that was linked before: another account's token must
+                // not be sent to it. A first link keeps an address typed in the settings.
+                if (!string.IsNullOrWhiteSpace(c.PlexToken) && !SameToken(c.PlexToken, token))
+                    c.PlexUrl = "";
+                c.PlexToken = token;
+            });
+            _pending = null;
+            _linkedPinId = pinId;
+            return PlexLinkState.Linked;
         }
-        await SignOutAsync(unwanted, clientId).ConfigureAwait(false);
-        return state;
     }
 
     /// <summary>
-    /// Signs a token that was just removed here out at plex.tv, so a copy of it stops working. Best effort: it never
+    /// Whether two token values are the same token. A token typed in by hand may carry a space or a line break
+    /// around it, which the Plex clients trim before they send it.
+    /// </summary>
+    private static bool SameToken(string a, string b) => string.Equals(a.Trim(), b.Trim(), StringComparison.Ordinal);
+
+    /// <summary>
+    /// Signs the token an unlink just removed out at plex.tv, so a copy of it stops working. Only an unlink does
+    /// this. A token that a new link replaces, or one whose PIN was superseded, belongs to the same plex.tv device
+    /// as the token that stays in use, and it is not known whether signing one out would end the other. Best effort: it never
     /// throws, and a failure is logged by its type alone, because the text of a failure may quote the request. Call
     /// it without <see cref="_gate"/> held: it waits for plex.tv. The caller's cancellation is not passed on. The
     /// local change is already saved, and a browser that went away must not leave the token working; the plex.tv

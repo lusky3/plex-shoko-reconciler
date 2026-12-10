@@ -172,7 +172,7 @@ The admin pages use their own form routes. For scripts there are JSON routes und
 - `POST /pxar/auth/plex/poll?pinId=<id>`: asks plex.tv whether the request was approved and, if so, stores the token. `{ "linked": true }` or `{ "linked": false }`; 410 `pin_expired` when the request ran out of time; 409 `unknown_pin` for any other id.
 - `GET /pxar/auth/plex/poll?pinId=<id>`: the same answers from what the server already knows. It asks plex.tv nothing and stores nothing, so only the POST completes a link.
 - `GET /pxar/auth/plex/resources`: the servers the linked account owns.
-- `POST /pxar/auth/plex/unlink`: removes the stored token and the saved server address, and signs the token out at plex.tv. Answers `{ "linked": false, "signedOut": true }`; `signedOut` is false when plex.tv could not be reached, and then the "Shoko Plex Reconciler" device should be removed by hand in your Plex account. Library choices are kept. Unlinking from the Status page does the same. A token you typed in by hand is signed out too.
+- `POST /pxar/auth/plex/unlink`: removes the stored token and the saved server address, and signs the token out at plex.tv. Answers `{ "linked": false, "signedOut": true }`; `signedOut` is false when no token was stored or plex.tv did not confirm the sign-out; in the second case the "Shoko Plex Reconciler" device should be removed by hand in your Plex account. Library choices are kept. Unlinking from the Status page does the same. A token you typed in by hand is signed out too.
 
 ## Where things live
 
