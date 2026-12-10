@@ -439,4 +439,18 @@ public sealed class PlexLinkServiceTests
 
         Assert.Equal(pending, _link.Pending);
     }
+
+    [Fact]
+    public async Task AnUnlinkThatCannotBeSavedKeepsThePendingPin()
+    {
+        var settings = new FakeSettings(_config, _rules);
+        var link = new PlexLinkService(settings, _oauth, _time);
+        var pending = await link.StartAsync(Ct);
+        settings.UpdateThrow = new IOException("disk is read-only");
+
+        Assert.Throws<IOException>(link.Unlink);
+
+        Assert.Equal(pending, link.Pending);
+        Assert.Equal(PlexLinkState.Pending, link.Peek(pending.PinId));
+    }
 }

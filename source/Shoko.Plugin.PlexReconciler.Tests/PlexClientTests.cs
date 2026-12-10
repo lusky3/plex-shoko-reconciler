@@ -801,8 +801,8 @@ public sealed class PlexClientTests
     // Header values are added without validation, so anything but printable ASCII is refused here.
     [Theory]
     [InlineData("tok en")]
-    [InlineData(" token")]
-    [InlineData("token\t")]
+    [InlineData("to ken")]
+    [InlineData("tok\ten")]
     [InlineData("tokén")]
     [InlineData("token\u007f")]
     [InlineData("tok\u0000en")]
@@ -1139,5 +1139,21 @@ public sealed class PlexClientTests
 
         factory.Verify(f => f.CreateClient(PlexClient.HttpClientName), Times.Once);
         Assert.Single(handler.Requests);
+    }
+
+    // A token pasted into the settings with a space or a line break around it worked before the printable-ASCII
+    // rule and must keep working: only what is inside the value is checked.
+    [Theory]
+    [InlineData(" tok-en_1 ")]
+    [InlineData("tok-en_1\n")]
+    [InlineData("\ttok-en_1")]
+    public async Task WhitespaceAroundATokenIsTrimmedNotRefused(string token)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse("""{"MediaContainer": {"size": 0}}"""));
+        var client = MakeClient(handler, () => new PlexConnection(BaseUrl, token, ClientId));
+
+        await client.GetSectionsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal("tok-en_1", Header(Assert.Single(handler.Requests), "X-Plex-Token"));
     }
 }

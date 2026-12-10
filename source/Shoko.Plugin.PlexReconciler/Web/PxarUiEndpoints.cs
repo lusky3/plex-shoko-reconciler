@@ -120,13 +120,14 @@ public static class PxarUiEndpoints
     /// <summary>
     /// The answer to a settings save that threw: Shoko's reason when it refused the values, otherwise a page that
     /// points at the log, where the failure is written. <paramref name="what"/> names what was being saved, as in
-    /// "the libraries". Nothing was saved in either case.
+    /// "the libraries". Nothing was saved in either case. The log names the failure by its type alone, as the JSON
+    /// routes do: the text of a save failure may quote stored values.
     /// </summary>
     private static IResult SaveFailed(Exception ex, string what, ILogger logger, params Markup[] actions)
     {
         if (ex is ConfigurationValidationException)
             return BadRequest($"Shoko refused {what}: {ex.Message}", NavPage.Status, actions);
-        logger.LogError(ex, "Shoko could not save {What}", what);
+        logger.LogError("Shoko could not save {What} ({Type})", what, ex.GetType().Name);
         return Html(
             StatusCodes.Status500InternalServerError,
             PxarHtmlRenderer.Message("Not saved", $"Shoko could not save {what}. See the Shoko log for details.", NavPage.Status, actions));

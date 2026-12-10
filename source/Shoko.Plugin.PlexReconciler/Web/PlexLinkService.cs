@@ -196,14 +196,15 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
     {
         lock (_gate)
         {
-            _pending = null;
-            _linkedPinId = null;
-            _expiredPinId = null;
+            // Save first: if the save throws, nothing has changed, the pending PIN included.
             settings.Update(c =>
             {
                 c.PlexToken = "";
                 c.PlexUrl = "";
             });
+            _pending = null;
+            _linkedPinId = null;
+            _expiredPinId = null;
         }
     }
 }

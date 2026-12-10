@@ -344,7 +344,7 @@ public sealed class PlexOAuthClientTests
     [InlineData("cid", "tok en")]
     [InlineData("cid", "tök")]
     [InlineData("cid", "tok\u0000")]
-    [InlineData("cid", "tok\t")]
+    [InlineData("cid", "tok\ten")]
     public async Task ACharacterOutsidePrintableAsciiInTheClientIdentifierOrTokenIsRejectedBeforeAnyRequest(string clientId, string token)
     {
         var handler = new ThrowingHandler(new IOException());
@@ -366,5 +366,17 @@ public sealed class PlexOAuthClientTests
         await Assert.ThrowsAsync<PlexException>(() => client.StartPinAsync("cid 1", TestContext.Current.CancellationToken));
 
         Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
+    public async Task WhitespaceAroundTheClientIdentifierAndTokenIsTrimmedNotRefused()
+    {
+        var (client, handler) = Make("[]");
+
+        await client.GetResourcesAsync(" secret-token\n", " cid ", TestContext.Current.CancellationToken);
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("secret-token", request.Headers.GetValues("X-Plex-Token").Single());
+        Assert.Equal("cid", request.Headers.GetValues("X-Plex-Client-Identifier").Single());
     }
 }

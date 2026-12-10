@@ -353,7 +353,9 @@ public sealed class PlexClient : IPlexClient
             throw new PlexException($"Plex GET {path} failed: invalid Plex URL");
         }
 
-        if (string.IsNullOrWhiteSpace(conn.Token) || !PlexHeaders.IsPrintableAscii(conn.Token))
+        // A pasted token often carries a space or a line break around it: only what is inside the value is checked.
+        var token = conn.Token?.Trim();
+        if (string.IsNullOrEmpty(token) || !PlexHeaders.IsPrintableAscii(token))
             throw new PlexException($"Plex GET {path} failed: missing or invalid Plex token");
 
         var clientId = string.IsNullOrWhiteSpace(conn.ClientIdentifier)
@@ -364,7 +366,7 @@ public sealed class PlexClient : IPlexClient
 
         var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.TryAddWithoutValidation("X-Plex-Token", conn.Token);
+        request.Headers.TryAddWithoutValidation("X-Plex-Token", token);
         request.Headers.TryAddWithoutValidation("X-Plex-Client-Identifier", clientId);
         if (extraHeaders is not null)
         {

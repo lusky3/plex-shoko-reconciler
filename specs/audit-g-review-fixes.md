@@ -18,7 +18,9 @@ Two guarantees are unchanged: nothing is ever marked unwatched, and a dry run ne
 - **G-R1** An apply run sends its Plex "mark played" calls only to the server it read from. Before each such call the
   run compares the current Plex URL and token with the ones it started with. When either differs, that mark and every
   later R1 mark of the run are listed as `skipped` with the reason `plex_server_changed`, and no call is made. Watch
-  dates (R2, R3) are not affected.
+  dates (R2, R3) are not affected. A mark that would not have been sent anyway keeps its own status: one the
+  ledger already has, and one over the write cap (`capped`). Settings that cannot be read at that point count as
+  changed.
 - **G-R2** A scheduled action throws `InvalidOperationException`, so Shoko's queue shows the job as failed, whenever
   the run it started did not end with the worker status `ok`. The message names the run id and says why: the number
   of failed writes, or that watch dates were held back because of unreadable ledger rows. The existing behaviour for
@@ -54,7 +56,8 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
 - **G-P4** A Plex base URL with a query, a fragment or user info is refused with the existing "invalid Plex URL"
   failure before any request is sent.
 - **G-P5** A Plex token or client identifier with a character outside printable ASCII (0x21 to 0x7E) is refused
-  before any request is sent. In `PlexClient` a bad token gives the existing "missing or invalid Plex token"
+  before any request is sent. Whitespace around the value is trimmed first, so a token pasted with a trailing
+  space or line break keeps working. In `PlexClient` a bad token gives the existing "missing or invalid Plex token"
   failure and a bad client identifier the existing "invalid Plex client identifier" failure, so the message names
   the right setting. `PlexOAuthClient` throws a `PlexException`.
 - **G-P6** The PIN deadline uses plex.tv's relative `expiresIn` when it is present and falls back to the absolute
@@ -65,7 +68,9 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
   `settings_unavailable` when the plugin settings cannot be loaded. Nothing about the failure is in the body.
   The UI routes that save settings (`/pxar/link/server`, `/pxar/link/libraries`, `/pxar/link/unlink`, completing a
   link) answer with the plugin's own error page, not an unhandled exception, when the save throws. The JSON
-  routes `/pxar/auth/plex/unlink` and `/pxar/auth/plex/poll` answer 500 `settings_not_saved` in that case.
+  routes `/pxar/auth/plex/unlink` and `/pxar/auth/plex/poll` answer 500 `settings_not_saved` in that case. Both
+  kinds of route log the failure by its type alone, because its text may quote stored values. A failed unlink
+  changes nothing, a pending PIN included.
 - **G-P9** The same-origin check also compares the scheme when the request itself arrived over HTTPS: an `Origin` or
   `Referer` with scheme `http` is then refused. A request that arrived over plain HTTP (including behind a proxy
   that terminates TLS) is checked on host and port as before.
@@ -114,7 +119,8 @@ and a value read back from its database has no kind.
   6.0.0 hands out the database value: the server's local time, without a kind after a restart. **G-R7:** the plugin
   reads this one with `ShokoTime.FromServerLocal`: a UTC value as is, a local value converted, and a value without a
   kind as the server's local time. That is right on both versions, because 6.0.1 never hands out a value without a
-  kind.
+  kind. A wall-clock time the server's zone skipped when its clocks went forward is read with the zone's standard
+  offset and never throws.
 - Writing a watch date: the plugin passes a `DateTimeKind.Utc` value. Both versions store it correctly and send the
   right instant to AniDB. A value without a kind would be stored correctly but sent to AniDB shifted by the server's
   offset, so the kind must stay UTC.

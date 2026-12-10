@@ -407,8 +407,9 @@ public sealed class ReconcileWorker(
         catch (Exception ex)
         {
             var type = ex.GetType().Name;
-            Finish(null, WorkerStatus.ErrorPrefix + type, SettingsUnreadable(type), failed: true, endsRun: false);
+            // Log before the status is published: whoever sees the new status can then already find its log line.
             logger.LogError(ex, "run from {Source} not started: the plugin settings could not be loaded", request.Source);
+            Finish(null, WorkerStatus.ErrorPrefix + type, SettingsUnreadable(type), failed: true, endsRun: false);
             return true;
         }
         if (missing.Count > 0)

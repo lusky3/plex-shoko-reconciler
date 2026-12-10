@@ -17,8 +17,12 @@ public sealed class ShokoWatchWriter(
     IVideoService videos,
     IUserDataService userData,
     IUserService users,
-    IReconcileSettings settings) : IShokoWatchWriter
+    IReconcileSettings settings,
+    TimeZoneInfo? serverZone = null) : IShokoWatchWriter
 {
+    /// <summary>The zone a last-played date without a kind is in: the server's own, unless a test names one.</summary>
+    private readonly TimeZoneInfo _serverZone = serverZone ?? TimeZoneInfo.Local;
+
     private readonly System.Collections.Concurrent.ConcurrentDictionary<int, int> _writing = new();
 
     /// <summary>
@@ -32,7 +36,7 @@ public sealed class ShokoWatchWriter(
     {
         var (video, user) = Resolve(videoId);
         var data = userData.GetVideoUserData(video, user);
-        return data is null ? new ShokoUserStats(0, null) : new ShokoUserStats(data.PlaybackCount, data.LastPlayedAt is { } at ? ShokoTime.FromServerLocal(at) : null);
+        return data is null ? new ShokoUserStats(0, null) : new ShokoUserStats(data.PlaybackCount, data.LastPlayedAt is { } at ? ShokoTime.FromServerLocal(at, _serverZone) : null);
     }
 
     public async Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct)

@@ -19,8 +19,15 @@ internal static class ShokoTime
 
     /// <param name="value">The date Shoko handed out.</param>
     /// <param name="serverZone">The zone a value without a kind is in.</param>
-    internal static DateTimeOffset FromServerLocal(DateTime value, TimeZoneInfo serverZone) =>
-        value.Kind == DateTimeKind.Unspecified
-            ? new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(value, serverZone))
-            : new DateTimeOffset(value.ToUniversalTime());
+    internal static DateTimeOffset FromServerLocal(DateTime value, TimeZoneInfo serverZone)
+    {
+        if (value.Kind != DateTimeKind.Unspecified)
+            return new DateTimeOffset(value.ToUniversalTime());
+        // A wall-clock time the zone skipped when its clocks went forward cannot be converted, and a throw here
+        // would fail the same write on every run. Such a value can only come from a server whose zone was changed
+        // after it was stored, so read it with the zone's standard offset.
+        return serverZone.IsInvalidTime(value)
+            ? new DateTimeOffset(DateTime.SpecifyKind(value - serverZone.BaseUtcOffset, DateTimeKind.Utc))
+            : new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(value, serverZone));
+    }
 }

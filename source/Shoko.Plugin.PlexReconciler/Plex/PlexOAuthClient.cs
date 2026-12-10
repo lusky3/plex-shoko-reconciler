@@ -124,6 +124,9 @@ public sealed class PlexOAuthClient : IPlexOAuthClient
         Func<string, PlexException>? notFound = null)
     {
         var label = $"plex.tv {method.Method} {path.Split('?')[0]}";
+        // Stored values may carry a space or a line break around them: only what is inside the value is checked.
+        clientId = clientId.Trim();
+        token = token?.Trim();
         if (!PlexHeaders.IsPrintableAscii(clientId) || (token is not null && !PlexHeaders.IsPrintableAscii(token)))
             throw new PlexException($"{label} failed: invalid client identifier or token");
         // The registered client already points at plex.tv; one built by hand may have no base address.

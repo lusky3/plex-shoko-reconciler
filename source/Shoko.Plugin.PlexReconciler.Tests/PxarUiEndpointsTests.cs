@@ -2330,7 +2330,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.DoesNotContain(PlexSecret, page);
         Assert.Equal((PlexSecret, "http://old:32400"), (_config.PlexToken, _config.PlexUrl));
         Assert.Equal([4], _rules.PlexSections);
-        Assert.Contains(_logs.Lines, l => l.Contains("disk is read-only", StringComparison.Ordinal));
+        // The log names the failure by its type alone: the text of a save failure may quote stored values.
+        Assert.Contains(_logs.Lines, l => l.Contains("InvalidOperationException", StringComparison.Ordinal));
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains("disk is read-only", StringComparison.Ordinal));
         Assert.DoesNotContain(_logs.Lines, l => l.Contains(PlexSecret, StringComparison.Ordinal));
     }
 
