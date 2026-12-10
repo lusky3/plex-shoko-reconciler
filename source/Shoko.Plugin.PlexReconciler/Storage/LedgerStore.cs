@@ -588,12 +588,12 @@ public class LedgerStore : IDisposable
     public PxarImportResult ImportPxar(string sourcePath)
     {
         // Read the source first and on a connection of its own: its errors are about that file, not this ledger.
-        var rows = ReadPxarRows(sourcePath);
+        var source = ReadPxarRows(sourcePath);
         return Use(db =>
         {
-            int marks = 0, watches = 0, skipped = 0, already = 0;
+            int marks = 0, watches = 0, skipped = source.Others, already = 0;
             using var transaction = db.BeginTransaction();
-            foreach (var row in rows)
+            foreach (var row in source.Rows)
             {
                 if (!Importable(row))
                     skipped++;
@@ -628,7 +628,27 @@ public class LedgerStore : IDisposable
         string? Before,
         string? After);
 
-    private static List<PxarRow> ReadPxarRows(string sourcePath)
+    /// <summary>
+    /// What was read from a PXAR ledger: the rows of a kind and status the import takes, in id order, and the number
+    /// of all other rows, which are skipped without being read.
+    /// </summary>
+    private sealed record PxarSource(List<PxarRow> Rows, int Others);
+
+    // Marks that were applied, are pending or failed, and watches that were applied. Importable() checks the rest.
+    private const string PxarImportableKindAndStatus =
+        "((kind = $mark AND status IN ($applied, $pending, $failed)) OR (kind = $watch AND status = $applied))";
+
+    private static SqliteCommand PxarCommand(SqliteConnection db, string sql) =>
+        Command(
+            db,
+            sql,
+            ("$mark", ActionKind.MarkPlexPlayed.Value()),
+            ("$watch", ActionKind.SetFileWatched.Value()),
+            ("$applied", Status.Applied.Value()),
+            ("$pending", Status.Pending.Value()),
+            ("$failed", Status.Failed.Value()));
+
+    private static PxarSource ReadPxarRows(string sourcePath)
     {
         if (!File.Exists(sourcePath))
             throw new FileNotFoundException("the PXAR ledger file does not exist", sourcePath);
@@ -657,8 +677,18 @@ public class LedgerStore : IDisposable
         var sql = "SELECT run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at, "
             + (present.Contains("before") ? "before" : "NULL") + ", "
             + (present.Contains("after") ? "after" : "NULL")
-            + " FROM actions ORDER BY id";
-        using var select = Command(db, sql);
+            + " FROM actions WHERE " + PxarImportableKindAndStatus + " ORDER BY id";
+        // One transaction, so the rows and the count are of the same state of the file.
+        using var transaction = db.BeginTransaction();
+        int others;
+        // IS NOT TRUE and not NOT: a row without a kind or a status compares as unknown and must be counted too.
+        using (var count = PxarCommand(db, "SELECT COUNT(*) FROM actions WHERE " + PxarImportableKindAndStatus + " IS NOT TRUE"))
+        {
+            count.Transaction = transaction;
+            others = Convert.ToInt32(count.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+        using var select = PxarCommand(db, sql);
+        select.Transaction = transaction;
         using var rows = select.ExecuteReader();
         var result = new List<PxarRow>();
         while (rows.Read())
@@ -678,7 +708,7 @@ public class LedgerStore : IDisposable
                 Nullable(rows, 11),
                 Nullable(rows, 12)));
         }
-        return result;
+        return new PxarSource(result, others);
     }
 
     private static string? Nullable(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? null : Text(reader, i);
