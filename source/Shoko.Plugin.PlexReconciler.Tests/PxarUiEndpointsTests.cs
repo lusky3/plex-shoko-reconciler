@@ -1466,6 +1466,19 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task TheOneTimeTokenAnswerDoesNotReloadWhileARunIsWaiting()
+    {
+        await Post("/pxar/run?apply=false");
+        Assert.True(_worker.Status.QueuedRequests > 0);
+        Assert.Contains("http-equiv=\"refresh\"", await Get("/pxar"));
+
+        var page = await Body(await Post("/pxar/webhook-token"));
+
+        Assert.Contains($"<code>{_config.WebhookToken}</code>", page);
+        Assert.DoesNotContain("http-equiv=\"refresh\"", page);
+    }
+
+    [Fact]
     public async Task TheTokenConfirmPageChangesNothing()
     {
         var before = StateFingerprint();
@@ -1569,6 +1582,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         foreach (var url in new[] { "/pxar/healthz", "/pxar/api/runs" })
         {
             var response = await Send(HttpMethod.Get, url);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.DoesNotContain(token, await Body(response));
             Assert.DoesNotContain(token, string.Join(' ', response.Headers.SelectMany(h => h.Value)));
         }

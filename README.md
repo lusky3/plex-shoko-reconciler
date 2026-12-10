@@ -124,7 +124,7 @@ All routes are on the Shoko server, under `/pxar`. Error responses are JSON `{ "
 
 ### `POST /pxar/webhook/plex`
 
-For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/pxar/webhook/plex?token=<token>`.
+For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/pxar/webhook/plex?token=<token>`. Plex can't send headers, so the token is in the URL and can appear in Shoko's request log; treat that log as sensitive.
 
 - Needs the token. With an empty "Webhook token" setting the route answers 401 to everything: the webhook is disabled, not open.
 - Only `media.scrobble` events for a selected library queue a run: an apply run scoped to that one item. Other events are accepted and ignored.

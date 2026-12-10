@@ -308,7 +308,8 @@ public static class PxarHtmlRenderer
             ("Last run counts", LastCounts(v.Last))));
         // Without the loop nothing drains the queue: a reload would never show a change, and a new request would only wait.
         // A refused Rules form is not reloaded either: that would throw away what was typed and the reason.
-        var refresh = v.Busy && v.LoopRunning && v.Rules.Error is null;
+        // The answer that shows a new webhook token is not reloaded either: the token is shown once and a reload would lose it.
+        var refresh = v.Busy && v.LoopRunning && v.Rules.Error is null && v.NewWebhookToken is null;
         if (v.LoopRunning)
         {
             runs.Append(!v.Busy

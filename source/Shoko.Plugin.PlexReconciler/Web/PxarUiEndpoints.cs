@@ -192,7 +192,7 @@ public static class PxarUiEndpoints
         });
     }
 
-    private const string NewTokenNotice = "New webhook token saved. Copy it now; it won't be shown again.";
+    private const string NewTokenNotice = "New webhook token saved. Copy it now; it won't be shown again. Reloading this page generates another one.";
 
     private static IResult WebhookTokenConfirm() => Page(PxarHtmlRenderer.WebhookTokenConfirm());
 
