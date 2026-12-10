@@ -14,6 +14,7 @@ using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
 using Shoko.Plugin.PlexReconciler.Shoko;
 using Shoko.Plugin.PlexReconciler.Storage;
+using Shoko.Plugin.PlexReconciler.Web;
 using static Shoko.Plugin.PlexReconciler.Tests.RunnerHarness;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
@@ -412,6 +413,46 @@ public sealed class ReconcileWorkerTests : IDisposable
         await Until(worker, s => s.LastStatus == "error:StartupFailedException");
 
         Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest(null, true, "trigger")));
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task AStartupFailureMakesHealthzUnhealthyAtOnce()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        startup.SetException(new StartupFailedException("database is broken", new InvalidOperationException("inner")));
+        await Until(worker, s => s.StartupFailed);
+
+        var health = PxarHealth.Evaluate(worker.Status, 0, worker.Status.Heartbeat!.Value);
+        Assert.Equal(1, health.FailedRuns);
+        Assert.Equal("ok", health.Loop);
+        Assert.False(health.Ok);
+        Assert.Equal("Shoko failed to start; the plugin does not run", health.Unhealthy);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task AScheduledRunThatFindsShokoNotReadyStaysWaitingAfterStartUp()
+    {
+        _h.Config.PollMinutes = 0;
+        // Continuations run inline and in order: the scheduled run resumes and fails before the loop resumes.
+        var startup = new TaskCompletionSource();
+        var worker = WorkerWaitingFor(startup);
+        var run = worker.RunAndRecordAsync(true, RunScope.Full, "scheduled", Ct);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+        _plex.Throw = NotReady();
+
+        startup.SetResult();
+        await Assert.ThrowsAnyAsync<Exception>(() => run);
+        await Until(worker, s => s.EffectivePollMinutes is not null); // the loop is past its start-up wait
+
+        Assert.Equal(WorkerStatus.Waiting, worker.Status.LastStatus);
+        Assert.Equal(0, worker.ConsecutiveFailures);
         await worker.StopAsync(Ct);
     }
 

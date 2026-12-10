@@ -159,9 +159,9 @@ Both need a Shoko admin and return JSON.
 
 ### `GET /pxar/healthz`
 
-Needs no login. Answers 200 while the background worker is alive and fewer than 3 runs in a row have failed, otherwise 503. The body has `status`, `loop`, `snapshot`, `lastRun`, `failedRuns` and `unhealthy`.
+Needs no login. Answers 200 while the background worker is alive, fewer than 3 runs in a row have failed, and Shoko has not reported a failed start-up; otherwise 503. The body has `status`, `loop`, `snapshot`, `lastRun`, `failedRuns` and `unhealthy`.
 
-`status` is `waiting` while a run waits for Shoko to finish starting, or retries because Shoko's database is not ready yet (after 15 seconds, then 30 seconds, then every 60 seconds). Waiting is not a failure: `failedRuns` does not change and healthz still answers 200.
+`status` is `waiting` while a run waits for Shoko to finish starting, or retries because Shoko's database is not ready yet (after 15 seconds, then 30 seconds, then every 60 seconds). Waiting is not a failure and does not by itself make healthz unhealthy: `failedRuns` does not change, but a failure streak from before the wait still counts, so healthz answers 503 if 3 runs had already failed.
 
 ### Plex link API
 

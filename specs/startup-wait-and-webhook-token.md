@@ -14,7 +14,7 @@ With polling on, the worker queues a run as soon as its hosted service starts. S
 2. While waiting, the worker status is `waiting` (`WorkerStatus.Waiting`). `/pxar/healthz` reports `"status":"waiting"`; the Status page shows "Waiting for Shoko to start". Waiting never changes `failedRuns`.
 3. Requests that arrive while waiting (Plex webhook, `/pxar/trigger`, the Shoko event, the Run buttons) are queued as usual, with the usual coalescing and limits, and run once Shoko has started. The poll timer, and so the start-up run, starts after the wait. The poll interval setting is read after the wait.
 4. A scheduled action that runs while Shoko is starting waits the same way before it runs.
-5. If Shoko reports that its start-up failed (`StartupFailedException`), the worker logs an error, records `error:StartupFailedException` as a failed run, and runs nothing until Shoko is restarted.
+5. If Shoko reports that its start-up failed (`StartupFailedException`), the worker logs an error, records `error:StartupFailedException` as a failed run, and runs nothing until Shoko is restarted. From then on `/pxar/healthz` answers 503 with `unhealthy` "Shoko failed to start; the plugin does not run", since one failed run alone would not reach the 3-run limit.
 6. Without an `ISystemService` (tests, or a host that doesn't provide one), the worker behaves as if Shoko had started.
 
 ### Safety net: "not ready" during a run
@@ -27,7 +27,7 @@ With polling on, the worker queues a run as soon as its hosted service starts. S
 ### Acceptance criteria
 
 1. A run queued before Shoko has started runs only after start-up completes; with polling on, exactly one poll run follows start-up.
-2. While waiting, `/pxar/healthz` answers 200 with `"status":"waiting"` and `failedRuns` unchanged; the Status page shows the waiting state.
+2. While waiting, `/pxar/healthz` reports `"status":"waiting"` with `failedRuns` unchanged, and waiting alone never makes it unhealthy (it answers 200 unless an earlier streak of 3 failed runs already did); the Status page shows the waiting state.
 3. A webhook or trigger request received while waiting is queued and runs after start-up.
 4. A run that throws `DatabaseNotReadyException` (directly or as an inner exception) is retried after 15 s, then 30 s, then 60 s, does not raise `failedRuns`, and never shows `error:DatabaseNotReadyException`.
 5. A `StartupFailedException` from Shoko is logged and recorded as a failed run, and no run starts.
@@ -63,3 +63,5 @@ With polling on, the worker queues a run as soon as its hosted service starts. S
 11. With an empty token the panel says the webhook is disabled.
 12. README and SPEC.md describe the waiting state and the token panel, and README "Triggers and API" has the Tautulli test-dialog note.
 13. The token answer has a hidden "Copy" button for the new token and one inline script; its `Content-Security-Policy` is the usual `/pxar` policy plus `script-src` with that script's SHA-256 hash, and the script contains no token. Every other `/pxar` page has no script and the usual policy.
+14. After a `StartupFailedException`, `/pxar/healthz` answers 503 with that reason although only one run failed.
+15. When the start-up wait ends, it clears only its own `waiting`: if a run (such as a scheduled action) found Shoko not ready while start-up finished, the status stays `waiting`.

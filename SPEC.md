@@ -402,7 +402,7 @@ Anonymous. Returns `{ status, loop, snapshot, lastRun, failedRuns, unhealthy }`.
 
 - 200 while the loop is alive and fewer than 3 runs in a row have failed; otherwise 503.
 - The loop is alive while it is running and either an active run is younger than 360 minutes or, when idle, its heartbeat is no older than twice the poll interval plus 5 minutes. The poll interval is the one the loop runs with (`WorkerStatus.EffectivePollMinutes`, 0 before the loop starts), not the setting, and the route does not read the settings.
-- `status` is the worker's last status, or `starting` before the first run. It is `waiting` while a run waits for Shoko to start or retries after Shoko's database was not ready; that is not a failure, so `failedRuns` is unchanged. `snapshot` is the snapshot state of the last run that produced a result.
+- `status` is the worker's last status, or `starting` before the first run. It is `waiting` while a run waits for Shoko to start or retries after Shoko's database was not ready; that is not a failure, so `failedRuns` is unchanged and waiting alone never makes healthz unhealthy (an earlier streak of 3 failed runs still does). After Shoko reports a failed start-up, `unhealthy` is "Shoko failed to start; the plugin does not run" and healthz answers 503. `snapshot` is the snapshot state of the last run that produced a result.
 
 ## 8. Admin UI (`/pxar`)
 
