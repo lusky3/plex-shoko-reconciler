@@ -12,6 +12,11 @@ coverage/
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite.imported
+reports/
 bin/
 obj/
 *.user
