@@ -202,6 +202,16 @@ public static class PxarHtmlRenderer
     public static string Message(string title, Markup message, NavPage section, params Markup[] actions) =>
         Layout(title, Card($"<h1>{E(title)}</h1><p>{message.Html}</p>" + Actions(actions.Length == 0 ? [BackToStatus] : actions)), section);
 
+    /// <summary>
+    /// The answer to a form a browser sent without a valid sign-in. Every such caller gets the same page, so it does
+    /// not tell whether there ever was a session.
+    /// </summary>
+    public static string SessionExpired() => Message(
+        "Session expired",
+        "Your session has expired, so nothing was saved. Sign in again, then repeat the change.",
+        NavPage.Status,
+        Link(PxarSessionEndpoints.PagePath, "Sign in again"));
+
     public static string PlexTvUnavailable(Markup retry) => Message(
         "plex.tv did not respond",
         "plex.tv did not respond. Check that the Shoko server has internet access, then try again.",
