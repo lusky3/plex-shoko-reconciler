@@ -152,6 +152,34 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
   - `PlexClient`: one send method owns the timeout and the cancellation source for the whole exchange, body read
     included, in place of the three nested send methods.
 
+### Third round: repository automation (G-M)
+
+The maintainer asked for these. They change files an agent branch may not change by itself; no delegated agent
+touched them.
+
+- **G-M1** `renovate.json` does not auto-merge updates of `Microsoft.EntityFrameworkCore.Sqlite`,
+  `Microsoft.Data.Sqlite` or `Shoko.Abstractions`. The SQLite version must match the one Shoko Server ships, and a
+  newer `Shoko.Abstractions` raises the server version the plugin needs, so a person decides.
+- **G-M2** The guardrail script also refuses, on added lines:
+  - `#nullable disable` in a C# file;
+  - in an MSBuild file: a `<Nullable>` value other than `enable`, `<RunAnalyzers>`, `<RunAnalyzersDuringBuild>` or
+    `<EnableNETAnalyzers>` set to `false`, and any `<WarningLevel>`;
+  - a `PackageReference`, `PackageVersion` or `GlobalPackageReference` whose version floats (`*`) or is a range
+    (starts with `[` or `(`).
+  It also treats these as protected paths for an agent branch, whatever folder they are in and however the name is
+  capitalised: `.editorconfig`, `.globalconfig`, `nuget.config`, `Directory.Build.targets` and
+  `Directory.Packages.props`. CI runs the base branch's copy of the script, so these rules apply to pull requests
+  opened after this one is merged.
+- **G-M3** NuGet restore is repeatable. Both projects write a `packages.lock.json`, which is committed. CI and the
+  release workflow restore with `--locked-mode`, so a restore that would resolve differently fails. A `nuget.config`
+  clears inherited sources and allows only nuget.org. Checked locally: a locked restore into an empty package
+  folder, and the release workflow's restore, build and `shoko-build` steps, which produced the same five files in
+  the zip as before.
+- **G-M4** The release workflow checks that the `metadata` branch has not moved since the build before it replaces
+  any release asset. Before, a re-run could replace the zip and then stop, leaving the published manifest with the
+  old checksum. The later check before the manifest commit stays.
+- **G-M5** `scripts/bootstrap-repo-labels.sh` describes the `agent:spec` label as drafting a spec under `specs/`.
+
 ## plex.tv sign-out
 
 ### The call
@@ -240,14 +268,23 @@ and a value read back from its database has no kind.
 
 ## Left for the maintainer
 
-- `renovate.json`: turn auto-merge off for `Microsoft.EntityFrameworkCore.Sqlite`, `Microsoft.Data.Sqlite` and
-  `Shoko.Abstractions`. The SQLite version must match the one Shoko Server ships.
+Not done, because they could not be checked without running them on GitHub, or would need a decision:
+
 - `.github/workflows/factory-renovate-healer.yml`: the job that runs updated dependency code holds write tokens.
-- `scripts/factory-guardrails.mjs`: does not catch `#nullable disable`, a changed `<Nullable>`, a new
-  `.editorconfig` or a floating NuGet version.
-- `.github/workflows/`: locked NuGet restore, a check that the version written into the published manifest keeps the pre-release suffix of the tag (it says `0.1.0` for every release candidate; the workflow only compares the tag with the project version), uploading release
-  assets only after the manifest check, build attestation and plugin code coverage.
-- `global.json` and `mise.toml`: floating SDK and Node versions.
+  Splitting it means redesigning the workflow, and a mistake there only shows when Renovate next opens a failing
+  pull request.
+- The published manifest says `"version": "0.1.0"` for every release candidate. A local run of the release
+  build showed this is how the `shoko-build` tool writes an entry: the numeric version, with the full tag
+  (`v0.1.0-rc.6`) and the channel beside it. The workflow cannot change it, and a check for the suffix would fail
+  every release candidate. How Shoko Server compares releases with the same version was not checked.
+- Build provenance attestation for release assets, and code coverage for the plugin's tests. Both add a new action
+  or package to a workflow that can only be tried by running it.
+- `global.json` and `mise.toml` float within the .NET 10 SDK and Node 24. Pinning them tighter is a choice about how
+  often to take SDK updates.
+- The test project references `Microsoft.Data.Sqlite` 10.0.15 while the plugin compiles against the 10.0.12 the
+  server ships. Lowering it is a dependency downgrade, which the guardrail refuses. G-M1 removes the way a mismatch
+  could reach a release unseen.
+- `ci.yml` honours the `human:allow-test-removal` label by who applied it, not when.
 
 ## Not done, with reasons
 
