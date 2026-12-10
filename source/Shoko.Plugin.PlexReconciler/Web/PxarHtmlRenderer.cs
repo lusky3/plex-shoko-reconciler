@@ -505,8 +505,9 @@ public static class PxarHtmlRenderer
     {
         if (v.PlexTokenStored)
             return "token stored";
-        var kept = v.PlexUrl.Length > 0 || v.PlexLibraries.Count > 0;
-        return Span("bad", "not linked") + (kept ? ". The server and libraries below are kept for linking again." : "");
+        // Unlinking removes the server address with the token, so only the libraries can be left over.
+        var kept = v.PlexLibraries.Count > 0;
+        return Span("bad", "not linked") + (kept ? ". The libraries below are kept for linking again." : "");
     }
 
     private static string MyList(StatusView v)
@@ -678,7 +679,7 @@ public static class PxarHtmlRenderer
 
     public static string Unlink() => Layout(
         "Unlink Plex",
-        Card("<h1>Unlink Plex</h1><p>Remove the stored Plex token? Server and library choices are kept.</p>"
+        Card("<h1>Unlink Plex</h1><p>Remove the stored Plex token and server address? Library choices are kept.</p>"
             + "<p class=\"note\">Runs cannot start until Plex is linked again.</p>"
             + Actions(PostButton(ButtonKind.Danger, "/pxar/link/unlink", "Remove the token"), Cancel)),
         NavPage.Status);

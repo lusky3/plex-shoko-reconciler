@@ -1008,7 +1008,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [InlineData("queued=already", "An apply run is already waiting.")]
     [InlineData("queued=already-dry", "A dry run is already waiting.")]
     [InlineData("queued=full", "The queue is full. Try again shortly.")]
-    [InlineData("unlinked=1", "The Plex token was removed. The server and library choices are kept for linking again.")]
+    [InlineData("unlinked=1", "The Plex token and server address were removed. Library choices are kept for linking again.")]
     [InlineData("saved=libraries", "Libraries saved.")]
     public async Task TheStatusPageShowsAFixedNoticeForAKnownOutcome(string query, string notice) =>
         Assert.Contains($"<p class=\"notice\" role=\"status\">{notice}</p>", await Get("/pxar?" + query));
@@ -1370,13 +1370,15 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task AnUnlinkedAccountWithKeptChoicesSaysTheyAreKept()
     {
+        // Unlinking removes the server address with the token, so only the libraries are left to keep.
         _config.PlexToken = "";
+        _config.PlexUrl = "";
         var page = await Get("/pxar");
         Assert.Contains("<th scope=\"row\">Plex account</th><td><span class=\"bad\">not linked</span>", page);
-        Assert.Contains("The server and libraries below are kept for linking again.", page);
+        Assert.Contains("The libraries below are kept for linking again.", page);
+        Assert.DoesNotContain("The server and libraries", page);
         Assert.Contains("<form method=\"post\" action=\"/pxar/link/start\"><button type=\"submit\" class=\"primary\">Link with Plex</button></form>", page);
 
-        _config.PlexUrl = "";
         _rules.PlexSections = [];
         Assert.DoesNotContain("kept for linking again", await Get("/pxar"));
     }
@@ -2228,10 +2230,10 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task UnlinkAsksFirstAndKeepsTheChoices()
+    public async Task UnlinkAsksFirstRemovesTheServerAddressAndKeepsTheLibraries()
     {
         var confirm = await Get("/pxar/link/unlink");
-        Assert.Contains("Remove the stored Plex token? Server and library choices are kept.", confirm);
+        Assert.Contains("Remove the stored Plex token and server address? Library choices are kept.", confirm);
         Assert.Contains("<form method=\"post\" action=\"/pxar/link/unlink\"><button type=\"submit\" class=\"danger\">Remove the token</button></form>", confirm);
         Assert.Contains("<a href=\"/pxar\">Cancel</a>", confirm);
         Assert.Equal(PlexSecret, _config.PlexToken);
@@ -2240,7 +2242,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.SeeOther, unlink.StatusCode);
         Assert.Equal("/pxar?unlinked=1", unlink.Headers.Location!.OriginalString);
         Assert.Equal("", _config.PlexToken);
-        Assert.Equal("http://plex:32400", _config.PlexUrl);
+        Assert.Equal("", _config.PlexUrl);
         Assert.Equal([4], _rules.PlexSections);
     }
 

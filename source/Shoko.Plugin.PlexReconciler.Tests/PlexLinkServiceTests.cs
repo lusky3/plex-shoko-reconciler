@@ -58,11 +58,12 @@ public sealed class PlexLinkServiceTests
     }
 
     private readonly PlexReconcilerConfig _config = new() { PlexClientIdentifier = "client-1" };
+    private readonly ReconcileRules _rules = new() { PlexSections = [4, 7] };
     private readonly FakeOAuth _oauth = new();
     private readonly FakeTimeProvider _time = new(Start);
     private readonly PlexLinkService _link;
 
-    public PlexLinkServiceTests() => _link = new PlexLinkService(new FakeSettings(_config), _oauth, _time);
+    public PlexLinkServiceTests() => _link = new PlexLinkService(new FakeSettings(_config, _rules), _oauth, _time);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -280,6 +281,62 @@ public sealed class PlexLinkServiceTests
         Assert.False(_link.IsLinked);
         Assert.Null(_link.Pending);
         Assert.Equal(PlexLinkState.UnknownPin, await _link.CompleteAsync(pending.PinId, Ct));
+    }
+
+    // The saved address belongs to the linked account: the next account's token must not be sent to it.
+    [Fact]
+    public void UnlinkClearsTheServerAddressAndKeepsTheLibraries()
+    {
+        _config.PlexToken = "linked-token";
+        _config.PlexUrl = "http://plex:32400";
+
+        _link.Unlink();
+
+        Assert.Equal("", _config.PlexToken);
+        Assert.Equal("", _config.PlexUrl);
+        Assert.Equal([4, 7], _rules.PlexSections);
+    }
+
+    [Fact]
+    public async Task LinkingOverADifferentStoredTokenClearsTheServerAddressAndKeepsTheLibraries()
+    {
+        _config.PlexToken = "first-account-token";
+        _config.PlexUrl = "http://plex:32400";
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "second-account-token";
+
+        Assert.Equal(PlexLinkState.Linked, await _link.CompleteAsync(pending.PinId, Ct));
+
+        Assert.Equal("second-account-token", _config.PlexToken);
+        Assert.Equal("", _config.PlexUrl);
+        Assert.Equal([4, 7], _rules.PlexSections);
+    }
+
+    [Fact]
+    public async Task AFirstLinkKeepsAServerAddressTypedInTheSettings()
+    {
+        _config.PlexUrl = "http://typed:32400";
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "plex-auth-token";
+
+        Assert.Equal(PlexLinkState.Linked, await _link.CompleteAsync(pending.PinId, Ct));
+
+        Assert.Equal("plex-auth-token", _config.PlexToken);
+        Assert.Equal("http://typed:32400", _config.PlexUrl);
+        Assert.Equal([4, 7], _rules.PlexSections);
+    }
+
+    [Fact]
+    public async Task LinkingAgainWithTheTokenAlreadyStoredKeepsTheServerAddress()
+    {
+        _config.PlexToken = "plex-auth-token";
+        _config.PlexUrl = "http://plex:32400";
+        var pending = await _link.StartAsync(Ct);
+        _oauth.Approved[pending.PinId] = "plex-auth-token";
+
+        Assert.Equal(PlexLinkState.Linked, await _link.CompleteAsync(pending.PinId, Ct));
+
+        Assert.Equal("http://plex:32400", _config.PlexUrl);
     }
 
     [Fact]

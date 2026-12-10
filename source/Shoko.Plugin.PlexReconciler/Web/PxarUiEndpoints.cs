@@ -136,7 +136,7 @@ public static class PxarUiEndpoints
             "already" => "An apply run is already waiting.",
             "already-dry" => "A dry run is already waiting.",
             "full" => "The queue is full. Try again shortly.",
-            _ => query["unlinked"] == "1" ? "The Plex token was removed. The server and library choices are kept for linking again."
+            _ => query["unlinked"] == "1" ? "The Plex token and server address were removed. Library choices are kept for linking again."
                 : query["saved"] == "libraries" ? "Libraries saved."
                 : query["saved"] == "rules" ? "Rules saved."
                 : null,

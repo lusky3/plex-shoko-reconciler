@@ -107,7 +107,8 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
     }
 
     /// <summary>
-    /// Asks plex.tv whether the pending PIN was approved and, if so, stores its token and clears the PIN. A
+    /// Asks plex.tv whether the pending PIN was approved and, if so, stores its token and clears the PIN. When a
+    /// different token was stored, the saved server address is cleared with it. A
     /// <paramref name="pinId"/> other than the pending one is refused without calling plex.tv. Asking again for the
     /// PIN that was just linked reports <see cref="PlexLinkState.Linked"/>. A pending PIN that ran out of time, here
     /// or on plex.tv, is forgotten and reports <see cref="PlexLinkState.Expired"/>.
@@ -148,7 +149,14 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
             // The link was restarted or removed while plex.tv answered: that token is no longer wanted.
             if (_pending?.PinId != pinId)
                 return PlexLinkState.UnknownPin;
-            settings.Update(c => c.PlexToken = token);
+            settings.Update(c =>
+            {
+                // The saved address belongs to the account that was linked before: another account's token must
+                // not be sent to it. A first link keeps an address typed in the settings.
+                if (!string.IsNullOrEmpty(c.PlexToken) && !string.Equals(c.PlexToken, token, StringComparison.Ordinal))
+                    c.PlexUrl = "";
+                c.PlexToken = token;
+            });
             _pending = null;
             _linkedPinId = pinId;
             return PlexLinkState.Linked;
@@ -171,7 +179,10 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
         }
     }
 
-    /// <summary>Removes the stored Plex token and forgets any pending PIN.</summary>
+    /// <summary>
+    /// Removes the stored Plex token and the server address that belongs to it, and forgets any pending PIN. The
+    /// library choices are kept.
+    /// </summary>
     public void Unlink()
     {
         lock (_gate)
@@ -179,7 +190,11 @@ public sealed class PlexLinkService(IReconcileSettings settings, IPlexOAuthClien
             _pending = null;
             _linkedPinId = null;
             _expiredPinId = null;
-            settings.Update(c => c.PlexToken = "");
+            settings.Update(c =>
+            {
+                c.PlexToken = "";
+                c.PlexUrl = "";
+            });
         }
     }
 }
