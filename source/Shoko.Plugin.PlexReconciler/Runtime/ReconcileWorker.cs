@@ -36,20 +36,18 @@ public sealed class ReconcileWorker(
     ISystemService? shoko = null) : BackgroundService
 {
     /// <summary>Most scoped requests that wait at once. Webhook callers feed the queue, so it must not grow without limit.</summary>
-    public const int MaxQueuedScopedRequests = 32;
+    public const int MaxQueuedScopedRequests = TriggerQueue.MaxScopedRequests;
 
     /// <summary>Most rating keys one request, or one merged waiting request, may name.</summary>
-    public const int MaxRatingKeysPerRequest = 200;
+    public const int MaxRatingKeysPerRequest = TriggerQueue.MaxRatingKeysPerRequest;
 
     /// <summary>How often the idle loop beats, so a live loop always has a recent heartbeat.</summary>
     internal static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMinutes(1);
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
-    private readonly Lock _gate = new();
-    private readonly List<TriggerRequest> _pending = [];
-    private readonly SemaphoreSlim _signal = new(0);
-    private bool _completed;
+    /// <summary>The waiting requests. Every change of its length reaches the status through <see cref="PublishQueueLength"/>.</summary>
+    private readonly TriggerQueue _queue = new();
 
     /// <summary>How many runs have found Shoko's database not ready; the start-up wait reads it to keep their status.</summary>
     private int _runWaits;
@@ -88,112 +86,17 @@ public sealed class ReconcileWorker(
     public EnqueueOutcome TryEnqueue(TriggerRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        lock (_gate)
-        {
-            if (_completed)
-                return EnqueueOutcome.Rejected;
-            var outcome = Place(request);
-            if (outcome == EnqueueOutcome.Queued)
-            {
-                PublishQueueLength();
-                _signal.Release();
-            }
-            return outcome;
-        }
+        return _queue.TryEnqueue(request, PublishQueueLength);
     }
 
-    private static bool IsFullRun(TriggerRequest request) => request.RatingKeys is not { Count: > 0 };
-
-    private EnqueueOutcome Place(TriggerRequest request)
-    {
-        if (IsFullRun(request))
-        {
-            if (_pending.Exists(p => IsFullRun(p) && p.Apply == request.Apply))
-                return EnqueueOutcome.Coalesced;
-            _pending.Add(request);
-            return EnqueueOutcome.Queued;
-        }
-
-        var keys = request.RatingKeys!.Distinct(StringComparer.Ordinal).ToList();
-        if (keys.Count > MaxRatingKeysPerRequest)
-            return EnqueueOutcome.Rejected;
-        for (var i = 0; i < _pending.Count; i++)
-        {
-            var waiting = _pending[i];
-            if (IsFullRun(waiting) || waiting.Apply != request.Apply)
-                continue;
-            var merged = waiting.RatingKeys!.Union(keys, StringComparer.Ordinal).ToList();
-            if (merged.Count > MaxRatingKeysPerRequest)
-                continue;
-            _pending[i] = waiting with { RatingKeys = merged };
-            return EnqueueOutcome.Coalesced;
-        }
-        if (_pending.Count(p => !IsFullRun(p)) >= MaxQueuedScopedRequests)
-            return EnqueueOutcome.Rejected;
-        _pending.Add(request with { RatingKeys = keys });
-        return EnqueueOutcome.Queued;
-    }
-
-    /// <summary>Call with <see cref="_gate"/> held, so the published lengths keep the order of the changes.</summary>
-    private void PublishQueueLength()
-    {
-        var count = _pending.Count;
-        Update(s => s with { QueuedRequests = count });
-    }
+    /// <summary>The queue calls this with its lock held, so the published lengths keep the order of the changes.</summary>
+    private void PublishQueueLength(int count) => Update(s => s with { QueuedRequests = count });
 
     /// <summary>Ends the consumer loop once the waiting requests have run, and refuses new ones (test seam).</summary>
-    internal void CompleteQueue() => CloseQueue(discardWaiting: false);
-
-    /// <summary>
-    /// Refuses new requests and, when asked, drops the waiting ones. Both happen under one lock, so no request can
-    /// be accepted after the queue was emptied and before it was closed.
-    /// </summary>
-    private void CloseQueue(bool discardWaiting)
-    {
-        lock (_gate)
-        {
-            _completed = true;
-            if (discardWaiting)
-            {
-                _pending.Clear();
-                PublishQueueLength();
-            }
-        }
-        _signal.Release();
-    }
+    internal void CompleteQueue() => _queue.Close(discardWaiting: false, PublishQueueLength);
 
     /// <summary>Takes the next queued request without running it (test seam for an unstarted worker).</summary>
-    internal bool TryDequeue(out TriggerRequest? request)
-    {
-        lock (_gate)
-        {
-            if (_pending.Count == 0)
-            {
-                request = null;
-                return false;
-            }
-            request = _pending[0];
-            _pending.RemoveAt(0);
-            PublishQueueLength();
-            return true;
-        }
-    }
-
-    /// <summary>The next request, or <c>null</c> once the queue is completed and empty.</summary>
-    private async Task<TriggerRequest?> NextAsync(CancellationToken ct)
-    {
-        while (true)
-        {
-            await _signal.WaitAsync(ct).ConfigureAwait(false);
-            if (TryDequeue(out var request))
-                return request;
-            lock (_gate)
-            {
-                if (_completed)
-                    return null;
-            }
-        }
-    }
+    internal bool TryDequeue(out TriggerRequest? request) => _queue.TryDequeue(out request, PublishQueueLength);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -213,7 +116,7 @@ public sealed class ReconcileWorker(
             var poll = StartupPollMinutes();
             timer = poll > 0 ? PollAsync(TimeSpan.FromMinutes(poll), loopCts.Token) : Task.CompletedTask;
             Update(s => s with { EffectivePollMinutes = poll });
-            while (await NextAsync(stoppingToken).ConfigureAwait(false) is { } request)
+            while (await _queue.NextAsync(PublishQueueLength, stoppingToken).ConfigureAwait(false) is { } request)
                 await RunOneAsync(request, stoppingToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -270,7 +173,7 @@ public sealed class ReconcileWorker(
     {
         Finish(null, WorkerStatus.ErrorPrefix + exceptionType, error, failed: true, endsRun: false);
         Update(s => s with { StartupFailed = true });
-        CloseQueue(discardWaiting: true);
+        _queue.Close(discardWaiting: true, PublishQueueLength);
     }
 
     /// <summary>How <see cref="WorkerStatus.LastError"/> reads when Shoko failed to start.</summary>
@@ -420,7 +323,7 @@ public sealed class ReconcileWorker(
             return true;
         }
 
-        var scope = IsFullRun(request)
+        var scope = TriggerQueue.IsFullRun(request)
             ? RunScope.Full
             : new RunScope(RatingKeys: new HashSet<string>(request.RatingKeys!, StringComparer.Ordinal));
         try
