@@ -105,7 +105,7 @@ Service registration (`RegisterServices(IServiceCollection, IApplicationPaths)`)
 
 - The data directory is `<applicationPaths.DataPath>/plugins/<PluginId>/` and is created at registration.
 - `IReconcileSettings` reads the live Shoko-managed configuration through `ConfigurationProvider<PlexReconcilerConfig>`, so a settings change applies to the next run without a restart (the poll interval is the exception, see section 5.6).
-- `IPlexClient` uses a named `HttpClient` with no client timeout; `PlexClient` applies its own per-request timeouts, 60 seconds for reads and 25 seconds for the scrobble write. Its connection details (URL, token, client identifier) are read from the settings on every request.
+- `IPlexClient` uses a named `HttpClient` with no client timeout; `PlexClient` applies its own per-request timeouts, 60 seconds for reads and 25 seconds for the scrobble write. Its connection details (URL, token, client identifier) are read from the settings on every request. A run therefore checks, before each "mark played" call, that the URL and token are still the ones it started with (section 5.4). A base URL with a query, a fragment or user info is refused as an invalid Plex URL, and a token or client identifier with a character outside printable ASCII is refused before any request is sent. Buffered responses are capped at 64 MiB for the Plex server and 4 MiB for plex.tv; a larger body fails as a `PlexException`.
 - `IPlexOAuthClient` is a typed `HttpClient` for `https://plex.tv/` with a 30 second timeout.
 - Neither client follows redirects, so the `X-Plex-Token` header can't be carried to another host. A 3xx answer is a `PlexException` of kind `Redirect`. From the Plex server its message says that the Plex URL redirects and that the final address must be set; the `Location` value is never included.
 - `PlexException` carries a `PlexFailureKind` (`TokenRejected` for HTTP 401, `NoAnswer` for a timeout or a connection failure, `Redirect` for a 3xx, `Other` for the rest) and the HTTP status when there was an answer. The worker keeps the kind of the failure that ended a run (`WorkerStatus.LastPlexFailure`), and the admin pages choose their explanation from it, not from message text.
@@ -141,7 +141,7 @@ Shoko 6's Web UI (2.6.1) can't draw a list or an enum, so three settings are kep
 | --- | --- | --- | --- |
 | `PlexSections` | `List<int>` | `[]` | Plex library ids to scan; each at least 1. Nothing runs while empty. |
 | `PathMap` | `List<PathMapEntry>` | `[]` | `(PlexPrefix, ShokoPrefix)` pairs. A null entry or one with a blank prefix is valid and maps nothing. |
-| `R2bPolicy` | `Record` or `Ignore` | `Record` | Whether an R3 is written or only reported. |
+| `R2bPolicy` | `Record` or `Ignore` | `Record` | Whether an R3 is written or only reported. Any other value is refused when the rules are loaded or saved. |
 
 Validation rejects only what was never accepted: a library id below 1. A path map entry without a prefix is accepted and ignored.
 
@@ -170,13 +170,13 @@ The MyList comes from `IMylistService.GetEntriesAsync(MylistFetchMode.Auto)`, wh
 - the view dates per episode, and which episodes have a watched entry without a date;
 - per file: state, latest view date and anime id, for the report columns.
 
-If `GetEntriesAsync` throws, the run ends as `snapshot_unavailable`: an empty report is published and nothing is planned.
+If `GetEntriesAsync` throws, or listing Shoko's videos fails, the run ends as `snapshot_unavailable`: an empty report is published and nothing is planned. A cancellation and a database that is not ready are not treated this way (section 5.6).
 
 Freshness. Shoko exposes no time at which the MyList was fetched, so the plugin can't measure the age of the cache. A non-empty MyList counts as fresh and an empty one as stale. `SnapshotMaxAgeHours` has no effect today: it is still passed to `SnapshotFreshness.IsFresh`, but the age it is compared with is always zero, so no valid value changes the outcome. The setting is kept so that stored configurations stay valid and so it can take effect once Shoko exposes a fetch time. A stale snapshot blocks R2 and R3 (`stale_snapshot`); R1 is not affected.
 
 ### 5.2 Path matching (`PathMatcher`)
 
-1. `\` and `/` are the same separator in Plex paths, Shoko paths and both path map prefixes.
+1. `\` and `/` are the same separator in Plex paths, Shoko paths and both path map prefixes. All four are compared in Unicode form C, and repeated separators count as one, except a leading `//`.
 2. Null path map entries and entries with a blank prefix on either side are skipped. Trailing separators on prefixes are ignored. The longest Plex prefix is tried first; entries of equal length keep their configured order.
 3. A prefix matches only on a path-component boundary: the path equals the prefix or starts with the prefix plus a separator. The matched prefix is replaced by the Shoko prefix.
 4. Exact lookup of the rewritten path among Shoko's paths (case-sensitive). A hit is a `Match` carrying the Shoko path as Shoko spells it.
@@ -258,6 +258,7 @@ For each executable action, the first of these that applies decides its status:
 - it depends on an R2 that did not get the matching status in this run (`applied` in an apply run, `dry_run` in a dry run): `skipped`, detail `prerequisite_not_applied`. This includes a prerequisite outside the run's scope, which never executed;
 - the run is a dry run: `dry_run`;
 - shutdown was requested: `skipped`, detail `shutdown`;
+- an R1 mark when the Plex URL or token is no longer the one the run started with: `skipped`, detail `plex_server_changed`, and so is every later R1 mark of that run. No call is made, so a mark never goes to a server the run did not read from. Watch dates (R2, R3) are not affected;
 - the write budget is used up: `capped`;
 - otherwise it is written.
 
@@ -327,13 +328,15 @@ Queue. Requests (`TriggerRequest`: rating keys or none, apply or dry run, source
 
 Sources in use, as the constants of `RunSources`: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key`, `web_ui`, `scheduled_action`.
 
-Polling. The worker first waits for Shoko to finish starting (`ISystemService.WaitForStartupAsync`), with status `waiting`. Only then does it read the poll interval: with `PollMinutes` above 0 it queues a full apply run and then one per interval. The interval is read once, after that wait (a stored value above 7 days is treated as 7 days), which is why a change needs a restart. `WorkerStatus.EffectivePollMinutes` is the interval in use. If Shoko fails to start, or the wait itself throws, that is recorded as one failed run (`error:<exception type>`), the worker logs it at Error, the queue stops taking requests (webhooks and triggers get the queue-full answer) and the worker does nothing more until Shoko restarts. Scheduled actions wait for Shoko to start in the same way.
+Polling. The worker first waits for Shoko to finish starting (`ISystemService.WaitForStartupAsync`), with status `waiting`. Only then does it read the poll interval: with `PollMinutes` above 0 it queues a full apply run and then one per interval. The interval is read once, after that wait (a stored value above 7 days is treated as 7 days), which is why a change needs a restart. `WorkerStatus.EffectivePollMinutes` is the interval in use. If Shoko fails to start, or the wait itself throws, that is recorded as one failed run (`error:<exception type>`), the worker logs it at Error, the queue is emptied and stops taking requests in one step (webhooks and triggers get the queue-full answer) and the worker does nothing more until Shoko restarts. Scheduled actions wait for Shoko to start in the same way.
 
 Not configured. Before each run the worker checks for a Plex token, a Plex URL and at least one library. If any is missing the run is skipped: status `not_configured`, an error text naming what is missing ("Plex token", "Plex URL", "Plex libraries"), and it does not count as a failure.
 
 Unloadable settings. Every read of the settings by the worker is inside error handling, because Shoko validates a stored configuration when it loads it and that can throw. At start, a failed read leaves the loop running with polling off until Shoko restarts. Before a run, a failed read ends that request with status `error:<ExceptionType>` and an error text that starts with "The plugin settings could not be loaded"; it counts as a failed run and the next request reads the settings again. The text names the exception type only, never its message.
 
 Database not ready. A run that reads Shoko while its database is not ready throws `DatabaseNotReadyException`, matched by its full type name because Shoko.Abstractions 6.0.0 lacks the type. The snapshot reader rethrows it as `ShokoNotReadyException`, which is not a `ShokoException`, so the runner does not turn it into `snapshot_unavailable`. The worker records status `waiting` without counting a failure, logs at Information and retries the same request after 15 s, then 30 s, then every 60 s, until a run gets past it. A scheduled action that hits it fails with "Shoko is still starting; the action was not run." and is not retried.
+
+Scheduled action results. A scheduled action fails in Shoko's queue (it throws `InvalidOperationException` naming the run id and the reason) whenever its run did not end with the worker status `ok`: writes failed, or watch dates were held back because of unreadable ledger rows, as well as an unavailable snapshot. If its cancellation token is cancelled by the time the run returns, it throws `OperationCanceledException` instead, as `IScheduledAction.Execute` asks, so Shoko shows it as cancelled or queues it again after a shutdown.
 
 Status. `WorkerStatus` is an immutable snapshot: last result and its time, last status (`waiting`, `ok`, `failed`, `snapshot_unavailable`, `ledger_unreadable`, `not_configured` or `error:<ExceptionType>`), last error text, the kind of Plex failure when there was one, consecutive failures, heartbeat, the active run's start, mode and source, queue length, next poll time. A run counts as failed when it throws, when any write failed, when the snapshot was unavailable, or when it held back its SETs for an unreadable ledger row (status `ledger_unreadable`, with an error text that names the first row id). After a run that threw or was skipped, the last result is null so old counts are not shown beside a new failure. The loop refreshes its heartbeat every minute.
 
@@ -343,9 +346,9 @@ Status. `WorkerStatus` is an immutable snapshot: last result and its time, last 
 
 JSON routes under `/pxar/auth/plex`. All need Shoko's Admin policy, carry `Cache-Control: no-store`, and refuse cross-site requests with 403 `cross_origin`, the GETs included.
 
-The same-origin check (`SameOrigin`). A request is cross-site when `Sec-Fetch-Site` is `cross-site`, or when `Origin` or `Referer` is present and is not an http(s) URL on the request's own host and port. A request with none of those headers passes, so scripts keep working. Three limits follow from that:
+The same-origin check (`SameOrigin`). A request is cross-site when `Sec-Fetch-Site` is `cross-site`, or when `Origin` or `Referer` is present and is not an http(s) URL on the request's own host and port. When the request itself arrived over HTTPS, an `Origin` or `Referer` with the scheme `http` is refused too. A request with none of those headers passes, so scripts keep working. Three limits follow from that:
 
-- It compares host and port, not the scheme.
+- For a request that arrived over plain HTTP it compares host and port, not the scheme. That includes a request behind a proxy that terminates TLS, where the scheme cannot be compared.
 - Browsers send `Sec-Fetch-Site` only over HTTPS or to localhost. On a plain-HTTP install a cross-site request that carries neither `Origin` nor `Referer` (an image tag under a no-referrer policy) passes the check. That can only be a GET, which is why no GET route changes state: completing a link is a POST.
 - It fails closed behind a reverse proxy that rewrites `Host`: the browser's `Origin` then names a host the request no longer has, and every form post is refused. The proxy has to pass `Host` through.
 
@@ -353,7 +356,7 @@ The same-origin check (`SameOrigin`). A request is cross-site when `Sec-Fetch-Si
 - `POST /pxar/auth/plex/poll?pinId=<id>`: completes only the PIN this server started. A missing or non-positive `pinId` is 400 `pin_id_required`. A PIN that is not the pending one is 409 `unknown_pin`, and plex.tv is not asked about it. For the pending PIN it calls `GET https://plex.tv/api/v2/pins/{id}`; with a token in the answer it stores `PlexToken`, clears the pending PIN and returns `{ linked: true }`, otherwise `{ linked: false }`. Asking again for the PIN just linked returns `{ linked: true }` without another call. A pending PIN that ran out of time, here or on plex.tv (404), is 410 with `{ linked: false, expired: true, code: "pin_expired", error }`, and stays so until a new PIN is started.
 - `GET /pxar/auth/plex/poll?pinId=<id>`: reports the same states with the same status codes from what the server already knows (`PlexLinkService.Peek`). It does not call plex.tv and stores nothing, so a PIN that was approved on plex.tv reads `{ linked: false }` until the POST completes it.
 - `GET /pxar/auth/plex/resources`: 409 `not_linked` without a token. Otherwise calls `GET https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1` and returns `{ servers: [{ name, connections: [{ name, uri, local }] }] }`. Only resources that provide `server` and have `owned: true` are listed: the account token is sent to the chosen server, and a server shared by someone else must not receive it.
-- `POST /pxar/auth/plex/unlink`: clears `PlexToken` and the pending PIN, returns `{ linked: false }`. `PlexUrl` and `PlexSections` are kept.
+- `POST /pxar/auth/plex/unlink`: clears `PlexToken`, `PlexUrl` and the pending PIN, returns `{ linked: false }`. `PlexSections` is kept. The saved server address belongs to the linked account: completing a link while a different token is still stored clears `PlexUrl` as well, and a first link keeps an address typed in the settings.
 
 A pending PIN stops being pending 30 minutes after it was started (`PlexLinkService.PinLifetime`), or at the expiry plex.tv gave for it when that is earlier; a poll for it then answers 410 `pin_expired`. Either way the link has to be started again. Starting a PIN replaces the pending one, which then is an unknown PIN. A plex.tv failure is 502 `plex_unavailable`.
 
@@ -383,6 +386,7 @@ Anonymous route that does its own authentication, for Tautulli and scripts.
 
 - A matching token, or else Shoko's own authentication with the Admin policy (a Shoko admin API key). No authenticated caller: 401. An authenticated caller who is not an admin: 403 `forbidden`.
 - In the admin branch only, the request must also pass the same-origin check of section 6, or it is 403 `cross_origin`: Shoko's credential may be one a browser sends by itself, and a cross-site form post would otherwise queue an apply run. A request without `Origin`, `Referer` and `Sec-Fetch-Site` passes. The token branch is not checked, because Plex and Tautulli send no `Origin` and the secret is the authorisation.
+- When the plugin settings cannot be loaded, this route and `/pxar/webhook/plex` answer 503 `settings_unavailable`, with nothing about the failure in the body.
 - `apply` query parameter: `true` (default) or `false` for a dry run. Anything else, or a repeated value: 400.
 - Rating keys: `rating_key` in the query (repeatable) and, in an optional JSON object body, `rating_key` and `rating_keys` (an array). A key is a plain decimal id of at most 20 digits, sent as a string or a number. A missing, null or empty key adds nothing (Tautulli sends an empty `rating_key` for events without an item). With no keys the request is a full run. Repeats are dropped and the first-seen order is kept.
 - 400 for a body that is not valid JSON or not an object, an invalid key (`invalid_rating_key`), a `rating_keys` that is not an array, or more than 200 different keys (`too_many_rating_keys`). Reading stops at the first key over the limit, so the keys after it are not validated. 413 for a body over 1 MiB.
@@ -408,7 +412,7 @@ Anonymous. Returns `{ status, loop, snapshot, lastRun, failedRuns, unhealthy }`.
 
 Server-rendered HTML pages for Shoko admins, shown inside Shoko's Web UI as the plugin page and usable directly. See `specs/audit-b2-admin-ui.md`. How the plugin fits Shoko's Web UI (scheduled actions for Apply and Preview, a hidden rules configuration for the settings the settings form cannot draw, one sidebar page per admin page) is in `specs/native-shoko-integration.md`.
 
-- Every route needs the `PxarAdmin` policy: Shoko's Admin policy (an admin API key) or the `pxar_session` cookie. Shoko has no cookie sessions and shows the plugin page as a plain iframe, which carries no API key, so the plugin page is `/pxar/session`. That anonymous page runs one script (`/pxar/session.js`, under `script-src 'self'`) that reads the signed-in user's API key from the web UI's `sessionStorage` (`state`, `apiSession.apikey`) or `localStorage` (`apiSession`, `apikey`) and sends it in an `apikey` header to `POST /pxar/session`. For an admin that answers 204 and sets `pxar_session`: random, `HttpOnly`, `SameSite=Strict`, `Path=/pxar`, kept in memory for at most 12 hours and dropped after 60 minutes unused. A non-admin gets 403, no key 401, and a cross-site request 403. The script then goes to `/pxar`. `/pxar/trigger` and `/pxar/webhook/plex` do not take the cookie. See `specs/embedded-admin-session.md`.
+- Every route needs the `PxarAdmin` policy: Shoko's Admin policy (an admin API key) or the `pxar_session` cookie. Shoko has no cookie sessions and shows the plugin page as a plain iframe, which carries no API key, so the plugin page is `/pxar/session`. That anonymous page runs one script (`/pxar/session.js`, under `script-src 'self'`) that reads the signed-in user's API key from the web UI's `sessionStorage` (`state`, `apiSession.apikey`) or `localStorage` (`apiSession`, `apikey`) and sends it in an `apikey` header to `POST /pxar/session`. For an admin that answers 204 and sets `pxar_session`: random, `HttpOnly`, `SameSite=Strict`, `Path=/pxar`, `Secure` when the request is HTTPS or its `Origin` is an `https` URL (the case behind a proxy that terminates TLS), kept in memory for at most 12 hours and dropped after 60 minutes unused. A non-admin gets 403, no key 401, and a cross-site request 403. The script then goes to `/pxar`. `/pxar/trigger` and `/pxar/webhook/plex` do not take the cookie. See `specs/embedded-admin-session.md`.
 - The pages follow Shoko's web UI: its "Shoko Gray" dark theme colors, no top bar of their own (Shoko's sidebar is the navigation), summary tiles and cards, and the Web Interface Guidelines. See `specs/admin-ui-theme.md`.
 - The admin pages use no JavaScript. Every response carries `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'`. `form-action` and `base-uri` are listed because `default-src` does not cover them; `frame-ancestors 'self'` lets Shoko's Web UI embed the pages.
 - Responses also carry `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Referrer-Policy: same-origin`. The referrer policy keeps page addresses out of requests to other sites. It is not `no-referrer`: with that policy a browser sends `Origin: null` on the page's own form posts, and the same-origin check would refuse them.
@@ -438,7 +442,7 @@ Routes:
 | `GET /pxar/link/sections` | The library picker. |
 | `POST /pxar/link/sections` | Saves the ticked libraries. |
 | `GET /pxar/link/unlink` | The unlink confirmation page. |
-| `POST /pxar/link/unlink` | Removes the stored token. |
+| `POST /pxar/link/unlink` | Removes the stored token and server address. |
 
 There is no `GET /pxar/link/check`: checking a link stores a token, so it is a POST only.
 
@@ -450,7 +454,7 @@ Pages:
 - Plex link. "Link with Plex" starts a PIN and shows the pending page: a link that opens the plex.tv approval page in a new tab, how many minutes are left, when the request was started, a "Check link status" button and "Start over". There is no automatic polling, because the pages run no script. A check that names a PIN other than the pending one, or none, answers 409 with "This sign-in request was replaced by a newer one. Use the newest tab or start again."; an expired one answers 410 and offers to start again; a plex.tv failure answers 502 with a retry button.
 - Server picker. Lists the addresses plex.tv returns for the servers the account owns and marks the current one. An address is saved only if plex.tv lists it for the account and the server answers there with the stored token; otherwise the page says whether the address did not answer, redirects, or rejected the token, and saves nothing.
 - Library picker. Lists the libraries the server reports, with the saved ones ticked. Saving refuses an empty selection ("Select at least one library."), an id that is not a whole number of at least 1, and a library the server does not report.
-- Unlink. `GET /pxar/link/unlink` asks for confirmation; the POST removes the stored token and forgets a pending PIN. The server and library choices are kept.
+- Unlink. `GET /pxar/link/unlink` asks for confirmation; the POST removes the stored token and server address and forgets a pending PIN. The library choices are kept. The server list marks a plain `http` address as "not encrypted"; one that is also not local has no "Use this address" button and is refused by `POST /pxar/link/server` with a 400, because the account token would cross the internet in clear text. It can still be typed in Shoko's settings. A settings save that fails on one of these pages answers with the plugin's own error page.
 - Runs. Each stored run with its mode, what started it, snapshot state and counts; one run's rows with labels beside the wire values and a legend for the rules, results and reasons that occur.
 - Reported. The reported rows of the latest full run whose snapshot was not unavailable, counted per rule and reason, with the change against the previous such run of the same mode (dry run against dry run, apply against apply; a dry run and an apply run a minute apart list the same items, so comparing across modes would show no change). Reasons that dropped to zero stay listed.
 

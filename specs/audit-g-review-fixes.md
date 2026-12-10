@@ -53,9 +53,10 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
   client. A larger body fails as an ordinary `PlexException`.
 - **G-P4** A Plex base URL with a query, a fragment or user info is refused with the existing "invalid Plex URL"
   failure before any request is sent.
-- **G-P5** A Plex token or client identifier with a character outside printable ASCII (0x21 to 0x7E) is refused with
-  the existing "missing or invalid Plex token" failure in `PlexClient`, and with a `PlexException` in
-  `PlexOAuthClient`, before any request is sent.
+- **G-P5** A Plex token or client identifier with a character outside printable ASCII (0x21 to 0x7E) is refused
+  before any request is sent. In `PlexClient` a bad token gives the existing "missing or invalid Plex token"
+  failure and a bad client identifier the existing "invalid Plex client identifier" failure, so the message names
+  the right setting. `PlexOAuthClient` throws a `PlexException`.
 - **G-P6** The PIN deadline uses plex.tv's relative `expiresIn` when it is present and falls back to the absolute
   `expiresAt` only when it is not. The 30 minute cap stays.
 - **G-P7** A PIN is polled with the client identifier it was started with, even if the stored identifier changes in
@@ -63,7 +64,8 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
 - **G-P8** `POST /pxar/webhook/plex` and `POST /pxar/trigger` answer 503 with `{ error, code }` and the code
   `settings_unavailable` when the plugin settings cannot be loaded. Nothing about the failure is in the body.
   The UI routes that save settings (`/pxar/link/server`, `/pxar/link/libraries`, `/pxar/link/unlink`, completing a
-  link) answer with the plugin's own error page, not an unhandled exception, when the save throws.
+  link) answer with the plugin's own error page, not an unhandled exception, when the save throws. The JSON
+  routes `/pxar/auth/plex/unlink` and `/pxar/auth/plex/poll` answer 500 `settings_not_saved` in that case.
 - **G-P9** The same-origin check also compares the scheme when the request itself arrived over HTTPS: an `Origin` or
   `Referer` with scheme `http` is then refused. A request that arrived over plain HTTP (including behind a proxy
   that terminates TLS) is checked on host and port as before.
@@ -76,7 +78,8 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
 
 - **G-S1** Report pruning removes only files whose name is a valid run id plus `.csv`, `.json` or `.html`. It never
   removes a file of the run that was just published, and it removes the files of a run together. Other files in the
-  reports folder are left alone and do not count towards the limit.
+  reports folder are left alone and do not count towards the limit. A `<run id>.csv.partial` left by a crash is
+  still cleaned up, for valid run ids only.
 - **G-S2** A played Plex item whose media parts are several locations of one Shoko video is planned once: one action
   or one report row, not one per part.
 - **G-S3** When opening the ledger removes rows with a status the plugin does not use, it logs the number of rows
