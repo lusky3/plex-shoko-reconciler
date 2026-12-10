@@ -2292,6 +2292,90 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Equal([4], _rules.PlexSections);
     }
 
+    // ---- settings saves that fail ----------------------------------------------------------------------------
+
+    private void FailEverySave(Exception failure)
+    {
+        _settings.UpdateThrow = failure;
+        _settings.UpdateRulesThrow = failure;
+    }
+
+    private static ConfigurationValidationException Refused<T>(string field) =>
+        new(
+            "save",
+            TestConfigurationInfo.For<T>(Mock.Of<IConfigurationService>(), null),
+            new Dictionary<string, IReadOnlyList<string>> { [field] = ["not acceptable"] });
+
+    [Theory]
+    [InlineData("/pxar/link/server", "uri", "http://plex:32400", "Shoko could not save the Plex server address.")]
+    [InlineData("/pxar/link/sections", "section", "7", "Shoko could not save the libraries.")]
+    [InlineData("/pxar/link/unlink", "confirm", "1", "Shoko could not save the removal of the Plex link.")]
+    public async Task ASettingsSaveThatFailsIsAnErrorPageAndChangesNothing(string url, string field, string value, string message)
+    {
+        _config.PlexUrl = "http://old:32400";
+        _oauth.Servers = [new PlexServer("Home", [new PlexServerConnection("http://plex:32400", true)])];
+        FailEverySave(new InvalidOperationException("disk is read-only"));
+
+        var r = await Post(url, (field, value));
+
+        Assert.Equal(HttpStatusCode.InternalServerError, r.StatusCode);
+        Assert.Equal(Csp, r.Headers.GetValues("Content-Security-Policy").Single());
+        var page = await Body(r);
+        Assert.Contains(message + " See the Shoko log for details.", page);
+        Assert.Contains("<a href=\"/pxar\">", page);
+        Assert.DoesNotContain("disk is read-only", page);
+        Assert.DoesNotContain(PlexSecret, page);
+        Assert.Equal((PlexSecret, "http://old:32400"), (_config.PlexToken, _config.PlexUrl));
+        Assert.Equal([4], _rules.PlexSections);
+        Assert.Contains(_logs.Lines, l => l.Contains("disk is read-only", StringComparison.Ordinal));
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains(PlexSecret, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ASettingsSaveShokoRefusesShowsWhy()
+    {
+        _settings.UpdateThrow = Refused<PlexReconcilerConfig>("PlexUrl");
+        _settings.UpdateRulesThrow = Refused<ReconcileRules>("PlexSections");
+
+        var server = await Post("/pxar/link/server", ("uri", "http://plex:32400"));
+        var libraries = await Post("/pxar/link/sections", ("section", "7"));
+        var unlink = await Post("/pxar/link/unlink");
+
+        Assert.Equal(HttpStatusCode.BadRequest, server.StatusCode);
+        Assert.Contains("Shoko refused the Plex server address: Unable to save configuration", await Body(server));
+        Assert.Equal(HttpStatusCode.BadRequest, libraries.StatusCode);
+        Assert.Contains("Shoko refused the libraries: Unable to save configuration", await Body(libraries));
+        Assert.Equal(HttpStatusCode.BadRequest, unlink.StatusCode);
+        Assert.Contains("Shoko refused the removal of the Plex link: Unable to save configuration", await Body(unlink));
+        Assert.Equal(PlexSecret, _config.PlexToken);
+    }
+
+    [Fact]
+    public async Task ALinkWhoseTokenCannotBeSavedIsAnErrorPageAndCanBeCheckedAgain()
+    {
+        _config.PlexToken = "";
+        await Post("/pxar/link/start");
+        _oauth.PollToken = "NEW-TOKEN";
+        _settings.UpdateThrow = new InvalidOperationException("disk is read-only");
+
+        var failed = await Post("/pxar/link/check", ("pin", "99"));
+
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        Assert.Equal(Csp, failed.Headers.GetValues("Content-Security-Policy").Single());
+        var page = await Body(failed);
+        Assert.Contains("Shoko could not save the Plex token. See the Shoko log for details.", page);
+        Assert.Contains("<form method=\"post\" action=\"/pxar/link/check\"><input type=\"hidden\" name=\"pin\" value=\"99\">", page);
+        Assert.DoesNotContain("disk is read-only", page);
+        Assert.DoesNotContain("NEW-TOKEN", page);
+        Assert.Equal("", _config.PlexToken);
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains("NEW-TOKEN", StringComparison.Ordinal));
+
+        _settings.UpdateThrow = null;
+        var again = await Post("/pxar/link/check", ("pin", "99"));
+        Assert.Equal("/pxar/link/servers", again.Headers.Location!.OriginalString);
+        Assert.Equal("NEW-TOKEN", _config.PlexToken);
+    }
+
     [Fact]
     public async Task NonFormPostToServerAndSectionsReturns400WithSecurityHeaders()
     {

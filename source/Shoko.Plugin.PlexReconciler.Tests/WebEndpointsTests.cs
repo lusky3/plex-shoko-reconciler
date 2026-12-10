@@ -1201,6 +1201,60 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/pxar/healthz", Ct)).StatusCode);
     }
 
+    [Theory]
+    [InlineData("/pxar/webhook/plex?token=hook-secret", null)]
+    [InlineData("/pxar/webhook/plex", null)]
+    [InlineData("/pxar/trigger?token=hook-secret", null)]
+    [InlineData("/pxar/trigger", null)]
+    [InlineData("/pxar/trigger", "admin")]
+    public async Task TheWebhookAndTheTriggerAnswer503WhileTheSettingsCannotBeLoaded(string url, string? auth)
+    {
+        _settings.Throw = new InvalidOperationException("stored configuration is invalid: private detail");
+
+        var r = await Send(HttpMethod.Post, url, auth, Form(Scrobble("media.scrobble", "5", 4)));
+
+        await AssertError(r, HttpStatusCode.ServiceUnavailable, "settings_unavailable");
+        var body = await r.Content.ReadAsStringAsync(Ct);
+        Assert.DoesNotContain("private detail", body);
+        Assert.DoesNotContain("InvalidOperationException", body);
+        Assert.DoesNotContain(Token, body);
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task AnUnlinkThatCannotBeSavedIsAJsonErrorAndKeepsTheToken()
+    {
+        _config.PlexToken = "linked-token";
+        _settings.UpdateThrow = new InvalidOperationException("disk is read-only");
+
+        var r = await Send(HttpMethod.Post, "/pxar/auth/plex/unlink", "admin");
+
+        await AssertError(r, HttpStatusCode.InternalServerError, "settings_not_saved");
+        Assert.DoesNotContain("disk is read-only", await r.Content.ReadAsStringAsync(Ct));
+        Assert.Equal("linked-token", _config.PlexToken);
+    }
+
+    [Fact]
+    public async Task ALinkWhoseTokenCannotBeSavedIsAJsonErrorAndStaysPending()
+    {
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Post, "/pxar/auth/plex/start", "admin")).StatusCode);
+        _oauth.PollToken = "approved-token";
+        _settings.UpdateThrow = new InvalidOperationException("disk is read-only");
+
+        var r = await Send(HttpMethod.Post, "/pxar/auth/plex/poll?pinId=99", "admin");
+
+        await AssertError(r, HttpStatusCode.InternalServerError, "settings_not_saved");
+        var body = await r.Content.ReadAsStringAsync(Ct);
+        Assert.DoesNotContain("disk is read-only", body);
+        Assert.DoesNotContain("approved-token", body);
+        Assert.Equal("", _config.PlexToken);
+
+        _settings.UpdateThrow = null;
+        var again = await Send(HttpMethod.Post, "/pxar/auth/plex/poll?pinId=99", "admin");
+        Assert.True((await Json(again)).GetProperty("linked").GetBoolean());
+        Assert.Equal("approved-token", _config.PlexToken);
+    }
+
     [Fact]
     public async Task HealthzIsStaleWhenTheHeartbeatIsOld()
     {

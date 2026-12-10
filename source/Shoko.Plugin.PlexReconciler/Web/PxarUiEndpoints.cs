@@ -117,6 +117,21 @@ public static class PxarUiEndpoints
         }
     }
 
+    /// <summary>
+    /// The answer to a settings save that threw: Shoko's reason when it refused the values, otherwise a page that
+    /// points at the log, where the failure is written. <paramref name="what"/> names what was being saved, as in
+    /// "the libraries". Nothing was saved in either case.
+    /// </summary>
+    private static IResult SaveFailed(Exception ex, string what, ILogger logger, params Markup[] actions)
+    {
+        if (ex is ConfigurationValidationException)
+            return BadRequest($"Shoko refused {what}: {ex.Message}", NavPage.Status, actions);
+        logger.LogError(ex, "Shoko could not save {What}", what);
+        return Html(
+            StatusCodes.Status500InternalServerError,
+            PxarHtmlRenderer.Message("Not saved", $"Shoko could not save {what}. See the Shoko log for details.", NavPage.Status, actions));
+    }
+
     private static Markup RetryButton(string action, string label) => PxarHtmlRenderer.PostButton(action, label);
 
     private static Markup RetryLink(string href, string label) =>
@@ -467,7 +482,8 @@ public static class PxarUiEndpoints
     /// complete a request its user never approved. The id comes from the form body alone and the code from nowhere,
     /// so a crafted link cannot name a PIN, and a PIN this server did not start is never asked about.
     /// </summary>
-    private static async Task<IResult> LinkCheckAsync(HttpRequest request, [FromServices] PlexLinkService link, CancellationToken ct)
+    private static async Task<IResult> LinkCheckAsync(
+        HttpRequest request, [FromServices] PlexLinkService link, [FromServices] ILogger<ReconcileWorker> logger, CancellationToken ct)
     {
         var form = await TryReadFormAsync(request, ct);
         var named = long.TryParse(form?[PinField].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0;
@@ -486,6 +502,13 @@ public static class PxarUiEndpoints
         catch (PlexException)
         {
             return BadGateway(PxarHtmlRenderer.PlexTvUnavailable(PxarHtmlRenderer.PostButton("/pxar/link/check", "Check again", (PinField, id))));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Past plex.tv, completing a link only saves the token. The request stays pending, so it can be checked again.
+            return SaveFailed(
+                ex, "the Plex token", logger,
+                PxarHtmlRenderer.PostButton("/pxar/link/check", "Check again", (PinField, id)), RetryLink("/pxar", "Back to status"));
         }
     }
 
@@ -543,6 +566,7 @@ public static class PxarUiEndpoints
         [FromServices] IReconcileSettings settings,
         [FromServices] IPlexOAuthClient oauth,
         [FromServices] IPlexServerProbe probe,
+        [FromServices] ILogger<ReconcileWorker> logger,
         CancellationToken ct)
     {
         var config = settings.Current;
@@ -579,7 +603,14 @@ public static class PxarUiEndpoints
                 _ => PxarHtmlRenderer.AddressNotReachable(uri),
             });
         }
-        settings.Update(c => c.PlexUrl = uri);
+        try
+        {
+            settings.Update(c => c.PlexUrl = uri);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return SaveFailed(ex, "the Plex server address", logger);
+        }
         return SeeOther("/pxar/link/sections");
     }
 
@@ -621,7 +652,8 @@ public static class PxarUiEndpoints
     }
 
     private static async Task<IResult> LinkSaveLibrariesAsync(
-        HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] IPlexClient plex, CancellationToken ct)
+        HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] IPlexClient plex,
+        [FromServices] ILogger<ReconcileWorker> logger, CancellationToken ct)
     {
         var config = settings.Current;
         if (!CanPickLibraries(config))
@@ -642,16 +674,30 @@ public static class PxarUiEndpoints
         {
             return PlexServerFailure(ex, config.PlexUrl);
         }
-        settings.UpdateRules(r => r.PlexSections = [.. picked]);
+        try
+        {
+            settings.UpdateRules(r => r.PlexSections = [.. picked]);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return SaveFailed(ex, "the libraries", logger);
+        }
         return SeeOther("/pxar?saved=libraries");
     }
 
     private static IResult LinkUnlinkConfirm([FromServices] PlexLinkService link) =>
         link.IsLinked ? Page(PxarHtmlRenderer.Unlink()) : SeeOther("/pxar");
 
-    private static IResult LinkUnlink([FromServices] PlexLinkService link)
+    private static IResult LinkUnlink([FromServices] PlexLinkService link, [FromServices] ILogger<ReconcileWorker> logger)
     {
-        link.Unlink();
+        try
+        {
+            link.Unlink();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return SaveFailed(ex, "the removal of the Plex link", logger);
+        }
         return SeeOther("/pxar?unlinked=1");
     }
 }
