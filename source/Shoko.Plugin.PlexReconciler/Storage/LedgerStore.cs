@@ -45,6 +45,8 @@ public class LedgerStore : IDisposable
         );
         CREATE INDEX IF NOT EXISTS ix_actions_kind_status_rk ON actions (kind, status, rating_key);
         CREATE INDEX IF NOT EXISTS ix_actions_kind_status_file ON actions (kind, status, file_id);
+        CREATE INDEX IF NOT EXISTS ix_actions_kind_rk_id ON actions (kind, rating_key, id);
+        CREATE INDEX IF NOT EXISTS ix_actions_kind_file_id ON actions (kind, file_id, id);
         """;
 
     // Static statements only (no SQL built from strings).
@@ -63,10 +65,10 @@ public class LedgerStore : IDisposable
     private const string SeenFileIdQuery =
         "SELECT 1 FROM actions WHERE kind = $kind AND file_id = $key AND status = $status LIMIT 1";
 
-    private const string NewestForRatingKeyQuery =
+    internal const string NewestForRatingKeyQuery =
         "SELECT id, status, detail FROM actions WHERE kind = $kind AND rating_key = $key AND id < $before ORDER BY id DESC LIMIT 1";
 
-    private const string NewestForFileIdQuery =
+    internal const string NewestForFileIdQuery =
         "SELECT id, status, detail FROM actions WHERE kind = $kind AND file_id = $key AND id < $before ORDER BY id DESC LIMIT 1";
 
     /// <summary>Final states of a write.</summary>
