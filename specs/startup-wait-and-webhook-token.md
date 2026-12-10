@@ -1,6 +1,6 @@
 # Wait for Shoko to start; webhook token on the Status page
 
-Status: proposed. Target release: 0.1.0-rc.6.
+Status: proposed. Target release: 0.1.0-rc.6. (Changed later: implemented; the code is in the repository.)
 
 ## 1. Runs wait for Shoko to start
 
@@ -14,7 +14,7 @@ With polling on, the worker queues a run as soon as its hosted service starts. S
 2. While waiting, the worker status is `waiting` (`WorkerStatus.Waiting`). `/pxar/healthz` reports `"status":"waiting"`; the Status page shows "Waiting for Shoko to start". Waiting never changes `failedRuns`.
 3. Requests that arrive while waiting (Plex webhook, `/pxar/trigger`, the Shoko event, the Run buttons) are queued as usual, with the usual coalescing and limits, and run once Shoko has started. The poll timer, and so the start-up run, starts after the wait. The poll interval setting is read after the wait.
 4. A scheduled action that runs while Shoko is starting waits the same way before it runs.
-5. If Shoko reports that its start-up failed (`StartupFailedException`), the worker logs an error, records `error:StartupFailedException` as a failed run, and runs nothing until Shoko is restarted. From then on `/pxar/healthz` answers 503 with `unhealthy` "Shoko failed to start; the plugin does not run", since one failed run alone would not reach the 3-run limit.
+5. If Shoko reports that its start-up failed (`StartupFailedException`), the worker logs an error, records `error:StartupFailedException` as a failed run, and runs nothing until Shoko is restarted. From then on `/pxar/healthz` answers 503 with `unhealthy` "Shoko failed to start; the plugin does not run", since one failed run alone would not reach the 3-run limit. (Changed later: from then on the queue is closed, so a new request is rejected and nothing waits, see G-R4 in `specs/audit-g-review-fixes.md`.)
 6. Without an `ISystemService` (tests, or a host that doesn't provide one), the worker behaves as if Shoko had started.
 
 ### Safety net: "not ready" during a run

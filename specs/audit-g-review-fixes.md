@@ -3,7 +3,7 @@
 ## Scope
 
 Fixes for the findings of the whole-plugin review of December 2026 (code audit, clean code and security lenses).
-Files in scope: everything under `source/`, `README.md`, `SPEC.md`, `.gitignore` and `specs/`.
+Files in scope: everything under `source/`, `README.md`, `SPEC.md`, `docs/factory.md`, `.gitignore` and `specs/`.
 
 Out of scope, because an agent branch may not change them: `.github/`, `scripts/`, `renovate.json`, `global.json`,
 `mise.toml`, `package.json`, `AGENTS.md` and `Directory.Build.props`. The findings that need those files are listed
@@ -66,7 +66,7 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
   between.
 - **G-P8** `POST /pxar/webhook/plex` and `POST /pxar/trigger` answer 503 with `{ error, code }` and the code
   `settings_unavailable` when the plugin settings cannot be loaded. Nothing about the failure is in the body.
-  The UI routes that save settings (`/pxar/link/server`, `/pxar/link/libraries`, `/pxar/link/unlink`, completing a
+  The UI routes that save settings (`/pxar/link/server`, `/pxar/link/sections`, `/pxar/link/unlink`, completing a
   link) answer with the plugin's own error page, not an unhandled exception, when the save throws. The JSON
   routes `/pxar/auth/plex/unlink` and `/pxar/auth/plex/poll` answer 500 `settings_not_saved` in that case. Both
   kinds of route log the failure by its type alone, because its text may quote stored values. A failed unlink
@@ -84,7 +84,7 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
 - **G-S1** Report pruning removes only files whose name is a valid run id plus `.csv`, `.json` or `.html`. It never
   removes a file of the run that was just published, and it removes the files of a run together. Other files in the
   reports folder are left alone and do not count towards the limit. A `<run id>.csv.partial` left by a crash is
-  still cleaned up, for valid run ids only.
+  still cleaned up, for valid run ids only. The newest such file is kept, because it may still be in progress.
 - **G-S2** A played Plex item whose media parts are several locations of one Shoko video is planned once: one action
   or one report row, not one per part.
 - **G-S3** When opening the ledger removes rows with a status the plugin does not use, it logs the number of rows
@@ -105,6 +105,9 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
   of a replacement file gets its own date through R3.
 - **G-S10** `SPEC.md` section 6 and the README describe G-R1, G-R2, G-P1, G-P2, G-P8 and G-P9 where they describe
   the behaviour today.
+- **G-S11** An earlier spec keeps what it decided at the time. Where a later spec made one of its statements untrue,
+  it carries a short "(Changed later: ...)" note at that spot that names the later spec. `docs/factory.md` matches
+  the workflows, the guardrail script and the tool configuration as they are now.
 
 ### Second round: token sign-out, expired sessions and three refactors (G-X)
 
@@ -116,7 +119,7 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
   sign-out" below.
   - The local change comes first and never depends on plex.tv: the settings are saved, then the sign-out is tried.
   - The sign-out is best effort with the plex.tv client's usual timeout. A failure is logged by its type alone and
-    never fails the unlink or the link.
+    never fails the unlink.
   - After an unlink the Status page says which happened: the token was signed out at plex.tv, or it could not be and
     the "Shoko Plex Reconciler" device should be removed by hand in the Plex account's authorised devices.
   - The unlink confirmation says the token is also signed out at plex.tv, and that a token typed in by hand (for
@@ -208,7 +211,6 @@ So the route exists, accepts DELETE, reads the token from the header, and answer
   only its token stops working.
 - Whether plex.tv treats a token typed in by hand (one that belongs to another device, such as a browser) the same
   way. The call carries nothing but the token, so it is expected to sign out whatever device the token belongs to.
-
 - Whether signing out one token ends another token of the same device. This is why a replaced or superseded
   token is not signed out. To find out: link, link the same account again without unlinking, send the sign-out
   for the first token by hand, and check that the second token still answers at `https://plex.tv/api/v2/user`.
@@ -243,7 +245,7 @@ and a value read back from its database has no kind.
 - `.github/workflows/factory-renovate-healer.yml`: the job that runs updated dependency code holds write tokens.
 - `scripts/factory-guardrails.mjs`: does not catch `#nullable disable`, a changed `<Nullable>`, a new
   `.editorconfig` or a floating NuGet version.
-- `.github/workflows/`: locked NuGet restore, a check that the manifest version matches the tag, uploading release
+- `.github/workflows/`: locked NuGet restore, a check that the version written into the published manifest keeps the pre-release suffix of the tag (it says `0.1.0` for every release candidate; the workflow only compares the tag with the project version), uploading release
   assets only after the manifest check, build attestation and plugin code coverage.
 - `global.json` and `mise.toml`: floating SDK and Node versions.
 

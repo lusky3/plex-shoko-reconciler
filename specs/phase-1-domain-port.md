@@ -24,6 +24,8 @@ Implements SPEC.md Section 2, 5.2, 5.3 and Section 9 Phase 1 (task LUS-1 in the 
   `stale_snapshot`), R2b gates (`unknown_file_age`, `ignore_policy`, `no_playback`, `stale_snapshot`,
   `multiple_prerequisites`), WatchState planning that repeats until no two R2s share an episode (the earliest R2 of
   each conflict is kept and the rest are planned again as R2b candidates), and the undated watch guard.
+  (Changed later: rule R2b is called R3 from `0.1.0-rc.6`, and old `R2b` ledger rows and reports still read, see
+  `specs/rule-r3-rename.md`.)
 - Ledger schema, status strings, timestamp format and before/after JSON stay byte-compatible with PXAR's
   `ledger.sqlite`, including the migration of ledgers without the audit columns.
 - Reports keep PXAR's CSV columns, CSV formula-injection guard, escaped HTML twin, run meta JSON, and atomic publish

@@ -42,7 +42,8 @@ public enum PlexSignOut
 /// <summary>
 /// The Plex account link (SPEC section 6): one pending PIN at a time, kept on the server. Only that PIN can be
 /// completed, so a caller cannot make the server store the token of a PIN somebody else created and approved.
-/// A token the link no longer wants is also signed out at plex.tv, after the local change and without failing it.
+/// An unlink also signs the removed token out at plex.tv, after the local change and without failing it. Only an
+/// unlink does: a replaced or superseded token is dropped without a plex.tv call.
 /// A singleton shared by the JSON routes and the admin pages; safe to call from any thread.
 /// </summary>
 public sealed class PlexLinkService(

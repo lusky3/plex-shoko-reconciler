@@ -84,6 +84,9 @@ Task 1
    calls `runner.RunAsync` and records the result, status and failure count in `WorkerStatus`, so the Status page,
    its auto-refresh and healthz see scheduled runs. A run that throws is recorded and the exception still reaches
    Shoko. An Unavailable snapshot is recorded as a failure and then fails the job.
+   (Changed later: the job also fails when the run did not end with the worker status `ok`, and a cancelled job
+   throws `OperationCanceledException` without reporting 100, see G-R2 and G-R3 in `specs/audit-g-review-fixes.md`.
+   A job that finds Shoko still starting fails with a plain message, see `specs/startup-wait-and-webhook-token.md`.)
 5. Tests: `ScheduledActions_ArePublicConcreteAndKeepTheirTypeNames`, `NoScheduledAction_HasAPublicSettableProperty`,
    `NoScheduledAction_IsAlsoAnExecutableAction`, `ScheduledActions_OnlyRunByHand`, `Apply_AsksFirst`,
    `Preview_DoesNotAsk`, `Validate_RefusesWhenNotLinked`, `Validate_RefusesWithNoLibrary`,
