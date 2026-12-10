@@ -48,7 +48,7 @@ Under Settings > Scheduled Actions, Shoko lists two actions for this plugin:
 - "Apply Plex and AniDB changes" plans and writes. It asks you to confirm first.
 - "Preview Plex and AniDB changes" is a dry run and writes nothing.
 
-Both are manual only: they never run on a timer (automatic runs use the poll interval below) and they show up in the Runs page with the source `scheduled_action`. While one runs, the Status page shows it as the current run, and its result counts in Last run and in the failed-run count `/pxar/healthz` reports, like any other run. If Plex isn't linked, the Plex URL is empty, no library is chosen or the settings can't be read, the run is refused and says why. A run that can't read Shoko's data is marked failed in the Scheduled Actions list. The Status page has the same Dry run and Apply buttons.
+Both are manual only: they never run on a timer (automatic runs use the poll interval below) and they show up in the Runs page with the source `scheduled_action`. While one runs, the Status page shows it as the current run, and its result counts in Last run and in the failed-run count `/pxar/healthz` reports, like any other run. If Plex isn't linked, the Plex URL is empty, no library is chosen or the settings can't be read, the run is refused and says why. A scheduled action waits for Shoko to finish starting first. If Shoko's database is still not ready, the run fails with "Shoko is still starting" and is marked failed in the Scheduled Actions list; run it again later. A run that can't read Shoko's data for any other reason is marked failed there too. The Status page has the same Dry run and Apply buttons.
 
 ## Settings
 
@@ -64,9 +64,9 @@ Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI
 | Re-watch of a newer release | `R2bPolicy` | `Record` | Not in Shoko's settings form: set in the Rules panel on the Status page. `Record`: a re-watch of a different release gets its own watch date (R3). `Ignore`: such re-watches are only listed in the report. |
 | Snapshot max age (hours) | `SnapshotMaxAgeHours` | 26 | Currently has no effect. Shoko doesn't expose when it fetched the MyList, so the plugin can't measure its age. What holds back R2 and R3 writes is an empty MyList. Accepts 1 or more. |
 | Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko together. The rest are reported as `capped` and wait for the next run. 0 allows none. |
-| Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs. 0 turns polling off. Values above 10080 (7 days) are treated as 7 days. When on, a run also starts when Shoko starts. A change needs a Shoko restart. |
+| Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs. 0 turns polling off. Values above 10080 (7 days) are treated as 7 days. When on, a run also starts once Shoko has finished starting, and waits until then. A change needs a Shoko restart. |
 | Run when Shoko marks a file watched | `EnableR1EventTrigger` | off | Queues a full apply run whenever a file is saved as watched in Shoko. The plugin's own writes don't trigger it. |
-| Webhook token | `WebhookToken` | random, 32 hex characters | Shared secret for the Plex webhook and `/pxar/trigger`. Empty or only spaces: the webhook is disabled and `/pxar/trigger` accepts only a Shoko admin API key. Masked in the settings page, so set your own value if you need to paste it somewhere. |
+| Webhook token | `WebhookToken` | random, 32 hex characters | Shared secret for the Plex webhook and `/pxar/trigger`. Empty or only spaces: the webhook is disabled and `/pxar/trigger` accepts only a Shoko admin API key. Masked in the settings page, so you can't read it there. The "Webhook token" panel on the Status page generates a new one and shows it once, with a Copy button and the Tautulli and Plex settings to paste it into. |
 | Shoko user id | `ShokoUserId` | empty | The Shoko user whose watch data is read and written. Empty uses the first admin user. |
 
 ## Rules
@@ -124,7 +124,7 @@ All routes are on the Shoko server, under `/pxar`. Error responses are JSON `{ "
 
 ### `POST /pxar/webhook/plex`
 
-For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/pxar/webhook/plex?token=<token>`.
+For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/pxar/webhook/plex?token=<token>`. Plex can't send headers, so the token is in the URL and can appear in Shoko's request log; treat that log as sensitive.
 
 - Needs the token. With an empty "Webhook token" setting the route answers 401 to everything: the webhook is disabled, not open.
 - Only `media.scrobble` events for a selected library queue a run: an apply run scoped to that one item. Other events are accepted and ignored.
@@ -133,7 +133,9 @@ For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/
 
 ### `POST /pxar/trigger`
 
-For Tautulli and scripts.
+For Tautulli and scripts. In Tautulli, add a Webhook notification agent with the URL `<shoko-address>/pxar/trigger`, method POST, trigger on Watched, JSON Headers `{"X-Pxar-Token": "<token>"}` and JSON Data `{"rating_key": "{rating_key}"}`. The Status page shows these lines with your address and, right after you generate a token, the token.
+
+Tautulli's Test Notifications button sends the header and data fields of the dialog itself, not the saved ones, so fill the header in there too. A test with empty data queues a full apply run.
 
 - Auth: the token, or a Shoko admin API key sent the way Shoko's own API takes it. No credentials: 401. A valid key of a non-admin user: 403.
 - A request authorised as a Shoko admin (not by the token) is refused with 403 `cross_origin` when a browser says another site started it: `Sec-Fetch-Site: cross-site`, or an `Origin` or `Referer` on another host or port. Scripts and `curl` send none of these headers and are not affected.
@@ -158,6 +160,8 @@ Both need a Shoko admin and return JSON.
 ### `GET /pxar/healthz`
 
 Needs no login. Answers 200 while the background worker is alive and fewer than 3 runs in a row have failed, otherwise 503. The body has `status`, `loop`, `snapshot`, `lastRun`, `failedRuns` and `unhealthy`.
+
+`status` is `waiting` while a run waits for Shoko to finish starting, or retries because Shoko's database is not ready yet (after 15 seconds, then 30 seconds, then every 60 seconds). Waiting is not a failure: `failedRuns` does not change and healthz still answers 200.
 
 ### Plex link API
 

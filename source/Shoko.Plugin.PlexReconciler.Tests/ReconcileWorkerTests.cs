@@ -2,6 +2,8 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
+using Shoko.Abstractions.Core.Exceptions;
+using Shoko.Abstractions.Core.Services;
 using Shoko.Abstractions.User;
 using Shoko.Abstractions.User.Enums;
 using Shoko.Abstractions.User.Events;
@@ -87,6 +89,19 @@ public sealed class ReconcileWorkerTests : IDisposable
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private ReconcileWorker Worker() => new(_runner, _settings, _log, _time);
+
+    /// <summary>A Shoko whose start-up finishes when <paramref name="startup"/> does; <c>IsStarted</c> follows it.</summary>
+    private static ISystemService ShokoStarting(TaskCompletionSource startup)
+    {
+        var shoko = new Mock<ISystemService>();
+        shoko.Setup(x => x.IsStarted).Returns(() => startup.Task.IsCompletedSuccessfully);
+        shoko.Setup(x => x.WaitForStartupAsync()).Returns(() => startup.Task);
+        return shoko.Object;
+    }
+
+    private ReconcileWorker WorkerWaitingFor(TaskCompletionSource startup) => new(_runner, _settings, _log, _time, ShokoStarting(startup));
+
+    private static TaskCompletionSource NewStartup() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Completes as soon as the worker's status satisfies <paramref name="condition"/>; no polling, no sleeping.</summary>
     private static async Task Until(ReconcileWorker worker, Func<WorkerStatus, bool> condition)
@@ -302,6 +317,353 @@ public sealed class ReconcileWorkerTests : IDisposable
         await worker.StopAsync(Ct);
     }
 
+    // ---- waiting for Shoko to start ------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task RunsWaitUntilShokoHasStarted()
+    {
+        _h.Config.PollMinutes = 15;
+        _h.NewWatch(1, 1001, 51, "rk1");
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.True(worker.Status.LoopRunning);
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(["rk1"], true, "plex_webhook")));
+        Assert.Equal(0, _h.Plex.Reads);
+
+        startup.SetResult();
+        var sections = _h.Rules.PlexSections!.Count;
+        await Until(worker, s => s is { QueuedRequests: 0, RunStartedAt: null, LastStatus: "ok" } && _h.Plex.Reads == 2 * sections);
+
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task StartupFailureIsRecordedAndNothingRuns()
+    {
+        _h.Config.PollMinutes = 15;
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        startup.SetException(new StartupFailedException("database is broken", new InvalidOperationException("inner")));
+        await Until(worker, s => s.LastStatus == "error:StartupFailedException");
+
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+        Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error);
+        await worker.StopAsync(Ct);
+        Assert.False(worker.Status.LoopRunning);
+        Assert.Equal(0, _h.Plex.Reads);
+    }
+
+    private ReconcileWorker WorkerWhoseStartupThrowsSynchronously()
+    {
+        var shoko = new Mock<ISystemService>();
+        shoko.Setup(x => x.IsStarted).Returns(false);
+        shoko.Setup(x => x.WaitForStartupAsync()).Throws(new InvalidOperationException("boom"));
+        return new ReconcileWorker(_runner, _settings, _log, _time, shoko.Object);
+    }
+
+    private async Task AssertUnexpectedStartupFailureIsOneFailedRun(ReconcileWorker worker)
+    {
+        _h.Config.PollMinutes = 15;
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == "error:InvalidOperationException");
+
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+        Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error);
+        Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest(null, true, "trigger")));
+        await worker.StopAsync(Ct);
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+        Assert.False(worker.Status.LoopRunning);
+        Assert.Equal("error:InvalidOperationException", worker.Status.LastStatus);
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+    }
+
+    [Fact]
+    public async Task AStartupWaitThatThrowsSynchronouslyIsOneFailedRun() =>
+        await AssertUnexpectedStartupFailureIsOneFailedRun(WorkerWhoseStartupThrowsSynchronously());
+
+    [Fact]
+    public async Task AStartupWaitThatFaultsWithAnyOtherErrorIsOneFailedRun()
+    {
+        var startup = NewStartup();
+        startup.SetException(new InvalidOperationException("boom"));
+        await AssertUnexpectedStartupFailureIsOneFailedRun(WorkerWaitingFor(startup));
+    }
+
+    [Fact]
+    public async Task AStartupFailureRefusesFurtherRequests()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        startup.SetException(new StartupFailedException("database is broken", new InvalidOperationException("inner")));
+        await Until(worker, s => s.LastStatus == "error:StartupFailedException");
+
+        Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest(null, true, "trigger")));
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task AStartupTaskCancelledByShokoWhileRunningIsOneFailedRun()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        startup.SetCanceled(Ct);
+        await Until(worker, s => s.LastStatus == "error:TaskCanceledException");
+
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        await worker.StopAsync(Ct);
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public void WaitingKeepsAnExistingFailureStreak()
+    {
+        var worker = Worker();
+        worker.Update(s => s with { ConsecutiveFailures = 2, LastStatus = "error:PlexException" });
+
+        worker.MarkWaiting();
+
+        Assert.Equal(WorkerStatus.Waiting, worker.Status.LastStatus);
+        Assert.Equal(2, worker.ConsecutiveFailures);
+    }
+
+    [Fact]
+    public async Task AlreadyStartedShokoRunsAtOnce()
+    {
+        _h.Config.PollMinutes = 15;
+        _h.NewWatch();
+        var startup = NewStartup();
+        startup.SetResult();
+        var seen = new List<string?>();
+        var worker = WorkerWaitingFor(startup);
+        worker.StatusChanged += s => { lock (seen) seen.Add(s.LastStatus); };
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s is { LoopRunning: true, LastStatus: "ok" });
+
+        lock (seen)
+            Assert.DoesNotContain(WorkerStatus.Waiting, seen);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task StopWhileWaitingExitsCleanly()
+    {
+        _h.Config.PollMinutes = 15;
+        var worker = WorkerWaitingFor(NewStartup());
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        await worker.StopAsync(Ct);
+
+        Assert.False(worker.Status.LoopRunning);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+    }
+
+    // ---- Shoko's database not ready during a run -----------------------------------------------------------------
+
+    private static Exception NotReady() => new global::Shoko.Abstractions.Core.Exceptions.DatabaseNotReadyException("not ready");
+
+    /// <summary>Wraps a FakeTimeProvider and reports each one-shot timer (a <c>Task.Delay</c>) as it is created.</summary>
+    private sealed class DelayRecordingTime(FakeTimeProvider inner) : TimeProvider
+    {
+        private readonly SemaphoreSlim _created = new(0);
+        private readonly Queue<TimeSpan> _dues = new();
+
+        public FakeTimeProvider Inner => inner;
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override TimeZoneInfo LocalTimeZone => inner.LocalTimeZone;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = inner.CreateTimer(callback, state, dueTime, period);
+            if (period == Timeout.InfiniteTimeSpan)
+            {
+                lock (_dues)
+                    _dues.Enqueue(dueTime);
+                _created.Release();
+            }
+            return timer;
+        }
+
+        /// <summary>Waits for the next delay to be registered and returns how long it is.</summary>
+        public async Task<TimeSpan> NextDelayAsync()
+        {
+            Assert.True(await _created.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+            lock (_dues)
+                return _dues.Dequeue();
+        }
+    }
+
+    private ReconcileWorker WorkerOn(TimeProvider clock) => new(_runner, _settings, _log, clock);
+
+    [Fact]
+    public async Task NotReadyRunIsRetriedWithBackOff()
+    {
+        _h.NewWatch();
+        var attempts = new SemaphoreSlim(0);
+        var count = 0;
+        _h.Plex.OnList = () =>
+        {
+            var n = Interlocked.Increment(ref count);
+            attempts.Release();
+            if (n <= 3)
+                throw NotReady();
+        };
+        Assert.Single(_h.Rules.PlexSections!);
+        var clock = new DelayRecordingTime(_time);
+        var worker = WorkerOn(clock);
+        await worker.StartAsync(Ct);
+        worker.Update(s => s with { LastError = "stale" });
+        worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+
+        foreach (var (attempt, seconds) in new[] { (1, 15), (2, 30), (3, 60) })
+        {
+            Assert.True(await attempts.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+            Assert.Equal(TimeSpan.FromSeconds(seconds), await clock.NextDelayAsync());
+            await Until(worker, s => s.LastStatus == WorkerStatus.Waiting && s.RunStartedAt is null);
+            Assert.Equal(attempt, Volatile.Read(ref count));
+            Assert.Equal(0, worker.ConsecutiveFailures);
+            Assert.Null(worker.Status.LastError);
+            Assert.DoesNotContain(WorkerStatus.ErrorPrefix, worker.Status.LastStatus);
+
+            _time.Advance(TimeSpan.FromSeconds(seconds - 1));
+            Assert.Equal(attempt, Volatile.Read(ref count));
+
+            _time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        await Until(worker, s => s is { LastStatus: "ok", QueuedRequests: 0, RunStartedAt: null });
+        Assert.Equal(4, Volatile.Read(ref count));
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.Single(Directory.GetFiles(_tmp.File("reports"), "*.json"));
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task NotReadyRunLogsOneInformationLinePerWait()
+    {
+        _h.NewWatch();
+        _h.Plex.OnList = () => throw NotReady();
+        var clock = new DelayRecordingTime(_time);
+        var worker = WorkerOn(clock);
+        await worker.StartAsync(Ct);
+        worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+        await clock.NextDelayAsync();
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        Assert.Single(_log.Entries, e => e.Message.Contains("Shoko is still starting"));
+        Assert.All(_log.Entries, e => Assert.Null(e.Exception));
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task ADirectNotReadyRunLogsOnceAndWaits()
+    {
+        _h.NewWatch();
+        _h.Plex.OnList = () => throw NotReady();
+        var worker = Worker();
+        worker.Update(s => s with { LastError = "stale" });
+
+        await Assert.ThrowsAsync<global::Shoko.Abstractions.Core.Exceptions.DatabaseNotReadyException>(
+            () => worker.RunAndRecordAsync(true, RunScope.Full, "scheduled_action", Ct));
+
+        Assert.Single(_log.Entries, e => e is { Level: LogLevel.Information, Exception: null } && e.Message.Contains("Shoko is still starting"));
+        Assert.Equal(WorkerStatus.Waiting, worker.Status.LastStatus);
+        Assert.Null(worker.Status.LastError);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+    }
+
+    [Fact]
+    public async Task NotReadyFromSettingsReadIsWaiting()
+    {
+        _h.NewWatch();
+        var clock = new DelayRecordingTime(_time);
+        var worker = WorkerOn(clock);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.EffectivePollMinutes is not null);
+        var reads = 0;
+        _settings.Throw = NotReady();
+        _settings.OnRead = () =>
+        {
+            if (Interlocked.Increment(ref reads) > 1)
+                _settings.Throw = null;
+        };
+        worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+
+        Assert.Equal(TimeSpan.FromSeconds(15), await clock.NextDelayAsync());
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await Until(worker, s => s is { LastStatus: "ok", QueuedRequests: 0, RunStartedAt: null });
+
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task StopDuringBackOffExitsCleanly()
+    {
+        _h.NewWatch();
+        _h.Plex.OnList = () => throw NotReady();
+        var clock = new DelayRecordingTime(_time);
+        var worker = WorkerOn(clock);
+        await worker.StartAsync(Ct);
+        worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+        await clock.NextDelayAsync();
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting && s.RunStartedAt is null);
+
+        await worker.StopAsync(Ct);
+
+        Assert.False(worker.Status.LoopRunning);
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task ScheduledRunWaitsForStartup()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+
+        var run = worker.RunAndRecordAsync(true, RunScope.Full, "scheduled", Ct);
+        Assert.False(run.IsCompleted);
+        Assert.Equal(0, _h.Plex.Reads);
+
+        startup.SetResult();
+        await run.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.True(_h.Plex.Reads > 0);
+        Assert.Equal(WorkerStatus.Ok, worker.Status.LastStatus);
+    }
+
     [Fact]
     public async Task PollMinutesZeroNeverPolls()
     {
@@ -363,7 +725,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         _settings.Throw = new ConfigurationValidationFailure();
         var worker = Worker();
         await worker.StartAsync(Ct);
-        await Until(worker, s => s.LoopRunning);
+        await Until(worker, s => s is { LoopRunning: true, EffectivePollMinutes: not null });
 
         var status = worker.Status;
         Assert.Equal(0, status.EffectivePollMinutes);

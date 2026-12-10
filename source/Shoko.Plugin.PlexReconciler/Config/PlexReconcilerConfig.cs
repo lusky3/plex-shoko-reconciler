@@ -61,7 +61,10 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     /// <summary>Shared secret for the Plex webhook and the Tautulli trigger; empty disables the webhook.</summary>
     [Display(Name = "Webhook token", Description = "Shared secret for the Plex webhook and the Tautulli trigger, sent as ?token=... or the X-Pxar-Token header. Empty: the webhook is disabled and /pxar/trigger accepts only a Shoko admin API key.")]
     [DataType(DataType.Password)]
-    public string WebhookToken { get; set; } = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+    public string WebhookToken { get; set; } = NewWebhookToken();
+
+    /// <summary>A new webhook token: 16 random bytes from a cryptographic generator, as 32 lowercase hex characters.</summary>
+    public static string NewWebhookToken() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 
     /// <summary>Shoko user whose watch data is read and written; <c>null</c> means the first admin user.</summary>
     [Display(Name = "Shoko user id", Description = "Shoko user whose watch data is read and written. Empty uses the first admin user.")]

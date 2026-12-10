@@ -1121,6 +1121,19 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task HealthzIsOkWhileTheWorkerWaitsForShoko()
+    {
+        _worker.Update(s => s with { LoopRunning = true, Heartbeat = DateTimeOffset.UtcNow, LastStatus = WorkerStatus.Waiting });
+
+        var response = await _client.GetAsync("/pxar/healthz", Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await Json(response);
+        Assert.Equal("waiting", body.GetProperty("status").GetString());
+        Assert.Equal(0, body.GetProperty("failedRuns").GetInt32());
+    }
+
+    [Fact]
     public async Task HealthzIsUnavailableAfterThreeFailedRuns()
     {
         _worker.Update(s => s with

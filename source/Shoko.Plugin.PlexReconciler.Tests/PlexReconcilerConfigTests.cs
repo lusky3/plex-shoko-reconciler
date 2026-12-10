@@ -16,6 +16,15 @@ public sealed class PlexReconcilerConfigTests
     public void SecretsAreMaskedPasswords(string name) =>
         Assert.Equal(DataType.Password, Prop(name).GetCustomAttribute<DataTypeAttribute>()?.DataType);
 
+    [Fact]
+    public void ANewWebhookTokenIsThirtyTwoLowercaseHexCharactersAndDiffersEachTime()
+    {
+        var first = PlexReconcilerConfig.NewWebhookToken();
+        Assert.Matches("^[0-9a-f]{32}$", first);
+        Assert.NotEqual(first, PlexReconcilerConfig.NewWebhookToken());
+        Assert.Matches("^[0-9a-f]{32}$", new PlexReconcilerConfig().WebhookToken);
+    }
+
     [Theory]
     [InlineData(nameof(PlexReconcilerConfig.PlexUrl))]
     [InlineData(nameof(PlexReconcilerConfig.PlexClientIdentifier))]

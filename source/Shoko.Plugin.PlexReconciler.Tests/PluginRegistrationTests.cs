@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting;
 using Moq;
 using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Config.Services;
+using Shoko.Abstractions.Core.Services;
 using Shoko.Abstractions.Metadata.Anidb.Services;
 using Shoko.Abstractions.Plugin;
 using Shoko.Abstractions.Plugin.Enums;
@@ -25,6 +26,7 @@ public sealed class PluginRegistrationTests : IDisposable
     private readonly PlexReconcilerConfig _config = new() { PlexUrl = "http://plex:32400", PlexToken = "plex-token" };
     private readonly ReconcileRules _rules = new() { PlexSections = [4] };
     private readonly Mock<IUserDataService> _userData = new();
+    private readonly Mock<ISystemService> _system = new();
     private readonly ServiceProvider _provider;
 
     public PluginRegistrationTests()
@@ -45,6 +47,9 @@ public sealed class PluginRegistrationTests : IDisposable
         configuration.Setup(c => c.CreateProvider<ReconcileRules>())
             .Returns(() => new ConfigurationProvider<ReconcileRules>(configuration.Object));
 
+        _system.SetupGet(x => x.IsStarted).Returns(false);
+        _system.Setup(x => x.WaitForStartupAsync()).Returns(new TaskCompletionSource().Task);
+
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(configuration.Object);
@@ -52,6 +57,7 @@ public sealed class PluginRegistrationTests : IDisposable
         services.AddSingleton(Mock.Of<IMylistService>());
         services.AddSingleton(Mock.Of<IUserService>());
         services.AddSingleton(_userData.Object);
+        services.AddSingleton(_system.Object);
         Plugin.RegisterServices(services, paths.Object);
         _provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }
@@ -101,6 +107,25 @@ public sealed class PluginRegistrationTests : IDisposable
     [Fact]
     public void TheHostedServiceIsTheWorkerTheRoutesUse() =>
         Assert.Same(_provider.GetRequiredService<ReconcileWorker>(), Assert.Single(_provider.GetServices<IHostedService>()));
+
+    [Fact]
+    public async Task TheWorkerWaitsOnShokosSystemService()
+    {
+        var worker = _provider.GetRequiredService<ReconcileWorker>();
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        worker.StatusChanged += s =>
+        {
+            if (s.LastStatus == WorkerStatus.Waiting)
+                waiting.TrySetResult();
+        };
+
+        await worker.StartAsync(TestContext.Current.CancellationToken);
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        Assert.Equal(WorkerStatus.Waiting, worker.Status.LastStatus);
+        _system.Verify(x => x.WaitForStartupAsync(), Times.Once());
+        await worker.StopAsync(TestContext.Current.CancellationToken);
+    }
 
     [Fact]
     public void SettingsComeFromShokosConfigurationProvider() =>
