@@ -32,7 +32,7 @@ public sealed class ShokoWatchWriter(
     {
         var (video, user) = Resolve(videoId);
         var data = userData.GetVideoUserData(video, user);
-        return data is null ? new ShokoUserStats(0, null) : new ShokoUserStats(data.PlaybackCount, data.LastPlayedAt is { } at ? ShokoTime.Utc(at) : null);
+        return data is null ? new ShokoUserStats(0, null) : new ShokoUserStats(data.PlaybackCount, data.LastPlayedAt is { } at ? ShokoTime.FromServerLocal(at) : null);
     }
 
     public async Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct)

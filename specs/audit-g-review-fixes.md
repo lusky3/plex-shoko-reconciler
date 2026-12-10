@@ -100,7 +100,21 @@ criterion 15 of `specs/startup-wait-and-webhook-token.md` asks for that.
 
 ## Shoko date kinds
 
-To be filled in from Shoko Server's source before G-R7 is implemented.
+Read from Shoko Server's source at tags `v6.0.0` and `v6.0.1`. The server keeps most timestamps in its local time,
+and a value read back from its database has no kind.
+
+- A file's import date (`IVideo.ImportedAt`) is converted to UTC by the server in both versions
+  (`VideoLocal.cs`, `DateTimeImported?.ToUniversalTime()`). The plugin reads it as UTC.
+- MyList dates (`MylistEntry.ViewedAt`) are parsed as UTC from AniDB in both versions. The plugin reads them as UTC,
+  and a value without a kind as UTC.
+- A file's last-played date (`IVideoUserData.LastPlayedAt`) is UTC in 6.0.1 (`WatchedDate.FromLocalColumn()`), but
+  6.0.0 hands out the database value: the server's local time, without a kind after a restart. **G-R7:** the plugin
+  reads this one with `ShokoTime.FromServerLocal`: a UTC value as is, a local value converted, and a value without a
+  kind as the server's local time. That is right on both versions, because 6.0.1 never hands out a value without a
+  kind.
+- Writing a watch date: the plugin passes a `DateTimeKind.Utc` value. Both versions store it correctly and send the
+  right instant to AniDB. A value without a kind would be stored correctly but sent to AniDB shifted by the server's
+  offset, so the kind must stay UTC.
 
 ## Left for the maintainer
 
