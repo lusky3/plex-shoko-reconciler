@@ -127,12 +127,19 @@ public class LedgerStore : IDisposable
             // A ledger carried over from a PXAR container that still stored every planned action holds dry_run,
             // capped, skipped and reported rows. The plugin has never written such rows (see RequireFinal), so this
             // can go once carrying over a PXAR ledger is no longer supported.
-            Execute(
+            int removed;
+            using (var delete = Command(
                 db,
                 "DELETE FROM actions WHERE status NOT IN ($applied, $failed, $pending)",
                 ("$applied", Status.Applied.Value()),
                 ("$failed", Status.Failed.Value()),
-                ("$pending", Status.Pending.Value()));
+                ("$pending", Status.Pending.Value())))
+            {
+                removed = delete.ExecuteNonQuery();
+            }
+            // Said once: the rows are gone, so the next open finds none.
+            if (removed > 0)
+                _logger.LogWarning("removed {Count} ledger rows with a status the plugin does not use", removed);
             _loggedCause = null;
             return db;
         }

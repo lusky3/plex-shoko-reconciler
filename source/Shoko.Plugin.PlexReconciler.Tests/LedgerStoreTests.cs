@@ -122,6 +122,27 @@ public sealed class LedgerStoreTests : IDisposable
     }
 
     [Fact]
+    public void DroppingOldNonAuditRowsIsLoggedOnceWithTheirNumber()
+    {
+        var p = _tmp.File("l.sqlite");
+        var log = new CapturingLogger<LedgerStore>();
+        using (var first = Open(p, log))
+            first.Record("run", Set, Status.Applied);
+        Assert.Empty(log.Entries); // nothing to remove: nothing is logged
+        Exec(p, "INSERT INTO actions (status, kind) VALUES ('reported', 'report'), ('dry_run', 'report'), ('capped', 'report')");
+
+        using (var second = Open(p, log))
+            Assert.Equal(1, second.Count());
+
+        var (level, message) = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Equal("removed 3 ledger rows with a status the plugin does not use", message);
+
+        Assert.Equal(1, Open(p, log).Count()); // the rows are gone, so the next open says nothing
+        Assert.Single(log.Entries);
+    }
+
+    [Fact]
     public void AppliedR1KeysAndPendingSets()
     {
         var led = Open(_tmp.File("l.sqlite"));
