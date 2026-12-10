@@ -124,7 +124,7 @@ public static class PxarSessionEndpoints
                 {
                     HttpOnly = true,
                     SameSite = SameSiteMode.Strict,
-                    Secure = ctx.Request.IsHttps,
+                    Secure = ctx.Request.IsHttps || OriginIsHttps(ctx.Request),
                     Path = "/pxar",
                     MaxAge = PxarSessions.MaxAge,
                     IsEssential = true,
@@ -136,6 +136,13 @@ public static class PxarSessionEndpoints
                 return Refusal(StatusCodes.Status401Unauthorized, "unauthorized", "unauthorized");
         }
     }
+
+    /// <summary>
+    /// Behind a proxy that ends TLS the request arrives over plain HTTP, and the browser's <c>Origin</c> is what
+    /// shows that the page is https. The same-origin check has already matched its host and port.
+    /// </summary>
+    private static bool OriginIsHttps(HttpRequest request) =>
+        Uri.TryCreate(request.Headers.Origin.ToString(), UriKind.Absolute, out var origin) && origin.Scheme == Uri.UriSchemeHttps;
 
     private static IResult Refusal(int status, string code, string error) =>
         Results.Json(new { error, code }, statusCode: status);
