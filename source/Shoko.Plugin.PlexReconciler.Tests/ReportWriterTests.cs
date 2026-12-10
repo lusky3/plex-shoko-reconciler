@@ -40,7 +40,7 @@ public sealed class ReportWriterTests : IDisposable
     [Fact]
     public void PruneKeepsNewestByRunId()
     {
-        var names = Enumerable.Range(1, 5).Select(d => $"2026010{d}T000000Z-abc{d}.csv").ToList();
+        var names = Enumerable.Range(1, 5).Select(d => $"2026010{d}T000000Z-abcde{d}.csv").ToList();
         names.ForEach(n => Touch(n));
         Touch("notes.txt", "keep");
         new ReportWriter(_tmp.Path, keep: 2).Prune();
@@ -51,16 +51,41 @@ public sealed class ReportWriterTests : IDisposable
     public void PruneMissingDirIsNoop() => new ReportWriter(_tmp.File("nope"), keep: 2).Prune();
 
     [Fact]
-    public void PruneKeepsNewestCsvAndHtmlSeparately()
+    public void PruneRemovesTheFilesOfARunTogether()
     {
-        var stems = Enumerable.Range(1, 4).Select(d => $"2026010{d}T000000Z-abc{d}").ToList();
-        foreach (var stem in stems)
-        {
-            Touch($"{stem}.csv");
-            Touch($"{stem}.html");
-        }
+        // Three runs, none with all three files. Counted per extension nothing is over the limit of two.
+        Touch("20260101T000000Z-aaaaaa.csv");
+        Touch("20260101T000000Z-aaaaaa.json");
+        Touch("20260101T000000Z-aaaaaa.html");
+        Touch("20260102T000000Z-bbbbbb.html");
+        Touch("20260103T000000Z-cccccc.csv");
+        Touch("20260103T000000Z-cccccc.json");
         new ReportWriter(_tmp.Path, keep: 2).Prune();
-        Assert.Equal(stems[^2..].SelectMany(s => new[] { $"{s}.csv", $"{s}.html" }).Order(StringComparer.Ordinal), Names());
+        Assert.Equal(
+            ["20260102T000000Z-bbbbbb.html", "20260103T000000Z-cccccc.csv", "20260103T000000Z-cccccc.json"],
+            Names());
+    }
+
+    [Fact]
+    public void PruneLeavesFilesThatAreNotReportsAloneAndDoesNotCountThem()
+    {
+        string[] others =
+        [
+            "0000-export.csv", // sorts before every run id
+            "20260101T000000Z-abc1.csv", // not a run id: the suffix is too short
+            "20260101T000000Z-ABCDEF.json", // not a run id: upper case
+            "20260101T000000Z-aaaaaa.csv.bak",
+            "20260101T000000Z-aaaaaa.txt",
+            "notes.html",
+            "settings.json",
+        ];
+        foreach (var other in others)
+            Touch(other);
+        string[] runs = ["20260102T000000Z-bbbbbb.csv", "20260103T000000Z-cccccc.csv"];
+        foreach (var run in runs)
+            Touch(run);
+        new ReportWriter(_tmp.Path, keep: 2).Prune();
+        Assert.Equal(others.Concat(runs).Order(StringComparer.Ordinal), Names());
     }
 
     private sealed class UndeletableReportWriter(string directory, int keep, ILogger<ReportWriter> logger)
@@ -73,7 +98,7 @@ public sealed class ReportWriterTests : IDisposable
     public void PruneFailuresLoggedAtWarning()
     {
         for (var d = 1; d < 4; d++)
-            Touch($"2026010{d}T000000Z-a.csv");
+            Touch($"2026010{d}T000000Z-aaaaaa.csv");
         var messages = new List<(LogLevel Level, string Message)>();
         var logger = new Mock<ILogger<ReportWriter>>();
         logger.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
@@ -472,6 +497,26 @@ public sealed class ReportWriterTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => writer.Publish(Meta, SomeOutcomes()));
 
         Assert.Equal([Meta.RunId + ".csv", Meta.RunId + ".json"], Names());
+    }
+
+    [Fact]
+    public void PublishNeverPrunesTheRunItJustPublishedEvenWhenItsIdIsTheOldest()
+    {
+        // The host clock went back: the stored runs have later ids than the new one.
+        foreach (var day in new[] { 5, 6, 7 })
+        {
+            foreach (var extension in new[] { ".csv", ".json", ".html" })
+                Touch($"2026010{day}T000000Z-aaaaaa{extension}");
+        }
+        var published = Meta with { RunId = "20260101T000000Z-abcdef" };
+
+        var csv = new ReportWriter(_tmp.Path, keep: 2).Publish(published, SomeOutcomes());
+
+        Assert.True(File.Exists(csv));
+        Assert.Equal(
+            new[] { "20260101T000000Z-abcdef", "20260107T000000Z-aaaaaa" }
+                .SelectMany(run => new[] { run + ".csv", run + ".html", run + ".json" }),
+            Names());
     }
 
     [Fact]

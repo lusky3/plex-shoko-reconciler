@@ -72,14 +72,14 @@ public class ReportWriter
     /// <summary>The directory that holds every run's CSV, meta and HTML file.</summary>
     public string ReportsDirectory { get; }
 
-    /// <summary>How many runs of each report format <see cref="Prune"/> keeps.</summary>
+    /// <summary>How many runs <see cref="Prune()"/> keeps.</summary>
     public int Keep { get; }
 
     /// <summary>FileStateLookup for when there is no snapshot: every snapshot column stays empty.</summary>
     public static MyListFileState? NoFileState(int? fid) => null;
 
     /// <summary>
-    /// Write the CSV, the run meta and the HTML twin of a run, then keep only the newest <see cref="Keep"/> of each.
+    /// Write the CSV, the run meta and the HTML twin of a run, then keep only the newest <see cref="Keep"/> runs.
     /// The CSV goes to a temporary name and is renamed into place after the meta file exists, so a reader that lists
     /// <c>*.csv</c> (the web UI) never sees a half-written report or one without its meta. The HTML comes last and
     /// is optional: by then the run's writes are ledgered and its CSV is published, so a failure to write it is
@@ -112,7 +112,7 @@ public class ReportWriter
         }
         finally
         {
-            Prune();
+            Prune(meta.RunId);
         }
         return reportPath;
     }
@@ -329,45 +329,68 @@ public class ReportWriter
 
     // ---- pruning ---------------------------------------------------------------------------------------------
 
-    /// <summary>
-    /// Keep the newest <see cref="Keep"/> run reports of each format (CSV, HTML, meta JSON). Run ids start with a UTC
-    /// timestamp, so names sort by age. A CSV left half-written by a crash (<c>*.partial</c>) is removed too, unless
-    /// it is the newest one, which may still be in progress.
-    /// </summary>
-    public void Prune()
-    {
-        PruneMatching(PartialSuffix, 1);
-        foreach (var extension in new[] { ".csv", ".html", ".json" })
-            PruneMatching(extension, Keep);
-    }
+    /// <summary>The extensions of the files a run publishes.</summary>
+    private static readonly string[] ReportExtensions = [".csv", ".json", ".html"];
 
-    private void PruneMatching(string suffix, int keep)
+    /// <summary>
+    /// Keep the files of the newest <see cref="Keep"/> runs and remove the files of older runs, a run at a time. Run
+    /// ids start with a UTC timestamp, so they sort by age. Only a file named <c>&lt;run_id&gt;.csv</c>,
+    /// <c>.json</c> or <c>.html</c> is a report: any other file in the folder is left alone and does not count. A
+    /// CSV left half-written by a crash (<c>&lt;run_id&gt;.csv.partial</c>) is removed too, unless it is the newest
+    /// one, which may still be in progress.
+    /// </summary>
+    public void Prune() => Prune(null);
+
+    /// <summary>
+    /// Prunes, but never removes the files of <paramref name="published"/>: when the host clock is behind the stored
+    /// run ids, the run that was just published sorts as the oldest.
+    /// </summary>
+    private void Prune(string? published)
     {
-        List<string> reports;
+        List<string> names;
         try
         {
             if (!Directory.Exists(ReportsDirectory))
                 return;
-            reports = Directory.EnumerateFiles(ReportsDirectory)
-                .Where(p => Path.GetFileName(p) is var name && !name.StartsWith('.') && name.EndsWith(suffix, StringComparison.Ordinal))
-                .Order(StringComparer.Ordinal)
-                .ToList();
+            names = Directory.EnumerateFiles(ReportsDirectory).Select(p => Path.GetFileName(p)).ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning("reports not pruned: cannot list them ({Error})", ex.GetType().Name);
             return;
         }
-        foreach (var old in reports.Take(Math.Max(reports.Count - keep, 0)))
+
+        var partials = names
+            .Where(n => n.EndsWith(".csv" + PartialSuffix, StringComparison.Ordinal)
+                && ReportReader.IsValidRunId(n[..^(".csv" + PartialSuffix).Length]))
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        foreach (var partial in partials.SkipLast(1))
+            Remove(partial);
+
+        var runs = names
+            .Where(n => ReportExtensions.Contains(Path.GetExtension(n), StringComparer.Ordinal))
+            .GroupBy(n => Path.GetFileNameWithoutExtension(n), StringComparer.Ordinal)
+            .Where(run => ReportReader.IsValidRunId(run.Key))
+            .OrderBy(run => run.Key, StringComparer.Ordinal)
+            .ToList();
+        var excess = Math.Max(runs.Count - Keep, 0);
+        foreach (var run in runs.Where(run => run.Key != published).Take(excess))
         {
-            try
-            {
-                RemoveFile(old);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger.LogWarning("old report not removed ({Error})", ex.GetType().Name);
-            }
+            foreach (var name in run)
+                Remove(name);
+        }
+    }
+
+    private void Remove(string name)
+    {
+        try
+        {
+            RemoveFile(Path.Combine(ReportsDirectory, name));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("old report not removed ({Error})", ex.GetType().Name);
         }
     }
 
