@@ -368,7 +368,7 @@ public static class PxarHtmlRenderer
     /// reads the token from the page. Only the answer that shows a new token runs it, allowed by
     /// <see cref="CopyScriptSource"/> in that answer's policy.
     /// </summary>
-    public const string CopyScript = """
+    private const string CopyScriptText = """
         (function () {
           document.querySelectorAll('button[data-copy]').forEach(function (button) {
             var source = document.getElementById(button.dataset.copy);
@@ -396,6 +396,18 @@ public static class PxarHtmlRenderer
           });
         })();
         """;
+
+    /// <summary>
+    /// <paramref name="text"/> with every line ending as a single LF. The line breaks of a raw string literal are
+    /// the ones of the source file, which depend on how it was checked out.
+    /// </summary>
+    internal static string LfOnly(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+
+    /// <summary>
+    /// The copy script as it is served and as it is hashed for <see cref="CopyScriptSource"/>: one LF-only text for
+    /// both, so the hash in the policy always matches the script in the page.
+    /// </summary>
+    public static readonly string CopyScript = LfOnly(CopyScriptText);
 
     /// <summary>The <c>script-src</c> source that allows <see cref="CopyScript"/> and no other script.</summary>
     public static readonly string CopyScriptSource =

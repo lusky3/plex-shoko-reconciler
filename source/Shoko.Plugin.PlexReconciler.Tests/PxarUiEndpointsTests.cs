@@ -1498,6 +1498,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("<button type=\"button\" data-copy=\"new-token\" hidden>Copy</button>", page);
         Assert.Contains("<span id=\"new-token-status\" role=\"status\" aria-live=\"polite\"></span>", page);
         var script = Assert.Single(InlineScript.Matches(page)).Groups[1].Value;
+        // The served script is the very text that was hashed, with LF line endings only.
+        Assert.Equal(PxarHtmlRenderer.CopyScript, script);
+        Assert.DoesNotContain('\r', script);
         Assert.DoesNotContain(token, script);
         Assert.Contains("navigator.clipboard", script);
         Assert.Contains("execCommand('copy')", script);
