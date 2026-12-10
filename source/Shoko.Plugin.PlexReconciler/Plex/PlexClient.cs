@@ -345,7 +345,8 @@ public sealed class PlexClient : IPlexClient
             throw new PlexException($"Plex GET {path} failed: missing Plex URL");
 
         var fullUrl = string.IsNullOrEmpty(query) ? $"{baseUrl}{path}" : $"{baseUrl}{path}?{query}";
-        if (!Uri.TryCreate(fullUrl, UriKind.Absolute, out var uri) ||
+        if (!IsBareBaseUrl(baseUrl) ||
+            !Uri.TryCreate(fullUrl, UriKind.Absolute, out var uri) ||
             (!uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) &&
              !uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
         {
@@ -372,6 +373,26 @@ public sealed class PlexClient : IPlexClient
         }
 
         return request;
+    }
+
+    /// <summary>
+    /// True when the base URL is only a scheme, host, port and path. The request path and query are appended to it,
+    /// so a query or fragment of its own would swallow them, and user info would send credentials with every
+    /// request. The text is checked as well as the parsed address, so an empty <c>?</c>, <c>#</c> or <c>@</c> is
+    /// refused too.
+    /// </summary>
+    private static bool IsBareBaseUrl(string baseUrl)
+    {
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || uri.UserInfo.Length > 0
+            || baseUrl.Contains('?') || baseUrl.Contains('#'))
+            return false;
+        var schemeEnd = baseUrl.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd < 0)
+            return false;
+        var hostStart = schemeEnd + 3;
+        var pathStart = baseUrl.IndexOfAny(['/', '\\'], hostStart);
+        var at = baseUrl.IndexOf('@', hostStart);
+        return at < 0 || (pathStart >= 0 && at > pathStart);
     }
 
     private static (List<JsonElement> Items, int? Total) ParsePage(string path, JsonDocument doc)

@@ -798,6 +798,40 @@ public sealed class PlexClientTests
         }
     }
 
+    // The request path and query are appended to the base URL, so a query or fragment there would swallow them, and
+    // user info would send credentials nobody asked to store.
+    [Theory]
+    [InlineData("http://plex:32400?x=1")]
+    [InlineData("http://plex:32400/?X-Plex-Token=other")]
+    [InlineData("http://plex:32400?")]
+    [InlineData("http://plex:32400#part")]
+    [InlineData("http://plex:32400/#")]
+    [InlineData("http://user:password@plex:32400")]
+    [InlineData("http://user@plex:32400")]
+    [InlineData("http://@plex:32400")]
+    public async Task ABaseUrlWithAQueryAFragmentOrUserInfoIsRefusedBeforeAnyRequest(string url)
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        var client = MakeClient(handler, () => new PlexConnection(url, Token, ClientId));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            client.GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /library/sections failed: invalid Plex URL", ex.Message);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ABaseUrlWithAPathIsStillUsed()
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        var client = MakeClient(handler, () => new PlexConnection("https://example.test/plex@home/", Token, ClientId));
+
+        await client.MarkPlayedAsync("5", TestContext.Current.CancellationToken);
+
+        Assert.Equal("https://example.test/plex@home/:/scrobble", Assert.Single(handler.Requests).Uri.GetLeftPart(UriPartial.Path));
+    }
+
     [Fact]
     public void PlexConnectionToStringRedactsToken()
     {
