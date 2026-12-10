@@ -798,6 +798,58 @@ public sealed class PlexClientTests
         }
     }
 
+    // Header values are added without validation, so anything but printable ASCII is refused here.
+    [Theory]
+    [InlineData("tok en")]
+    [InlineData(" token")]
+    [InlineData("token\t")]
+    [InlineData("tokén")]
+    [InlineData("token\u007f")]
+    [InlineData("tok\u0000en")]
+    [InlineData("tok\ren")]
+    public async Task ATokenWithACharacterOutsidePrintableAsciiIsRefusedBeforeAnyRequest(string token)
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        var client = MakeClient(handler, () => new PlexConnection(BaseUrl, token, ClientId));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            client.GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /library/sections failed: missing or invalid Plex token", ex.Message);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("client id")]
+    [InlineData("cliënt")]
+    [InlineData("client\u007f")]
+    [InlineData("client\u0001id")]
+    public async Task AClientIdentifierWithACharacterOutsidePrintableAsciiIsRefusedBeforeAnyRequest(string clientId)
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        var client = MakeClient(handler, () => new PlexConnection(BaseUrl, Token, clientId));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            client.GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /library/sections failed: invalid Plex client identifier", ex.Message);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task EveryPrintableAsciiCharacterIsAllowedInTheTokenAndTheClientIdentifier()
+    {
+        var printable = string.Concat(Enumerable.Range(0x21, 0x7E - 0x21 + 1).Select(c => (char)c));
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        var client = MakeClient(handler, () => new PlexConnection(BaseUrl, printable, printable));
+
+        await client.MarkPlayedAsync("5", TestContext.Current.CancellationToken);
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(printable, Header(request, "X-Plex-Token"));
+        Assert.Equal(printable, Header(request, "X-Plex-Client-Identifier"));
+    }
+
     // The request path and query are appended to the base URL, so a query or fragment there would swallow them, and
     // user info would send credentials nobody asked to store.
     [Theory]

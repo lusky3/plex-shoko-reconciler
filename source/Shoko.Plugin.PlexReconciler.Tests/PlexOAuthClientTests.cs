@@ -33,19 +33,20 @@ public sealed class PlexOAuthClientTests
     {
         var (client, handler) = Make("""{"id":4242,"code":"AB12"}""");
 
-        var pin = await client.StartPinAsync("cid 1", TestContext.Current.CancellationToken);
+        // A character that must be escaped in the address. A space would do too, but it is refused as a header value.
+        var pin = await client.StartPinAsync("cid+1", TestContext.Current.CancellationToken);
 
         var request = Assert.Single(handler.Requests);
         Assert.Equal(HttpMethod.Post, request.Method);
         Assert.Equal("https://plex.tv/api/v2/pins?strong=true", request.RequestUri!.ToString());
         Assert.Equal("application/json", request.Headers.Accept.ToString());
         Assert.Equal("Shoko Plex Reconciler", request.Headers.GetValues("X-Plex-Product").Single());
-        Assert.Equal("cid 1", request.Headers.GetValues("X-Plex-Client-Identifier").Single());
+        Assert.Equal("cid+1", request.Headers.GetValues("X-Plex-Client-Identifier").Single());
         Assert.False(request.Headers.Contains("X-Plex-Token"));
         Assert.Equal(4242, pin.PinId);
         Assert.Equal("AB12", pin.Code);
         Assert.Equal(
-            "https://app.plex.tv/auth#?clientID=cid%201&code=AB12&context%5Bdevice%5D%5Bproduct%5D=Shoko%20Plex%20Reconciler",
+            "https://app.plex.tv/auth#?clientID=cid%2B1&code=AB12&context%5Bdevice%5D%5Bproduct%5D=Shoko%20Plex%20Reconciler",
             pin.AuthUrl);
     }
 
@@ -334,5 +335,36 @@ public sealed class PlexOAuthClientTests
             () => client.GetResourcesAsync(token, clientId, TestContext.Current.CancellationToken));
         Assert.Equal(0, handler.Calls);
         Assert.DoesNotContain("tok", ex.Message.Replace("token", ""));
+    }
+
+    [Theory]
+    [InlineData("cid 1", "tok")]
+    [InlineData("cïd", "tok")]
+    [InlineData("cid\u007f", "tok")]
+    [InlineData("cid", "tok en")]
+    [InlineData("cid", "tök")]
+    [InlineData("cid", "tok\u0000")]
+    [InlineData("cid", "tok\t")]
+    public async Task ACharacterOutsidePrintableAsciiInTheClientIdentifierOrTokenIsRejectedBeforeAnyRequest(string clientId, string token)
+    {
+        var handler = new ThrowingHandler(new IOException());
+        var client = new PlexOAuthClient(new HttpClient(handler));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(
+            () => client.GetResourcesAsync(token, clientId, TestContext.Current.CancellationToken));
+
+        Assert.Equal("plex.tv GET api/v2/resources failed: invalid client identifier or token", ex.Message);
+        Assert.Equal(0, handler.Calls);
+    }
+
+    [Fact]
+    public async Task AClientIdentifierOutsidePrintableAsciiIsRejectedWhenStartingAPin()
+    {
+        var handler = new ThrowingHandler(new IOException());
+        var client = new PlexOAuthClient(new HttpClient(handler));
+
+        await Assert.ThrowsAsync<PlexException>(() => client.StartPinAsync("cid 1", TestContext.Current.CancellationToken));
+
+        Assert.Equal(0, handler.Calls);
     }
 }

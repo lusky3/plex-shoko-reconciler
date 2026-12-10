@@ -353,13 +353,13 @@ public sealed class PlexClient : IPlexClient
             throw new PlexException($"Plex GET {path} failed: invalid Plex URL");
         }
 
-        if (string.IsNullOrWhiteSpace(conn.Token) || PlexHeaders.HasNewline(conn.Token))
+        if (string.IsNullOrWhiteSpace(conn.Token) || !PlexHeaders.IsPrintableAscii(conn.Token))
             throw new PlexException($"Plex GET {path} failed: missing or invalid Plex token");
 
         var clientId = string.IsNullOrWhiteSpace(conn.ClientIdentifier)
             ? DefaultClientIdentifier
             : conn.ClientIdentifier.Trim();
-        if (PlexHeaders.HasNewline(clientId))
+        if (!PlexHeaders.IsPrintableAscii(clientId))
             throw new PlexException($"Plex GET {path} failed: invalid Plex client identifier");
 
         var request = new HttpRequestMessage(HttpMethod.Get, uri);
