@@ -424,7 +424,8 @@ public static class ReconcilePlanner
         var distinct = files.DistinctBy(f => f.VideoId).ToList();
         if (distinct.Count > 1)
             return distinct.Select(f => Report(Rule.R4, Reasons.MultiVersion, ratingKey, f)).ToList();
-        return files
+        // one row per Shoko video: several parts of the item can be locations of the same video
+        return distinct
             .Select(f => PlanFile(item, f, matched[f.VideoId], ctx))
             .OfType<ReconcileAction>()
             .ToList();

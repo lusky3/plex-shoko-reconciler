@@ -498,6 +498,40 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
+    public void AnItemWhoseTwoPartsAreLocationsOfOneShokoVideoIsReportedOnce()
+    {
+        // One Shoko video at two locations, and a Plex item with both as its parts. One of the video's two episodes
+        // is watched, so the plan is a report row: there must be one, not one per part.
+        var scenario = new Scenario
+        {
+            Items = [Item("a", ["/p/x.mkv", "/p2/x.mkv"], last: T3)],
+            Files = [new ShokoVideoEntry(1, 12345, new[] { 50, 51 }, false, new[] { "/p/x.mkv", "/p2/x.mkv" }, T0)],
+            Entries = [Entry(12345, 50, null), Entry(12345, 51, null), Entry(999, 50, T1)],
+            History = History(("a", [T3])),
+        };
+
+        var report = Assert.Single(scenario.Run());
+
+        Assert.Equal((ActionKind.Report, Reasons.PartialEpisode, (int?)1), (report.Kind, report.Reason, report.FileId));
+    }
+
+    [Fact]
+    public void AnItemWhoseTwoPartsAreLocationsOfOneShokoVideoIsSetOnce()
+    {
+        var scenario = new Scenario
+        {
+            Items = [Item("a", ["/p/x.mkv", "/p2/x.mkv"], last: T2)],
+            Files = [new ShokoVideoEntry(1, 12345, new[] { 50 }, false, new[] { "/p/x.mkv", "/p2/x.mkv" }, T0)],
+            Entries = [Entry(12345, 50, null)],
+            History = History(("a", [T2])),
+        };
+
+        var set = Assert.Single(scenario.Run());
+
+        Assert.Equal((ActionKind.SetFileWatched, (int?)1, T2), (set.Kind, set.FileId, set.When!.Value));
+    }
+
+    [Fact]
     public void MultiVersionUnwatchedStillAllowsR1()
     {
         Assert.Equal([(ActionKind.MarkPlexPlayed, Rule.R1)], SMultiVersionUnwatched().Run().Select(a => (a.Kind, a.Rule)));
