@@ -186,7 +186,7 @@ public class LedgerStore : IDisposable
             return query(db);
         });
 
-    private static SqliteCommand Command(SqliteConnection db, string sql, params (string Name, object? Value)[] parameters)
+    internal static SqliteCommand Command(SqliteConnection db, string sql, params (string Name, object? Value)[] parameters)
     {
         var command = db.CreateCommand();
         command.CommandText = sql;
@@ -195,7 +195,7 @@ public class LedgerStore : IDisposable
         return command;
     }
 
-    private static void Execute(SqliteConnection db, string sql, params (string Name, object? Value)[] parameters)
+    internal static void Execute(SqliteConnection db, string sql, params (string Name, object? Value)[] parameters)
     {
         using var command = Command(db, sql, parameters);
         command.ExecuteNonQuery();
@@ -246,7 +246,7 @@ public class LedgerStore : IDisposable
         return rows;
     }
 
-    private static string Text(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? "" : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture) ?? "";
+    internal static string Text(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? "" : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture) ?? "";
 
     /// <summary>
     /// Add the columns a ledger created before they existed lacks: the before/after audit state and the attempt
@@ -358,7 +358,7 @@ public class LedgerStore : IDisposable
     private static PendingWatch? ReadWatch(SqliteDataReader reader) =>
         ParseWatch(Value(reader, 1), Value(reader, 2), Text(reader, 3), reader.IsDBNull(4) ? null : Text(reader, 4));
 
-    private static object? Value(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? null : reader.GetValue(i);
+    internal static object? Value(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? null : reader.GetValue(i);
 
     /// <summary>An applied watch from its raw column values, or null when one is missing or malformed.</summary>
     private static PendingWatch? ParseWatch(object? fileIdValue, object? fidValue, string eidsText, string? whenText)
@@ -569,13 +569,6 @@ public class LedgerStore : IDisposable
     /// <summary>Put in front of the run id of every imported row, so the Ledger page shows where it came from.</summary>
     public const string PxarRunIdPrefix = "pxar:";
 
-    private static readonly string[] PxarRequiredColumns =
-        ["run_id", "rule", "kind", "rating_key", "file_id", "fid", "eids", "when_ts", "status", "detail", "created_at"];
-
-    private const string AlreadyImportedQuery =
-        "SELECT 1 FROM actions WHERE run_id = $run_id AND kind = $kind AND status = $status"
-        + " AND rating_key IS $rating_key AND file_id IS $file_id AND created_at IS $created_at LIMIT 1";
-
     /// <summary>
     /// Copies the writes recorded in a PXAR container's <c>ledger.sqlite</c> into this ledger, so the planner treats
     /// them as its own: Plex items PXAR marked played (R1, applied, pending or failed, since such a scrobble may still have
@@ -585,192 +578,9 @@ public class LedgerStore : IDisposable
     /// front of their run id; a row imported before is not added again. The source file is opened read-only.
     /// </summary>
     /// <exception cref="InvalidDataException">The file has no PXAR <c>actions</c> table.</exception>
-    public PxarImportResult ImportPxar(string sourcePath)
-    {
-        // Read the source first and on a connection of its own: its errors are about that file, not this ledger.
-        var source = ReadPxarRows(sourcePath);
-        return Use(db =>
-        {
-            int marks = 0, watches = 0, skipped = source.Others, already = 0;
-            using var transaction = db.BeginTransaction();
-            foreach (var row in source.Rows)
-            {
-                if (!Importable(row))
-                    skipped++;
-                else if (WasImported(db, row))
-                    already++;
-                else
-                {
-                    InsertImported(db, row);
-                    if (row.Kind == ActionKind.MarkPlexPlayed.Value())
-                        marks++;
-                    else
-                        watches++;
-                }
-            }
-            transaction.Commit();
-            return new PxarImportResult(marks, watches, skipped, already);
-        });
-    }
-
-    private sealed record PxarRow(
-        string? RunId,
-        string? Rule,
-        string? Kind,
-        string? RatingKey,
-        object? FileId,
-        object? Fid,
-        string Eids,
-        string? When,
-        string? Status,
-        string Detail,
-        string? CreatedAt,
-        string? Before,
-        string? After);
-
-    /// <summary>
-    /// What was read from a PXAR ledger: the rows of a kind and status the import takes, in id order, and the number
-    /// of all other rows, which are skipped without being read.
-    /// </summary>
-    private sealed record PxarSource(List<PxarRow> Rows, int Others);
-
-    // Marks that were applied, are pending or failed, and watches that were applied. Importable() checks the rest.
-    private const string PxarImportableKindAndStatus =
-        "((kind = $mark AND status IN ($applied, $pending, $failed)) OR (kind = $watch AND status = $applied))";
-
-    private static SqliteCommand PxarCommand(SqliteConnection db, string sql) =>
-        Command(
-            db,
-            sql,
-            ("$mark", ActionKind.MarkPlexPlayed.Value()),
-            ("$watch", ActionKind.SetFileWatched.Value()),
-            ("$applied", Status.Applied.Value()),
-            ("$pending", Status.Pending.Value()),
-            ("$failed", Status.Failed.Value()));
-
-    private static PxarSource ReadPxarRows(string sourcePath)
-    {
-        if (!File.Exists(sourcePath))
-            throw new FileNotFoundException("the PXAR ledger file does not exist", sourcePath);
-        var connectionString = new SqliteConnectionStringBuilder
-        {
-            DataSource = sourcePath,
-            Mode = SqliteOpenMode.ReadOnly,
-            Pooling = false,
-        }.ToString();
-        using var db = new SqliteConnection(connectionString);
-        db.Open();
-        var present = new HashSet<string>(StringComparer.Ordinal);
-        using (var command = Command(db, "PRAGMA table_info(actions)"))
-        using (var reader = command.ExecuteReader())
-        {
-            while (reader.Read())
-                present.Add(reader.GetString(1));
-        }
-        if (PxarRequiredColumns.FirstOrDefault(column => !present.Contains(column)) is { } missing)
-        {
-            throw new InvalidDataException(present.Count == 0
-                ? "the file has no PXAR actions table"
-                : $"the PXAR actions table has no {missing} column");
-        }
-        // Column names come from the fixed list above, never from the file.
-        var sql = "SELECT run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at, "
-            + (present.Contains("before") ? "before" : "NULL") + ", "
-            + (present.Contains("after") ? "after" : "NULL")
-            + " FROM actions WHERE " + PxarImportableKindAndStatus + " ORDER BY id";
-        // One transaction, so the rows and the count are of the same state of the file.
-        using var transaction = db.BeginTransaction();
-        int others;
-        // IS NOT TRUE and not NOT: a row without a kind or a status compares as unknown and must be counted too.
-        using (var count = PxarCommand(db, "SELECT COUNT(*) FROM actions WHERE " + PxarImportableKindAndStatus + " IS NOT TRUE"))
-        {
-            count.Transaction = transaction;
-            others = Convert.ToInt32(count.ExecuteScalar(), CultureInfo.InvariantCulture);
-        }
-        using var select = PxarCommand(db, sql);
-        select.Transaction = transaction;
-        using var rows = select.ExecuteReader();
-        var result = new List<PxarRow>();
-        while (rows.Read())
-        {
-            result.Add(new PxarRow(
-                Nullable(rows, 0),
-                Nullable(rows, 1),
-                Nullable(rows, 2),
-                Nullable(rows, 3),
-                Value(rows, 4),
-                Value(rows, 5),
-                Text(rows, 6),
-                Nullable(rows, 7),
-                Nullable(rows, 8),
-                Text(rows, 9),
-                Nullable(rows, 10),
-                Nullable(rows, 11),
-                Nullable(rows, 12)));
-        }
-        return new PxarSource(result, others);
-    }
-
-    private static string? Nullable(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? null : Text(reader, i);
-
-    private static bool Importable(PxarRow row)
-    {
-        if (row.Kind == ActionKind.MarkPlexPlayed.Value())
-        {
-            return row.Rule == Rule.R1.Value()
-                && (row.Status == Status.Applied.Value() || row.Status == Status.Pending.Value() || row.Status == Status.Failed.Value())
-                && !string.IsNullOrEmpty(row.RatingKey);
-        }
-        if (row.Kind == ActionKind.SetFileWatched.Value())
-        {
-            return (row.Rule == Rule.R2.Value() || Wire.CurrentRuleName(row.Rule ?? "") == Rule.R3.Value())
-                && row.Status == Status.Applied.Value()
-                && ParseWatch(row.FileId, row.Fid, row.Eids, row.When) is not null;
-        }
-        return false;
-    }
-
-    private static bool WasImported(SqliteConnection db, PxarRow row)
-    {
-        using var command = Command(
-            db,
-            AlreadyImportedQuery,
-            ("$run_id", PxarRunIdPrefix + (row.RunId ?? "")),
-            ("$kind", row.Kind),
-            ("$status", row.Status),
-            ("$rating_key", row.RatingKey),
-            ("$file_id", row.FileId),
-            ("$created_at", row.CreatedAt));
-        return command.ExecuteScalar() is not null;
-    }
-
-    private static void InsertImported(SqliteConnection db, PxarRow row) =>
-        Execute(
-            db,
-            "INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail,"
-            + " created_at, before, after, attempts) VALUES ($run_id, $rule, $kind, $rating_key, $file_id, $fid,"
-            + " $eids, $when_ts, $status, $detail, $created_at, $before, $after, 1)",
-            ("$run_id", PxarRunIdPrefix + (row.RunId ?? "")),
-            ("$rule", row.Rule),
-            ("$kind", row.Kind),
-            ("$rating_key", row.RatingKey),
-            ("$file_id", row.FileId),
-            ("$fid", row.Fid),
-            ("$eids", row.Eids),
-            ("$when_ts", row.When),
-            ("$status", row.Status),
-            ("$detail", row.Detail),
-            ("$created_at", row.CreatedAt),
-            ("$before", row.Before),
-            ("$after", row.After));
+    public PxarImportResult ImportPxar(string sourcePath) =>
+        new PxarLedgerImporter(Use, ParseWatch).Import(sourcePath);
 }
-
-/// <summary>What <see cref="LedgerStore.ImportPxar"/> did with the rows of a PXAR ledger.</summary>
-/// <param name="Marks">Plex items PXAR marked played (R1) that were added.</param>
-/// <param name="Watches">File watches PXAR applied (R2, R3) that were added.</param>
-/// <param name="Skipped">Rows left out: failed or unfinished writes, unknown kinds and rows that cannot be read.</param>
-/// <param name="AlreadyImported">Rows an earlier import already added.</param>
-public sealed record PxarImportResult(int Marks, int Watches, int Skipped, int AlreadyImported);
 
 /// <summary>One ledger row as the web UI shows it; absent text columns are empty strings.</summary>
 /// <param name="Attempts">How often the write was tried with this result: above 1 only for a failure that repeated.</param>
