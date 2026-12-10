@@ -218,7 +218,7 @@ A played item:
 
 R2:
 
-- The date is the earliest play in the history.
+- The date is the earliest play in the history. R2 deliberately has no file-age check on history plays. The import date is when Shoko imported the file, not when the release appeared, so such a check would lose the real first-watched date during a first run over an existing library. A later watch of a replacement file gets its own date through R3.
 - Without history: if the plugin marked this item played itself, R4 `plex_marked_by_reconciler`. Otherwise the date is `lastViewedAt`; a missing one is R4 `no_date`, a file without an import date is R4 `unknown_file_age`, and a date before the import is R4 `predates_file`.
 - A stale snapshot: R4 `stale_snapshot`.
 - Otherwise `SET_FILE_WATCHED`, reason `new_watch`.
