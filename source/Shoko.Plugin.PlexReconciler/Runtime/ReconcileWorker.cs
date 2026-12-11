@@ -171,9 +171,10 @@ public sealed class ReconcileWorker(
     /// <summary>Records the failed start-up as one failed attempt and refuses further requests, which could never run.</summary>
     private void StopAfterStartupFailure(string exceptionType, string error)
     {
+        // Close first: whoever sees the error status can then rely on the queue already refusing requests.
+        _queue.Close(discardWaiting: true, PublishQueueLength);
         Finish(null, WorkerStatus.ErrorPrefix + exceptionType, error, failed: true, endsRun: false);
         Update(s => s with { StartupFailed = true });
-        _queue.Close(discardWaiting: true, PublishQueueLength);
     }
 
     /// <summary>How <see cref="WorkerStatus.LastError"/> reads when Shoko failed to start.</summary>
