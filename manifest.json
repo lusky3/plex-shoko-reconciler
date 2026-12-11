@@ -5,30 +5,30 @@
   "overview": "Reconciles Plex watch state with AniDB MyList through Shoko, without ever marking anything unwatched.",
   "authors": "lusky3",
   "repository_url": "https://github.com/lusky3/plex-shoko-reconciler",
-  "thumbnail_url": "https://raw.githubusercontent.com/lusky3/plex-shoko-reconciler/main/design/branding/thumbnail.svg",
-  "icon_url": "https://raw.githubusercontent.com/lusky3/plex-shoko-reconciler/main/design/branding/icon.svg",
   "tags": [
     "application-registration",
     "service-registration"
   ],
+  "thumbnail_url": "https://raw.githubusercontent.com/lusky3/plex-shoko-reconciler/main/design/branding/thumbnail.svg",
+  "icon_url": "https://raw.githubusercontent.com/lusky3/plex-shoko-reconciler/main/design/branding/icon.svg",
   "is_meta": false,
   "releases": [
     {
       "version": "0.1.0",
-      "tag": "v0.1.0-rc.5",
+      "tag": "v0.1.0-rc.6",
       "released_at": "2026-12-08T02:43:34.2402917Z",
       "channel": "Dev",
-      "release_notes": "Fifth release candidate. If you\u0027re moving over from the PXAR container, this release brings its ledger across.\n\n- Copy PXAR\u0027s \u0060ledger.sqlite\u0060 into the plugin\u0027s folder as \u0060pxar-ledger.sqlite\u0060 and restart Shoko. The plugin imports the items PXAR marked played (R1) and the watches it applied (R2, R2b), then renames the file to \u0060pxar-ledger.sqlite.imported\u0060. The Shoko log says how many came across. The README section \u0022Moving over from the PXAR container\u0022 has the full steps.\n- This fixes false R2 watches dated by PXAR\u0027s own scrobbles. On rc.4, items PXAR had marked played had no Plex history row, so Plex\u0027s \u0022last viewed\u0022 date (the time of PXAR\u0027s own scrobble) was planned as a real watch. They now report \u0060plex_marked_by_reconciler\u0060.\n- If the file can\u0027t be imported, it stays in place and runs write no watch date to Shoko until it\u0027s fixed or removed. Marking Plex items played carries on.\n- Imported watches name Shoko file ids, which are only right if Shoko kept its database since PXAR wrote them. The log warns about this and gives the statement that removes them.\n\nNot yet confirmed on a real Shoko server.",
+      "release_notes": "Sixth release candidate. This one comes from a review of the whole plugin, and most of it is fixes.\n\n- Unlinking Plex now also signs the token out at plex.tv, and clears the saved server address so a new account\u0027s token is never sent to the old server. The Status page says whether the sign-out worked or the device needs removing by hand.\n- A run now checks that the Plex server and token have not changed before each \u0022mark played\u0022 call, so marks stay on the server the run read from.\n- Scheduled actions in Shoko now fail when writes failed or watch dates were held back, and stop when cancelled.\n- Last-played dates from Shoko 6.0.0 (server local time, no kind) are read as local time instead of UTC.\n- An admin session that has expired gets the plugin\u0027s own sign-in page, or a \u0022session expired, nothing was saved\u0022 page after a form post.\n- Plain \u0060http\u0060 Plex servers are marked not encrypted, and a remote one can\u0027t be picked. Responses are size-capped, and malformed tokens or addresses are refused.\n- Smaller fixes to report pruning, path matching (Unicode form C), the ledger indexes and the PXAR import.\n- The build now restores from locked NuGet versions, and the repository guardrails are stricter.\n\nNot yet confirmed on a real Shoko server. In particular, a successful plex.tv sign-out has never been tried with a real account.",
       "is_meta": false,
       "dependencies": [],
       "archives": [
         {
           "runtime": "any",
           "abstraction": "6.0.0",
-          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.5/PlexAniDBReconciler-v0.1.0-rc.5-any.zip",
-          "checksum": "sha256:5649596bdbf785a5462abaff7eecac0785159844eaadfefdc81822478fbfb4aa",
-          "packed_size": 244766,
-          "unpacked_size": 622343
+          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.6/PlexAniDBReconciler-v0.1.0-rc.6-any.zip",
+          "checksum": "sha256:a8b002d48416aa761186e3c21edd5a5b85e606de8be09e5512e0e83c15f88cf4",
+          "packed_size": 262821,
+          "unpacked_size": 672807
         }
       ]
     }
