@@ -42,6 +42,8 @@ rows, report columns for titles, PIN expiry mapping, `RunMeta` fields, and any f
 
 - `LedgerStore.AppliedSets()` skips a row whose `eids`, `when_ts`, `file_id` or `fid` cannot be read, returns the
   other rows, and logs one warning per skipped row that names the row id.
+  (Changed later: such a row also holds back every R2 and R3 write of the run, see F-3 in
+  `specs/audit-f-review-fixes.md`.)
 - `LedgerStore` takes an optional `ILogger<LedgerStore>`.
 
 ### A2-5 Report reader cache and listing errors

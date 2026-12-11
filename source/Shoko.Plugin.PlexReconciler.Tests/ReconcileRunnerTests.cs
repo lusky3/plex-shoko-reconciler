@@ -482,6 +482,98 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.True(_h.Ledger.SeenSuccess(ActionKind.MarkPlexPlayed, applied)); // finished, not pending
     }
 
+    /// <summary>Three episodes AniDB has as watched and Plex does not (three R1 marks), on a linked server.</summary>
+    private void ThreeMarksOnALinkedServer()
+    {
+        _h.Config.PlexUrl = "http://plex-a:32400";
+        _h.Config.PlexToken = "token-a";
+        for (var i = 1; i <= 3; i++)
+        {
+            _h.Shoko.MyList.Add(Ml(2000 + i, 60 + i, "2026-02-01T10:00:00+00:00"));
+            _h.AddFile(i, 2000 + i, 60 + i, $"/shoko/b/e{i}.mkv");
+            _h.AddItem($"rk{i}", $"/plex/b/e{i}.mkv");
+        }
+    }
+
+    [Theory]
+    [InlineData("url")]
+    [InlineData("token")]
+    public async Task APlexServerChangedMidRunSkipsEveryLaterMarkAndKeepsTheWatchDates(string changed)
+    {
+        ThreeMarksOnALinkedServer();
+        _h.NewWatch(shokoId: 4, fid: 3004, eid: 74, key: "rk4"); // an R2 of the same run
+        _h.Plex.OnScrobble = _ =>
+        {
+            // an admin points the plugin at another server while the first mark is in flight
+            if (changed == "url")
+                _h.Config.PlexUrl = "http://plex-b:32400";
+            else
+                _h.Config.PlexToken = "token-b";
+        };
+
+        var result = await _h.Run();
+
+        var marked = Assert.Single(_h.Plex.Scrobbles); // the mark in flight went to the server the run read from
+        var skipped = Rows(result).Where(r => r["detail"] == "plex_server_changed").ToList();
+        Assert.Equal(2, skipped.Count);
+        Assert.All(skipped, r => Assert.Equal(("R1", "skipped"), (r["rule"], r["status"])));
+        Assert.Equal([marked], _h.Ledger.R1MarkedKeys()); // a skipped mark leaves no pending row
+        Assert.Equal([4], _h.Shoko.Writes.Select(w => w.FileId)); // watch dates are not affected
+        Assert.Equal(2, result.Counts["applied"]);
+        Assert.Equal(2, result.Counts["skipped"]);
+    }
+
+    [Fact]
+    public async Task APlexServerChangedBeforeTheFirstMarkMakesNoCallAtAll()
+    {
+        ThreeMarksOnALinkedServer();
+        _h.Plex.OnList = () => _h.Config.PlexUrl = "http://plex-b:32400"; // after the run read its settings
+
+        var result = await _h.Run();
+
+        Assert.Empty(_h.Plex.Scrobbles);
+        Assert.Equal(3, result.Counts["skipped"]);
+        Assert.Empty(_h.Ledger.R1MarkedKeys());
+    }
+
+    [Fact]
+    public async Task APlexServerChangedAndChangedBackStillSkipsTheLaterMarks()
+    {
+        ThreeMarksOnALinkedServer();
+        var readsSinceTheChange = -1;
+        _h.Plex.OnScrobble = _ =>
+        {
+            _h.Config.PlexToken = "token-b";
+            readsSinceTheChange = 0;
+        };
+        // The check before the second mark sees the other server; from the next read on the first one is back.
+        _h.Settings.OnRead = () =>
+        {
+            if (readsSinceTheChange >= 0 && readsSinceTheChange++ >= 1)
+                _h.Config.PlexToken = "token-a";
+        };
+
+        var result = await _h.Run();
+
+        Assert.Single(_h.Plex.Scrobbles);
+        Assert.Equal(2, Rows(result).Count(r => r["status"] == "skipped" && r["detail"] == "plex_server_changed"));
+    }
+
+    [Fact]
+    public async Task TheNextRunMarksWhatAServerChangeHeldBack()
+    {
+        ThreeMarksOnALinkedServer();
+        _h.Plex.OnScrobble = _ => _h.Config.PlexToken = "token-b";
+        await _h.Run();
+        Assert.Single(_h.Plex.Scrobbles);
+
+        _h.Plex.OnScrobble = null;
+        var next = await _h.Run(); // reads the new server at its start, so its marks go there
+
+        Assert.Equal(3, _h.Plex.Scrobbles.Count);
+        Assert.Equal(2, next.Counts["applied"]);
+    }
+
     [Fact]
     public async Task CancellationWhileReadingPlexWritesNothing()
     {

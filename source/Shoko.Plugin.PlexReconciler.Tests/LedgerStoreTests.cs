@@ -107,7 +107,9 @@ public sealed class LedgerStoreTests : IDisposable
         led.Record("run", Set, Status.Applied);
         Assert.Equal(["failed", "applied"], Query(p, "SELECT status FROM actions ORDER BY id").Select(r => (string)r[0]!));
         var indexes = Query(p, "SELECT name FROM sqlite_master WHERE type = 'index'").Select(r => (string)r[0]!).ToHashSet();
-        Assert.Superset(indexes, new HashSet<string> { "ix_actions_kind_status_rk", "ix_actions_kind_status_file" });
+        Assert.Superset(
+            indexes,
+            new HashSet<string> { "ix_actions_kind_status_rk", "ix_actions_kind_status_file", "ix_actions_kind_rk_id", "ix_actions_kind_file_id" });
     }
 
     [Fact]
@@ -119,6 +121,75 @@ public sealed class LedgerStoreTests : IDisposable
         Exec(p, "INSERT INTO actions (status, kind) VALUES ('reported', 'report'), ('dry_run', 'report')");
         Assert.Equal(0, Open(p).Count());
         Assert.Equal(0L, Query(p, "SELECT COUNT(*) FROM actions")[0][0]);
+    }
+
+    private static string QueryPlan(string path, string query, object key)
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = "EXPLAIN QUERY PLAN " + query;
+        command.Parameters.AddWithValue("$kind", ActionKind.SetFileWatched.Value());
+        command.Parameters.AddWithValue("$key", key);
+        command.Parameters.AddWithValue("$before", long.MaxValue);
+        using var reader = command.ExecuteReader();
+        var steps = new List<string>();
+        while (reader.Read())
+            steps.Add(reader.GetString(3));
+        return string.Join('\n', steps);
+    }
+
+    [Fact]
+    public void TheNewestRowOfAWriteIsFoundThroughAnIndexOnItsKeyAndId()
+    {
+        var p = _tmp.File("l.sqlite");
+        Open(p).Record("run", Set, Status.Applied);
+
+        var byRatingKey = QueryPlan(p, LedgerStore.NewestForRatingKeyQuery, "rk1");
+        var byFileId = QueryPlan(p, LedgerStore.NewestForFileIdQuery, 7);
+
+        Assert.Contains("USING INDEX ix_actions_kind_rk_id (kind=? AND rating_key=? AND ", byRatingKey);
+        Assert.Contains("USING INDEX ix_actions_kind_file_id (kind=? AND file_id=? AND ", byFileId);
+        // the index gives the rows in id order, so nothing is sorted
+        Assert.DoesNotContain("TEMP B-TREE", byRatingKey + byFileId);
+    }
+
+    [Fact]
+    public void AnExistingLedgerGetsTheKeyAndIdIndexesWhenItIsOpened()
+    {
+        var p = _tmp.File("l.sqlite");
+        using (var first = Open(p))
+            first.Record("run", Set, Status.Applied);
+        Exec(p, "DROP INDEX ix_actions_kind_rk_id");
+        Exec(p, "DROP INDEX ix_actions_kind_file_id");
+
+        Assert.Equal(1, Open(p).Count());
+
+        var indexes = Query(p, "SELECT name, sql FROM sqlite_master WHERE type = 'index'").ToDictionary(r => (string)r[0]!, r => (string)r[1]!);
+        Assert.EndsWith("ON actions (kind, rating_key, id)", indexes["ix_actions_kind_rk_id"]);
+        Assert.EndsWith("ON actions (kind, file_id, id)", indexes["ix_actions_kind_file_id"]);
+        Assert.Equal(1L, Query(p, "SELECT COUNT(*) FROM actions")[0][0]); // the rows are kept
+    }
+
+    [Fact]
+    public void DroppingOldNonAuditRowsIsLoggedOnceWithTheirNumber()
+    {
+        var p = _tmp.File("l.sqlite");
+        var log = new CapturingLogger<LedgerStore>();
+        using (var first = Open(p, log))
+            first.Record("run", Set, Status.Applied);
+        Assert.Empty(log.Entries); // nothing to remove: nothing is logged
+        Exec(p, "INSERT INTO actions (status, kind) VALUES ('reported', 'report'), ('dry_run', 'report'), ('capped', 'report')");
+
+        using (var second = Open(p, log))
+            Assert.Equal(1, second.Count());
+
+        var (level, message) = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Equal("removed 3 ledger rows with a status the plugin does not use", message);
+
+        Assert.Equal(1, Open(p, log).Count()); // the rows are gone, so the next open says nothing
+        Assert.Single(log.Entries);
     }
 
     [Fact]

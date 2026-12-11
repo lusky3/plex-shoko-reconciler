@@ -73,6 +73,21 @@ internal sealed class FakePlexOAuth : IPlexOAuthClient
         ResourceCalls.Add((token, clientId));
         return Fail ? throw new PlexException("plex.tv GET failed " + SecretInFailures) : Task.FromResult(Servers);
     }
+
+    /// <summary>plex.tv fails the sign-out alone; <see cref="Fail"/> fails it too.</summary>
+    public bool SignOutFail { get; set; }
+
+    /// <summary>Every token plex.tv was asked to sign out, with the client identifier that was sent.</summary>
+    public List<(string Token, string ClientId)> SignOuts { get; } = [];
+
+    public Task SignOutAsync(string token, string clientId, CancellationToken ct = default)
+    {
+        SignOuts.Add((token, clientId));
+        // The failure quotes the token, the way a careless one could: no response and no log line may repeat it.
+        return Fail || SignOutFail
+            ? throw new PlexException("plex.tv DELETE failed " + SecretInFailures + " " + token)
+            : Task.CompletedTask;
+    }
 }
 
 /// <summary>The in-memory host every route test uses: test authentication, the Admin policy and routing.</summary>

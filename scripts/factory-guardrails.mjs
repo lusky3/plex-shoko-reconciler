@@ -21,7 +21,17 @@ const PROTECTED_PATHS = new Set([
   "AGENTS.md",
   "mise.toml"
 ]);
-const PROTECTED_BASENAMES = new Set(["Directory.Build.props"]);
+// Matched on the lower-cased file name in any folder. MSBuild and NuGet pick these
+// up by name wherever they sit, and each can switch off a warning or add a package
+// source without touching a project file.
+const PROTECTED_BASENAMES = new Set([
+  "directory.build.props",
+  "directory.build.targets",
+  "directory.packages.props",
+  ".editorconfig",
+  ".globalconfig",
+  "nuget.config"
+]);
 
 // Files Renovate updates by itself. A version-only change to one of them is
 // allowed when Renovate is the only author; see linesAreRenovateExempt.
@@ -65,10 +75,22 @@ const FORBIDDEN_SNIPPETS = [
     label: "Skipped xUnit test"
   },
   { files: CS_FILE, pattern: /#\s*pragma\s+warning\s+disable\b/, label: "Compiler warning suppression pragma" },
+  { files: CS_FILE, pattern: /#\s*nullable\s+disable\b/, label: "Nullable context disabled" },
   { files: CS_FILE, pattern: /\b(?:Unconditional)?SuppressMessage(?:Attribute)?\b/, label: "Analyzer suppression attribute" },
   { files: CS_FILE, pattern: /\[\s*(?:\w+\.)*Ignore(?:Attribute)?\s*[\](,]/, label: "Ignored test attribute" },
   { files: MSBUILD_FILE, pattern: /\bNoWarn\b/i, label: "NoWarn in an MSBuild file" },
-  { files: MSBUILD_FILE, pattern: /\bWarningsNotAsErrors\b/i, label: "WarningsNotAsErrors in an MSBuild file" }
+  { files: MSBUILD_FILE, pattern: /\bWarningsNotAsErrors\b/i, label: "WarningsNotAsErrors in an MSBuild file" },
+  {
+    files: MSBUILD_FILE,
+    pattern: /<\s*Nullable\b[^>]*>(?!\s*enable\s*<)[^<]*</i,
+    label: "Nullable checking weakened in an MSBuild file"
+  },
+  {
+    files: MSBUILD_FILE,
+    pattern: /<\s*(?:RunAnalyzers(?:DuringBuild)?|EnableNETAnalyzers)\b[^>]*>\s*false\b/i,
+    label: "Analyzers turned off in an MSBuild file"
+  },
+  { files: MSBUILD_FILE, pattern: /<\s*WarningLevel\b/i, label: "WarningLevel in an MSBuild file" }
 ];
 
 const JS_TEST_DECLARATION =
@@ -81,6 +103,9 @@ const TREAT_WARNINGS_TRUE = /<TreatWarningsAsErrors>\s*true\s*<\/TreatWarningsAs
 const PACKAGE_ELEMENT = /<\s*(?:PackageReference|PackageVersion|GlobalPackageReference)\b/i;
 const PACKAGE_NAME_ATTRIBUTE = /\b(?:Include|Update)\s*=\s*"([^"]+)"/i;
 const PACKAGE_VERSION_ATTRIBUTE = /\bVersion\s*=\s*"([^"]+)"/i;
+// A floating version ("6.*") or a range ("[6.0,)") resolves to whatever is newest
+// at restore time. "$(Property)" is left alone: it names a version set elsewhere.
+const UNPINNED_NUGET_VERSION = /\*|^\s*[[(]/;
 
 const DEPENDENCY_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 const EXACT_VERSION = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -103,7 +128,7 @@ const SIMPLE_ESCAPES = { n: "\n", t: "\t", r: "\r", a: "\u0007", b: "\b", f: "\f
 function isProtectedPath(filePath) {
   return (
     PROTECTED_PATHS.has(filePath) ||
-    PROTECTED_BASENAMES.has(filePath.slice(filePath.lastIndexOf("/") + 1)) ||
+    PROTECTED_BASENAMES.has(filePath.slice(filePath.lastIndexOf("/") + 1).toLowerCase()) ||
     PROTECTED_PATH_PREFIXES.some((prefix) => filePath.startsWith(prefix))
   );
 }
@@ -358,6 +383,9 @@ export function analyzeDiffForViolations(diffText, options = {}) {
         const previous = reference && previousVersions.get(reference.name.toLowerCase());
         if (previous && isDowngrade(previous, reference.version)) {
           violations.push(`Dependency ${reference.name} in ${path} downgraded from ${previous} to ${reference.version}`);
+        }
+        if (reference && UNPINNED_NUGET_VERSION.test(reference.version)) {
+          violations.push(`Dependency ${reference.name} in ${path} is not pinned to an exact version: ${reference.version}`);
         }
       }
     }

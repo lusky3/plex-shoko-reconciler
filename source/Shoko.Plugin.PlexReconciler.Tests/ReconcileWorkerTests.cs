@@ -416,6 +416,34 @@ public sealed class ReconcileWorkerTests : IDisposable
         await worker.StopAsync(Ct);
     }
 
+    // Emptying the queue and closing it used to be two steps, and a request that arrived between them stayed queued
+    // for good. The caller here arrives at exactly that point: when the emptied queue is published.
+    [Fact]
+    public async Task AStartupFailureEmptiesAndClosesTheQueueInOneStep()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(["rk1"], true, "plex_webhook")));
+        var answers = new List<EnqueueOutcome>();
+        worker.StatusChanged += s =>
+        {
+            if (s is { StartupFailed: true, QueuedRequests: 0 } && answers.Count == 0)
+                answers.Add(worker.TryEnqueue(new TriggerRequest(null, true, "trigger")));
+        };
+
+        startup.SetException(new StartupFailedException("database is broken", new InvalidOperationException("inner")));
+        await Until(worker, _ => answers.Count == 1);
+        await worker.StopAsync(Ct);
+
+        Assert.Equal([EnqueueOutcome.Rejected], answers);
+        Assert.Equal(0, worker.Status.QueuedRequests);
+        Assert.False(worker.TryDequeue(out _));
+        Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest(["rk2"], true, "plex_webhook")));
+        Assert.Equal(0, worker.Status.QueuedRequests);
+    }
+
     [Fact]
     public async Task AStartupFailureMakesHealthzUnhealthyAtOnce()
     {
@@ -784,7 +812,8 @@ public sealed class ReconcileWorkerTests : IDisposable
         _h.NewWatch();
         var worker = Worker();
         await worker.StartAsync(Ct);
-        await Until(worker, s => s.LoopRunning);
+        // Past the start-up read of the poll interval: that read would fail too and count a second failure.
+        await Until(worker, s => s.EffectivePollMinutes is not null);
 
         _settings.Throw = new ConfigurationValidationFailure();
         Assert.True(worker.Enqueue(new TriggerRequest(null, true, "web_ui")));

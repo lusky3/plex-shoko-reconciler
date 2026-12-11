@@ -22,6 +22,13 @@ public sealed class PlexClient : IPlexClient
     public const string DefaultClientIdentifier = "Shoko.Plugin.PlexReconciler";
     public static readonly TimeSpan DefaultReadTimeout = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan DefaultWriteTimeout = TimeSpan.FromSeconds(25);
+
+    /// <summary>
+    /// The most the registered client buffers of one response: 64 MiB. A page of <see cref="DefaultPageSize"/>
+    /// episodes is far smaller; a larger body fails the request instead of filling memory.
+    /// </summary>
+    public const long MaxResponseBytes = 64L * 1024 * 1024;
+
     public const int DefaultPageSize = 500;
     public const int DefaultMaxPages = 1000;
     public const int OwnerAccountId = 1;
@@ -96,7 +103,7 @@ public sealed class PlexClient : IPlexClient
     public async Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct = default)
     {
         const string path = "/library/sections";
-        using var doc = await SendJsonAsync(path, query: null, extraHeaders: null, _readTimeout, ct).ConfigureAwait(false);
+        using var doc = await SendAsync(path, query: null, extraHeaders: null, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
         try
         {
             var container = GetMediaContainer(doc.RootElement);
@@ -195,7 +202,7 @@ public sealed class PlexClient : IPlexClient
         ArgumentException.ThrowIfNullOrWhiteSpace(ratingKey);
         const string path = "/:/scrobble";
         var query = $"identifier=com.plexapp.plugins.library&key={Uri.EscapeDataString(ratingKey)}";
-        using var response = await SendCoreAsync(path, query, extraHeaders: null, _writeTimeout, ct).ConfigureAwait(false);
+        await SendAsync(path, query, extraHeaders: null, _writeTimeout, IgnoreBodyAsync, ct).ConfigureAwait(false);
     }
 
     private async Task<List<JsonElement>> PagedAsync(
@@ -216,7 +223,7 @@ public sealed class PlexClient : IPlexClient
                 new("X-Plex-Container-Size", _pageSize.ToString(CultureInfo.InvariantCulture)),
             };
 
-            using var doc = await SendJsonAsync(path, query, pagingHeaders, _readTimeout, ct).ConfigureAwait(false);
+            using var doc = await SendAsync(path, query, pagingHeaders, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
             var (items, total) = ParsePage(path, doc);
             if (items.Count == 0)
                 return output;
@@ -242,88 +249,89 @@ public sealed class PlexClient : IPlexClient
         throw new PlexException($"Plex GET {path} pagination exceeded {_maxPages.ToString(CultureInfo.InvariantCulture)} pages");
     }
 
-    private async Task<JsonDocument> SendJsonAsync(
+    /// <summary>
+    /// Sends one GET request and reads its result with <paramref name="read"/>. This is the only place a request is
+    /// sent. One timeout covers the whole exchange: the send, the wait for the response and the work of
+    /// <paramref name="read"/>, which gets a token that is cancelled when the timeout passes or the caller cancels.
+    /// A timeout is reported as a <see cref="PlexException"/>; a cancellation by the caller is not caught here.
+    /// The response is disposed before this method returns, so <paramref name="read"/> must return a result that
+    /// does not need it any more.
+    /// </summary>
+    private async Task<T> SendAsync<T>(
         string path,
         string? query,
         IEnumerable<KeyValuePair<string, string>>? extraHeaders,
         TimeSpan timeout,
+        Func<HttpResponseMessage, CancellationToken, Task<T>> read,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        linkedCts.CancelAfter(timeout);
+        using var exchangeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        exchangeCts.CancelAfter(timeout);
 
-        using var response = await SendWithLinkedTokenAsync(path, query, extraHeaders, linkedCts.Token, ct).ConfigureAwait(false);
+        using var request = BuildRequest(path, query, extraHeaders);
+        var http = _httpFactory();
         try
         {
-            await using var stream = await response.Content.ReadAsStreamAsync(linkedCts.Token).ConfigureAwait(false);
-            return await JsonDocument.ParseAsync(stream, cancellationToken: linkedCts.Token).ConfigureAwait(false);
+            HttpResponseMessage sent;
+            try
+            {
+                // ResponseContentRead buffers the whole body inside this call, which is what applies the client's
+                // MaxResponseContentBufferSize cap.
+                sent = await http.SendAsync(request, HttpCompletionOption.ResponseContentRead, exchangeCts.Token).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex)
+            {
+                throw TransportFailure(path, ex);
+            }
+
+            using var response = sent;
+            ThrowIfNotSuccess(path, response);
+            try
+            {
+                return await read(response, exchangeCts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException)
+            {
+                // Not reached while the body is buffered by the send above. Kept so that a body read from the
+                // network would report a broken connection the same way.
+                throw TransportFailure(path, ex);
+            }
+            catch (JsonException ex)
+            {
+                throw BadBody(path, ex);
+            }
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
             throw new PlexException($"Plex GET {path} timed out", ex, PlexFailureKind.NoAnswer);
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException)
-        {
-            throw TransportFailure(path, ex);
-        }
-        catch (JsonException ex)
-        {
-            throw BadBody(path, ex);
-        }
     }
 
-    private async Task<HttpResponseMessage> SendCoreAsync(
-        string path,
-        string? query,
-        IEnumerable<KeyValuePair<string, string>>? extraHeaders,
-        TimeSpan timeout,
-        CancellationToken ct)
+    /// <summary>Reads the response body as a JSON document. The caller disposes the document.</summary>
+    private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        linkedCts.CancelAfter(timeout);
-
-        return await SendWithLinkedTokenAsync(path, query, extraHeaders, linkedCts.Token, ct).ConfigureAwait(false);
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        return await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
     }
 
-    private async Task<HttpResponseMessage> SendWithLinkedTokenAsync(
-        string path,
-        string? query,
-        IEnumerable<KeyValuePair<string, string>>? extraHeaders,
-        CancellationToken linkedToken,
-        CancellationToken callerToken)
+    /// <summary>For a request whose answer is its status alone: the body is not looked at.</summary>
+    private static Task<bool> IgnoreBodyAsync(HttpResponseMessage response, CancellationToken ct) => Task.FromResult(true);
+
+    /// <summary>Throws the <see cref="PlexException"/> for a response whose status is not a success.</summary>
+    private static void ThrowIfNotSuccess(string path, HttpResponseMessage response)
     {
-        using var request = BuildRequest(path, query, extraHeaders);
-        var http = _httpFactory();
-        HttpResponseMessage response;
-        try
-        {
-            response = await http.SendAsync(request, HttpCompletionOption.ResponseContentRead, linkedToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException ex) when (!callerToken.IsCancellationRequested)
-        {
-            throw new PlexException($"Plex GET {path} timed out", ex, PlexFailureKind.NoAnswer);
-        }
-        catch (HttpRequestException ex)
-        {
-            throw TransportFailure(path, ex);
-        }
+        if (response.IsSuccessStatusCode)
+            return;
 
-        if (!response.IsSuccessStatusCode)
-        {
-            var statusCode = (int)response.StatusCode;
-            response.Dispose();
-            var kind = PlexException.KindOf(statusCode);
-            var message = $"Plex GET {path} returned HTTP {statusCode.ToString(CultureInfo.InvariantCulture)}";
-            // The Location value is left out: it is another host's address and may carry a query.
-            if (kind == PlexFailureKind.Redirect)
-                message += ": the Plex URL redirects to another address, and the Plex token is not sent along a redirect. "
-                    + "Set the Plex URL to the server's final address.";
-            throw new PlexException(message, kind: kind, statusCode: statusCode);
-        }
-
-        return response;
+        var statusCode = (int)response.StatusCode;
+        var kind = PlexException.KindOf(statusCode);
+        var message = $"Plex GET {path} returned HTTP {statusCode.ToString(CultureInfo.InvariantCulture)}";
+        // The Location value is left out: it is another host's address and may carry a query.
+        if (kind == PlexFailureKind.Redirect)
+            message += ": the Plex URL redirects to another address, and the Plex token is not sent along a redirect. "
+                + "Set the Plex URL to the server's final address.";
+        throw new PlexException(message, kind: kind, statusCode: statusCode);
     }
 
     /// <summary>The GET request for <paramref name="path"/> against the connection configured right now.</summary>
@@ -338,25 +346,28 @@ public sealed class PlexClient : IPlexClient
             throw new PlexException($"Plex GET {path} failed: missing Plex URL");
 
         var fullUrl = string.IsNullOrEmpty(query) ? $"{baseUrl}{path}" : $"{baseUrl}{path}?{query}";
-        if (!Uri.TryCreate(fullUrl, UriKind.Absolute, out var uri) ||
+        if (!IsBareBaseUrl(baseUrl) ||
+            !Uri.TryCreate(fullUrl, UriKind.Absolute, out var uri) ||
             (!uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) &&
              !uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
         {
             throw new PlexException($"Plex GET {path} failed: invalid Plex URL");
         }
 
-        if (string.IsNullOrWhiteSpace(conn.Token) || PlexHeaders.HasNewline(conn.Token))
+        // A pasted token often carries a space or a line break around it: only what is inside the value is checked.
+        var token = conn.Token?.Trim();
+        if (string.IsNullOrEmpty(token) || !PlexHeaders.IsPrintableAscii(token))
             throw new PlexException($"Plex GET {path} failed: missing or invalid Plex token");
 
         var clientId = string.IsNullOrWhiteSpace(conn.ClientIdentifier)
             ? DefaultClientIdentifier
             : conn.ClientIdentifier.Trim();
-        if (PlexHeaders.HasNewline(clientId))
+        if (!PlexHeaders.IsPrintableAscii(clientId))
             throw new PlexException($"Plex GET {path} failed: invalid Plex client identifier");
 
         var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.TryAddWithoutValidation("X-Plex-Token", conn.Token);
+        request.Headers.TryAddWithoutValidation("X-Plex-Token", token);
         request.Headers.TryAddWithoutValidation("X-Plex-Client-Identifier", clientId);
         if (extraHeaders is not null)
         {
@@ -365,6 +376,26 @@ public sealed class PlexClient : IPlexClient
         }
 
         return request;
+    }
+
+    /// <summary>
+    /// True when the base URL is only a scheme, host, port and path. The request path and query are appended to it,
+    /// so a query or fragment of its own would swallow them, and user info would send credentials with every
+    /// request. The text is checked as well as the parsed address, so an empty <c>?</c>, <c>#</c> or <c>@</c> is
+    /// refused too.
+    /// </summary>
+    private static bool IsBareBaseUrl(string baseUrl)
+    {
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || uri.UserInfo.Length > 0
+            || baseUrl.Contains('?') || baseUrl.Contains('#'))
+            return false;
+        var schemeEnd = baseUrl.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd < 0)
+            return false;
+        var hostStart = schemeEnd + 3;
+        var pathStart = baseUrl.IndexOfAny(['/', '\\'], hostStart);
+        var at = baseUrl.IndexOf('@', hostStart);
+        return at < 0 || (pathStart >= 0 && at > pathStart);
     }
 
     private static (List<JsonElement> Items, int? Total) ParsePage(string path, JsonDocument doc)

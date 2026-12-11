@@ -142,6 +142,69 @@ public sealed class ShokoAdapterTests
         Assert.IsType<ShokoNotReadyException>(failure);
     }
 
+    // Without this the run ended as error:InvalidOperationException with no report, unlike a failed MyList read.
+    [Fact]
+    public async Task VideoListFailureBecomesShokoException()
+    {
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetAllVideos()).Throws(new InvalidOperationException("boom at /secret/path"));
+
+        var failure = await Assert.ThrowsAsync<ShokoException>(() => Reader(Mylist(), videos).ReadAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Shoko's videos could not be listed (InvalidOperationException)", failure.Message);
+        Assert.IsType<InvalidOperationException>(failure.InnerException);
+    }
+
+    [Fact]
+    public async Task AVideoThatCannotBeReadWhileListingBecomesShokoException()
+    {
+        var broken = Video(1, "/shoko/a/e1.mkv");
+        broken.SetupGet(v => v.CrossReferences).Throws(new NullReferenceException());
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetAllVideos()).Returns([broken.Object]);
+
+        var failure = await Assert.ThrowsAsync<ShokoException>(() => Reader(Mylist(), videos).ReadAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Shoko's videos could not be listed (NullReferenceException)", failure.Message);
+    }
+
+    [Fact]
+    public async Task ACancellationWhileListingVideosStaysACancellation()
+    {
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetAllVideos()).Throws(new OperationCanceledException());
+
+        var failure = await Record.ExceptionAsync(() => Reader(Mylist(), videos).ReadAsync(TestContext.Current.CancellationToken));
+
+        Assert.IsType<OperationCanceledException>(failure);
+    }
+
+    // What the worker and the Status page then see: a run that ended with a report, not one that threw.
+    [Fact]
+    public async Task AVideoListFailureEndsTheRunWithSnapshotUnavailableAndAReport()
+    {
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetAllVideos()).Throws(new InvalidOperationException("boom"));
+        using var h = new RunnerHarness();
+        using var ledger = new Storage.LedgerStore(h.LedgerPath + ".reader");
+        var runner = new Runtime.ReconcileRunner(
+            h.Plex,
+            Reader(Mylist(), videos),
+            h.Shoko,
+            ledger,
+            new Storage.ReportWriter(h.ReportsPath),
+            h.Settings,
+            h.Clock,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Runtime.ReconcileRunner>.Instance);
+
+        var result = await runner.RunAsync(apply: true, ct: TestContext.Current.CancellationToken);
+
+        Assert.Equal(Domain.SnapshotState.Unavailable, result.Snapshot);
+        Assert.Equal("Shoko's videos could not be listed (InvalidOperationException)", result.Detail);
+        Assert.True(File.Exists(result.ReportPath));
+        Assert.Equal(0, h.Plex.Reads);
+    }
+
     [Fact]
     public void UnrecognisedReleaseHasNoFid()
     {
@@ -223,7 +286,8 @@ public sealed class ShokoAdapterTests
     }
 
     // watch writer ----------------------------------------------------------------------------------------------
-    private static (ShokoWatchWriter Writer, Mock<IUserDataService> Data, Mock<IUser> Admin) Writer(PlexReconcilerConfig config)
+    private static (ShokoWatchWriter Writer, Mock<IUserDataService> Data, Mock<IUser> Admin) Writer(
+        PlexReconcilerConfig config, TimeZoneInfo? serverZone = null)
     {
         var videos = new Mock<IVideoService>();
         videos.Setup(v => v.GetVideoByID(1)).Returns(Video(1, "/x.mkv").Object);
@@ -236,7 +300,7 @@ public sealed class ShokoAdapterTests
         users.Setup(u => u.GetUsers()).Returns([plain.Object, admin.Object]);
         users.Setup(u => u.GetUserByID(1)).Returns(plain.Object);
         var data = new Mock<IUserDataService>();
-        return (new ShokoWatchWriter(videos.Object, data.Object, users.Object, new FakeSettings(config)), data, admin);
+        return (new ShokoWatchWriter(videos.Object, data.Object, users.Object, new FakeSettings(config), serverZone), data, admin);
     }
 
     [Fact]
@@ -273,4 +337,35 @@ public sealed class ShokoAdapterTests
     [Fact]
     public void UnknownVideoIsAShokoException() =>
         Assert.Throws<ShokoException>(() => Writer(_config).Writer.ReadStats(99));
+
+    // Shoko 6.0.0 hands out the last-played date as the server's wall clock, without a kind: 9 pm on a server nine
+    // hours ahead of UTC is noon UTC.
+    [Fact]
+    public void ALastPlayedDateWithoutAKindIsReadAsTheServersLocalTime()
+    {
+        var tokyo = TimeZoneInfo.CreateCustomTimeZone("test+9", TimeSpan.FromHours(9), "test+9", "test+9");
+        var (writer, data, _) = Writer(_config, tokyo);
+        var stored = new Mock<IVideoUserData>();
+        stored.SetupGet(d => d.PlaybackCount).Returns(1);
+        stored.SetupGet(d => d.LastPlayedAt).Returns(new DateTime(2026, 3, 1, 21, 0, 0, DateTimeKind.Unspecified));
+        data.Setup(d => d.GetVideoUserData(It.IsAny<IVideo>(), It.IsAny<IUser>())).Returns(stored.Object);
+
+        var stats = writer.ReadStats(1);
+
+        Assert.Equal(new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero), stats.LastWatchedAt);
+    }
+
+    // Shoko 6.0.1 hands it out as UTC, which is taken as it is whatever the server's zone.
+    [Fact]
+    public void ALastPlayedDateMarkedUtcIsReadAsItIs()
+    {
+        var tokyo = TimeZoneInfo.CreateCustomTimeZone("test+9", TimeSpan.FromHours(9), "test+9", "test+9");
+        var (writer, data, _) = Writer(_config, tokyo);
+        var stored = new Mock<IVideoUserData>();
+        stored.SetupGet(d => d.PlaybackCount).Returns(1);
+        stored.SetupGet(d => d.LastPlayedAt).Returns(new DateTime(2026, 3, 1, 21, 0, 0, DateTimeKind.Utc));
+        data.Setup(d => d.GetVideoUserData(It.IsAny<IVideo>(), It.IsAny<IUser>())).Returns(stored.Object);
+
+        Assert.Equal(new DateTimeOffset(2026, 3, 1, 21, 0, 0, TimeSpan.Zero), writer.ReadStats(1).LastWatchedAt);
+    }
 }

@@ -1008,7 +1008,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [InlineData("queued=already", "An apply run is already waiting.")]
     [InlineData("queued=already-dry", "A dry run is already waiting.")]
     [InlineData("queued=full", "The queue is full. Try again shortly.")]
-    [InlineData("unlinked=1", "The Plex token was removed. The server and library choices are kept for linking again.")]
+    [InlineData("unlinked=1", "The Plex token and server address were removed, and the token was signed out at plex.tv. Library choices are kept for linking again.")]
+    [InlineData("unlinked=local", "The Plex token and server address were removed here, but the token could not be signed out at plex.tv. To stop it working, remove the &quot;Shoko Plex Reconciler&quot; device under authorised devices in your Plex account. Library choices are kept for linking again.")]
+    [InlineData("unlinked=none", "No Plex token was stored. The server address was removed. Library choices are kept for linking again.")]
     [InlineData("saved=libraries", "Libraries saved.")]
     public async Task TheStatusPageShowsAFixedNoticeForAKnownOutcome(string query, string notice) =>
         Assert.Contains($"<p class=\"notice\" role=\"status\">{notice}</p>", await Get("/pxar?" + query));
@@ -1370,13 +1372,15 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task AnUnlinkedAccountWithKeptChoicesSaysTheyAreKept()
     {
+        // Unlinking removes the server address with the token, so only the libraries are left to keep.
         _config.PlexToken = "";
+        _config.PlexUrl = "";
         var page = await Get("/pxar");
         Assert.Contains("<th scope=\"row\">Plex account</th><td><span class=\"bad\">not linked</span>", page);
-        Assert.Contains("The server and libraries below are kept for linking again.", page);
+        Assert.Contains("The libraries below are kept for linking again.", page);
+        Assert.DoesNotContain("The server and libraries", page);
         Assert.Contains("<form method=\"post\" action=\"/pxar/link/start\"><button type=\"submit\" class=\"primary\">Link with Plex</button></form>", page);
 
-        _config.PlexUrl = "";
         _rules.PlexSections = [];
         Assert.DoesNotContain("kept for linking again", await Get("/pxar"));
     }
@@ -1496,6 +1500,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("<button type=\"button\" data-copy=\"new-token\" hidden>Copy</button>", page);
         Assert.Contains("<span id=\"new-token-status\" role=\"status\" aria-live=\"polite\"></span>", page);
         var script = Assert.Single(InlineScript.Matches(page)).Groups[1].Value;
+        // The served script is the very text that was hashed, with LF line endings only.
+        Assert.Equal(PxarHtmlRenderer.CopyScript, script);
+        Assert.DoesNotContain('\r', script);
         Assert.DoesNotContain(token, script);
         Assert.Contains("navigator.clipboard", script);
         Assert.Contains("execCommand('copy')", script);
@@ -1881,6 +1888,52 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("Use this address", page);
     }
 
+    private const string UseThisAddress = "<button type=\"submit\" class=\"primary\">Use this address</button>";
+
+    private static string ServerForm(string uri) =>
+        $"<form method=\"post\" action=\"/pxar/link/server\"><input type=\"hidden\" name=\"uri\" value=\"{uri}\">{UseThisAddress}</form>";
+
+    [Fact]
+    public async Task TheServerPickerMarksPlainHttpAddressesAndOffersOnlyLocalOnes()
+    {
+        _oauth.Servers =
+        [
+            new PlexServer("Home",
+            [
+                new PlexServerConnection("http://plex:32400", true),
+                new PlexServerConnection("http://203.0.113.7:32400", false),
+                new PlexServerConnection("https://remote.example:443", false),
+            ]),
+        ];
+
+        var page = await Get("/pxar/link/servers");
+
+        Assert.Contains("<td>local network, <span class=\"warn\">not encrypted</span></td><td>" + ServerForm("http://plex:32400") + "</td>", page);
+        Assert.Contains(
+            "<td>remote, <span class=\"warn\">not encrypted</span></td>"
+            + "<td>Not offered: the Plex token would be sent unencrypted outside the local network. "
+            + "If this address is really wanted, type it into Plex URL in the Shoko settings.</td>",
+            page);
+        Assert.DoesNotContain(ServerForm("http://203.0.113.7:32400"), page);
+        Assert.Contains("<td>remote</td><td>" + ServerForm("https://remote.example:443") + "</td>", page);
+    }
+
+    [Fact]
+    public async Task APlainHttpAddressThatIsNotLocalIsRefusedWithoutBeingContacted()
+    {
+        _oauth.Servers = [new PlexServer("Home", [new PlexServerConnection("http://203.0.113.7:32400", false)])];
+
+        var refused = await Post("/pxar/link/server", ("uri", "http://203.0.113.7:32400"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        var page = await Body(refused);
+        Assert.Contains("is not encrypted and not on the local network", page);
+        Assert.Contains("type it into Plex URL in the Shoko settings", page);
+        Assert.Contains("href=\"/pxar/link/servers\"", page);
+        Assert.Empty(_probe.Probed);
+        Assert.Equal("http://plex:32400", _config.PlexUrl);
+    }
+
     [Fact]
     public async Task AServerAddressIsTestedBeforeItIsSaved()
     {
@@ -2228,20 +2281,171 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task UnlinkAsksFirstAndKeepsTheChoices()
+    public async Task UnlinkAsksFirstRemovesTheServerAddressAndKeepsTheLibraries()
     {
         var confirm = await Get("/pxar/link/unlink");
-        Assert.Contains("Remove the stored Plex token? Server and library choices are kept.", confirm);
+        Assert.Contains("Remove the stored Plex token and server address? Library choices are kept.", confirm);
         Assert.Contains("<form method=\"post\" action=\"/pxar/link/unlink\"><button type=\"submit\" class=\"danger\">Remove the token</button></form>", confirm);
         Assert.Contains("<a href=\"/pxar\">Cancel</a>", confirm);
+        Assert.Contains(
+            "<p>The token is also signed out at plex.tv, so a copy of it stops working. A token typed in by hand, for example one "
+            + "copied from a browser, is signed out as well: that browser has to sign in to Plex again.</p>",
+            confirm);
         Assert.Equal(PlexSecret, _config.PlexToken);
+        Assert.Empty(_oauth.SignOuts);
 
         var unlink = await Post("/pxar/link/unlink");
         Assert.Equal(HttpStatusCode.SeeOther, unlink.StatusCode);
         Assert.Equal("/pxar?unlinked=1", unlink.Headers.Location!.OriginalString);
         Assert.Equal("", _config.PlexToken);
-        Assert.Equal("http://plex:32400", _config.PlexUrl);
+        Assert.Equal("", _config.PlexUrl);
         Assert.Equal([4], _rules.PlexSections);
+        Assert.Equal((PlexSecret, _config.PlexClientIdentifier), Assert.Single(_oauth.SignOuts));
+    }
+
+    // G-X1: the unlink stands when plex.tv cannot sign the token out, and the Status page says what is left to do.
+    [Fact]
+    public async Task AnUnlinkWhoseTokenCannotBeSignedOutStillUnlinksAndSaysSo()
+    {
+        _oauth.SignOutFail = true;
+
+        var unlink = await Post("/pxar/link/unlink");
+
+        Assert.Equal(HttpStatusCode.SeeOther, unlink.StatusCode);
+        Assert.Equal("/pxar?unlinked=local", unlink.Headers.Location!.OriginalString);
+        Assert.Equal(("", ""), (_config.PlexToken, _config.PlexUrl));
+        Assert.Equal(PlexSecret, Assert.Single(_oauth.SignOuts).Token);
+        var status = await Get(unlink.Headers.Location.OriginalString);
+        Assert.Contains("could not be signed out at plex.tv", status);
+        Assert.Contains("remove the &quot;Shoko Plex Reconciler&quot; device", status);
+        Assert.DoesNotContain(PlexSecret, status);
+        Assert.DoesNotContain(FakePlexOAuth.SecretInFailures, status);
+        // The log names the failure by its type alone: the fake's failure text quotes the token.
+        Assert.Contains(_logs.Lines, l => l.Contains("could not be signed out at plex.tv (PlexException)", StringComparison.Ordinal));
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains(PlexSecret, StringComparison.Ordinal));
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains(FakePlexOAuth.SecretInFailures, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AnUnlinkWithNoTokenStoredAsksPlexNothingAndSaysSo()
+    {
+        _config.PlexToken = "";
+
+        var unlink = await Post("/pxar/link/unlink");
+
+        Assert.Equal("/pxar?unlinked=none", unlink.Headers.Location!.OriginalString);
+        Assert.Equal("", _config.PlexUrl);
+        Assert.Empty(_oauth.SignOuts);
+    }
+
+    // G-X1: only an unlink signs a token out. A token a new link replaces is dropped without a plex.tv call, so
+    // the link completes whatever plex.tv would have answered.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATokenReplacedByANewLinkIsNotSignedOutAndNeverShown(bool plexFails)
+    {
+        await Post("/pxar/link/start");
+        _oauth.PollToken = "NEW-TOKEN";
+        _oauth.SignOutFail = plexFails;
+
+        var check = await Post("/pxar/link/check", (PxarUiEndpoints.PinField, "99"));
+
+        Assert.Equal(HttpStatusCode.SeeOther, check.StatusCode);
+        Assert.Equal("/pxar/link/servers", check.Headers.Location!.OriginalString);
+        Assert.Equal("NEW-TOKEN", _config.PlexToken);
+        Assert.Empty(_oauth.SignOuts);
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains(PlexSecret, StringComparison.Ordinal));
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains("NEW-TOKEN", StringComparison.Ordinal));
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains("could not be signed out", StringComparison.Ordinal));
+    }
+
+    // ---- settings saves that fail ----------------------------------------------------------------------------
+
+    private void FailEverySave(Exception failure)
+    {
+        _settings.UpdateThrow = failure;
+        _settings.UpdateRulesThrow = failure;
+    }
+
+    private static ConfigurationValidationException Refused<T>(string field) =>
+        new(
+            "save",
+            TestConfigurationInfo.For<T>(Mock.Of<IConfigurationService>(), null),
+            new Dictionary<string, IReadOnlyList<string>> { [field] = ["not acceptable"] });
+
+    [Theory]
+    [InlineData("/pxar/link/server", "uri", "http://plex:32400", "Shoko could not save the Plex server address.")]
+    [InlineData("/pxar/link/sections", "section", "7", "Shoko could not save the libraries.")]
+    [InlineData("/pxar/link/unlink", "confirm", "1", "Shoko could not save the removal of the Plex link.")]
+    public async Task ASettingsSaveThatFailsIsAnErrorPageAndChangesNothing(string url, string field, string value, string message)
+    {
+        _config.PlexUrl = "http://old:32400";
+        _oauth.Servers = [new PlexServer("Home", [new PlexServerConnection("http://plex:32400", true)])];
+        FailEverySave(new InvalidOperationException("disk is read-only"));
+
+        var r = await Post(url, (field, value));
+
+        Assert.Equal(HttpStatusCode.InternalServerError, r.StatusCode);
+        Assert.Equal(Csp, r.Headers.GetValues("Content-Security-Policy").Single());
+        var page = await Body(r);
+        Assert.Contains(message + " See the Shoko log for details.", page);
+        Assert.Contains("<a href=\"/pxar\">", page);
+        Assert.DoesNotContain("disk is read-only", page);
+        Assert.DoesNotContain(PlexSecret, page);
+        Assert.Equal((PlexSecret, "http://old:32400"), (_config.PlexToken, _config.PlexUrl));
+        Assert.Equal([4], _rules.PlexSections);
+        // Nothing changed here, so plex.tv is not asked to sign the token out.
+        Assert.Empty(_oauth.SignOuts);
+        // The log names the failure by its type alone: the text of a save failure may quote stored values.
+        Assert.Contains(_logs.Lines, l => l.Contains("InvalidOperationException", StringComparison.Ordinal));
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains("disk is read-only", StringComparison.Ordinal));
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains(PlexSecret, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ASettingsSaveShokoRefusesShowsWhy()
+    {
+        _settings.UpdateThrow = Refused<PlexReconcilerConfig>("PlexUrl");
+        _settings.UpdateRulesThrow = Refused<ReconcileRules>("PlexSections");
+
+        var server = await Post("/pxar/link/server", ("uri", "http://plex:32400"));
+        var libraries = await Post("/pxar/link/sections", ("section", "7"));
+        var unlink = await Post("/pxar/link/unlink");
+
+        Assert.Equal(HttpStatusCode.BadRequest, server.StatusCode);
+        Assert.Contains("Shoko refused the Plex server address: Unable to save configuration", await Body(server));
+        Assert.Equal(HttpStatusCode.BadRequest, libraries.StatusCode);
+        Assert.Contains("Shoko refused the libraries: Unable to save configuration", await Body(libraries));
+        Assert.Equal(HttpStatusCode.BadRequest, unlink.StatusCode);
+        Assert.Contains("Shoko refused the removal of the Plex link: Unable to save configuration", await Body(unlink));
+        Assert.Equal(PlexSecret, _config.PlexToken);
+    }
+
+    [Fact]
+    public async Task ALinkWhoseTokenCannotBeSavedIsAnErrorPageAndCanBeCheckedAgain()
+    {
+        _config.PlexToken = "";
+        await Post("/pxar/link/start");
+        _oauth.PollToken = "NEW-TOKEN";
+        _settings.UpdateThrow = new InvalidOperationException("disk is read-only");
+
+        var failed = await Post("/pxar/link/check", ("pin", "99"));
+
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        Assert.Equal(Csp, failed.Headers.GetValues("Content-Security-Policy").Single());
+        var page = await Body(failed);
+        Assert.Contains("Shoko could not save the Plex token. See the Shoko log for details.", page);
+        Assert.Contains("<form method=\"post\" action=\"/pxar/link/check\"><input type=\"hidden\" name=\"pin\" value=\"99\">", page);
+        Assert.DoesNotContain("disk is read-only", page);
+        Assert.DoesNotContain("NEW-TOKEN", page);
+        Assert.Equal("", _config.PlexToken);
+        Assert.DoesNotContain(_logs.Lines, l => l.Contains("NEW-TOKEN", StringComparison.Ordinal));
+
+        _settings.UpdateThrow = null;
+        var again = await Post("/pxar/link/check", ("pin", "99"));
+        Assert.Equal("/pxar/link/servers", again.Headers.Location!.OriginalString);
+        Assert.Equal("NEW-TOKEN", _config.PlexToken);
     }
 
     [Fact]

@@ -202,6 +202,16 @@ public static class PxarHtmlRenderer
     public static string Message(string title, Markup message, NavPage section, params Markup[] actions) =>
         Layout(title, Card($"<h1>{E(title)}</h1><p>{message.Html}</p>" + Actions(actions.Length == 0 ? [BackToStatus] : actions)), section);
 
+    /// <summary>
+    /// The answer to a form a browser sent without a valid sign-in. Every such caller gets the same page, so it does
+    /// not tell whether there ever was a session.
+    /// </summary>
+    public static string SessionExpired() => Message(
+        "Session expired",
+        "Your session has expired, so nothing was saved. Sign in again, then repeat the change.",
+        NavPage.Status,
+        Link(PxarSessionEndpoints.PagePath, "Sign in again"));
+
     public static string PlexTvUnavailable(Markup retry) => Message(
         "plex.tv did not respond",
         "plex.tv did not respond. Check that the Shoko server has internet access, then try again.",
@@ -368,7 +378,7 @@ public static class PxarHtmlRenderer
     /// reads the token from the page. Only the answer that shows a new token runs it, allowed by
     /// <see cref="CopyScriptSource"/> in that answer's policy.
     /// </summary>
-    public const string CopyScript = """
+    private const string CopyScriptText = """
         (function () {
           document.querySelectorAll('button[data-copy]').forEach(function (button) {
             var source = document.getElementById(button.dataset.copy);
@@ -396,6 +406,18 @@ public static class PxarHtmlRenderer
           });
         })();
         """;
+
+    /// <summary>
+    /// <paramref name="text"/> with every line ending as a single LF. The line breaks of a raw string literal are
+    /// the ones of the source file, which depend on how it was checked out.
+    /// </summary>
+    internal static string LfOnly(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+
+    /// <summary>
+    /// The copy script as it is served and as it is hashed for <see cref="CopyScriptSource"/>: one LF-only text for
+    /// both, so the hash in the policy always matches the script in the page.
+    /// </summary>
+    public static readonly string CopyScript = LfOnly(CopyScriptText);
 
     /// <summary>The <c>script-src</c> source that allows <see cref="CopyScript"/> and no other script.</summary>
     public static readonly string CopyScriptSource =
@@ -505,8 +527,9 @@ public static class PxarHtmlRenderer
     {
         if (v.PlexTokenStored)
             return "token stored";
-        var kept = v.PlexUrl.Length > 0 || v.PlexLibraries.Count > 0;
-        return Span("bad", "not linked") + (kept ? ". The server and libraries below are kept for linking again." : "");
+        // Unlinking removes the server address with the token, so only the libraries can be left over.
+        var kept = v.PlexLibraries.Count > 0;
+        return Span("bad", "not linked") + (kept ? ". The libraries below are kept for linking again." : "");
     }
 
     private static string MyList(StatusView v)
@@ -678,10 +701,22 @@ public static class PxarHtmlRenderer
 
     public static string Unlink() => Layout(
         "Unlink Plex",
-        Card("<h1>Unlink Plex</h1><p>Remove the stored Plex token? Server and library choices are kept.</p>"
+        Card("<h1>Unlink Plex</h1><p>Remove the stored Plex token and server address? Library choices are kept.</p>"
+            + "<p>The token is also signed out at plex.tv, so a copy of it stops working. A token typed in by hand, "
+            + "for example one copied from a browser, is signed out as well: that browser has to sign in to Plex again.</p>"
             + "<p class=\"note\">Runs cannot start until Plex is linked again.</p>"
             + Actions(PostButton(ButtonKind.Danger, "/pxar/link/unlink", "Remove the token"), Cancel)),
         NavPage.Status);
+
+    /// <summary>Where an address the pages do not offer can still be set, in the words every page about it uses.</summary>
+    private const string TypeItInSettings = "If this address is really wanted, type it into Plex URL in the Shoko settings.";
+
+    /// <summary>The answer to picking a plain <c>http</c> address that is not on the local network.</summary>
+    public static string AddressNotEncrypted(string uri) => Message(
+        "Address not encrypted",
+        $"{uri} is not encrypted and not on the local network, so the Plex token is not sent to it and the address was not saved. {TypeItInSettings}",
+        NavPage.Status,
+        Link("/pxar/link/servers", "Pick a different address"), BackToStatus);
 
     /// <param name="currentUrl">The saved server address, marked in the list.</param>
     public static string Servers(IReadOnlyList<PlexServer> servers, string currentUrl)
@@ -690,9 +725,11 @@ public static class PxarHtmlRenderer
         {
             s.Name,
             c.Uri == currentUrl ? Markup.Text(c.Uri) + Raw(" <strong>(current)</strong>") : c.Uri,
-            c.Local ? "local network" : "remote",
-            Raw($"<form method=\"post\" action=\"/pxar/link/server\"><input type=\"hidden\" name=\"uri\" value=\"{E(c.Uri)}\">"
-                + "<button type=\"submit\" class=\"primary\">Use this address</button></form>"),
+            Markup.Text(c.Local ? "local network" : "remote") + (c.PlainHttp ? Raw(", ") + Span("warn", "not encrypted") : Raw("")),
+            c.CanBePicked
+                ? Raw($"<form method=\"post\" action=\"/pxar/link/server\"><input type=\"hidden\" name=\"uri\" value=\"{E(c.Uri)}\">"
+                    + "<button type=\"submit\" class=\"primary\">Use this address</button></form>")
+                : $"Not offered: the Plex token would be sent unencrypted outside the local network. {TypeItInSettings}",
         }));
         var body = "<h1>Choose a Plex server</h1>"
             + "<p class=\"note\">Shoko checks that the server answers at the address before saving it.</p>"

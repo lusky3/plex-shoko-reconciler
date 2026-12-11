@@ -13,6 +13,8 @@ never writes.
 
 ### A1-1 A scoped run never writes an R2b without its R2 prerequisite
 
+(Changed later: rule R2b is called R3 from `0.1.0-rc.6`, see `specs/rule-r3-rename.md`.)
+
 - Given two files of one episode (R2 for file 1 from item `rk1`, R2b for file 2 from item `rk2`, the R2b depending on
   the R2), an apply run scoped to rating key `rk2` writes nothing for file 2 and reports the R2b as
   `skipped / prerequisite_not_applied`.

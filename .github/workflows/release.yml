@@ -120,8 +120,9 @@ jobs:
             exit 1
           fi
 
+      # Locked mode fails when a restore would resolve anything but what packages.lock.json records.
       - name: Restore
-        run: dotnet restore Shoko.Plugin.PlexReconciler.slnx
+        run: dotnet restore Shoko.Plugin.PlexReconciler.slnx --locked-mode
 
       - name: Build (Release, warnings as errors)
         run: dotnet build Shoko.Plugin.PlexReconciler.slnx -c Release --no-restore -warnaserror
@@ -218,6 +219,24 @@ jobs:
       - name: Check the downloaded archives against their SHA-256 sums
         working-directory: dist
         run: sha256sum --check --strict SHA256SUMS.txt
+
+      # The manifest in the artifact carries the checksums of these archives and
+      # was built on top of a recorded metadata commit. If the branch has moved,
+      # that manifest cannot be committed, so stop before any asset is replaced:
+      # otherwise the published manifest would keep the checksum of an archive
+      # that no longer exists. The commit step checks again right before it pushes.
+      - name: Check the metadata branch has not moved since the build
+        run: |
+          STATE=$(cat dist/metadata-state)
+          BASE=$(cat dist/metadata-base)
+          if [ "${STATE}" = "exists" ]; then
+            git fetch --no-tags origin "+refs/heads/${METADATA_BRANCH}:refs/remotes/origin/${METADATA_BRANCH}"
+            CURRENT=$(git rev-parse "refs/remotes/origin/${METADATA_BRANCH}")
+            if [ "${CURRENT}" != "${BASE}" ]; then
+              echo "${METADATA_BRANCH} moved from ${BASE} to ${CURRENT} since the build. Nothing was uploaded. Re-run the whole workflow so the manifest is rebuilt on top of it." >&2
+              exit 1
+            fi
+          fi
 
       # --clobber replaces assets left by an earlier attempt, so a re-run after
       # a partial failure works.

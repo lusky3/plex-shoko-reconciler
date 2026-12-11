@@ -36,6 +36,31 @@ public sealed class PxarUiPartsTests
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    // ---- the copy script -------------------------------------------------------------------------------------
+
+    // The script text comes from a source file, whose line endings depend on how it was checked out. A browser
+    // hashes the bytes it is served, so the text that is hashed for the policy has to be the text in the page.
+    [Theory]
+    [InlineData("a\r\nb\r\n", "a\nb\n")]
+    [InlineData("a\rb\r\rc", "a\nb\n\nc")]
+    [InlineData("a\nb\n", "a\nb\n")]
+    [InlineData("a\r\n\nb\n\r\n", "a\n\nb\n\n")]
+    public void ScriptTextIsNormalisedToLfWhateverLineEndingsTheSourceFileHas(string checkedOut, string expected) =>
+        Assert.Equal(expected, PxarHtmlRenderer.LfOnly(checkedOut));
+
+    [Fact]
+    public void TheCopyScriptIsLfOnlyAndItsPolicySourceIsTheHashOfThatText()
+    {
+        var script = PxarHtmlRenderer.CopyScript;
+
+        Assert.DoesNotContain('\r', script);
+        Assert.Contains('\n', script);
+        Assert.Equal(PxarHtmlRenderer.LfOnly(script), script);
+        var hash = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(script)));
+        Assert.Equal($"'sha256-{hash}'", PxarHtmlRenderer.CopyScriptSource);
+        Assert.EndsWith("; script-src " + PxarHtmlRenderer.CopyScriptSource, PxarUiEndpoints.TokenAnswerContentSecurityPolicy);
+    }
+
     // ---- Markup --------------------------------------------------------------------------------------------
 
     [Fact]

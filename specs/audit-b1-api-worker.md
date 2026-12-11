@@ -30,7 +30,8 @@ Two guarantees are unchanged: nothing is ever marked unwatched, and a dry run ne
 - **B1-1** With an empty `WebhookToken`, `POST /pxar/webhook/plex` answers 401 and queues nothing.
 - **B1-2** `POST /pxar/trigger` without a valid token accepts only a caller that satisfies the `Admin` policy. An
   authenticated non-admin gets 403 and queues nothing.
-- **B1-3** The worker queue is bounded:
+- **B1-3** The worker queue is bounded (Changed later: the queue is its own class, `Runtime/TriggerQueue.cs`; the
+  worker keeps `TryEnqueue` and the two constants, see G-X3 in `specs/audit-g-review-fixes.md`.):
   - at most `ReconcileWorker.MaxQueuedScopedRequests` scoped requests wait; one more is rejected;
   - a full run is coalesced into a waiting full run of the same mode, for apply and for dry runs, so a full run
     always fits;
@@ -48,6 +49,9 @@ Two guarantees are unchanged: nothing is ever marked unwatched, and a dry run ne
   pending one and does not call plex.tv for it. Completing the pending PIN stores the token and clears the pending
   PIN; a repeat for the PIN just linked reports linked without another plex.tv call. Unlinking clears the token and
   the pending PIN. A pending PIN older than `PlexLinkService.PinLifetime` is no longer pending.
+  (Changed later: `POST /pxar/auth/plex/poll` completes the link and the GET only reports what the server already
+  knows, see F-9 in `specs/audit-f-review-fixes.md`. Unlinking also clears the saved server address and signs the
+  token out at plex.tv, see G-P1 and G-X1 in `specs/audit-g-review-fixes.md`.)
 - **B1-7** JSON responses under `/pxar/auth/plex` carry `Cache-Control: no-store`. An oversized multipart value is
   answered with 413 without reading exception message text. Handlers receive `TimeProvider` and the logger factory as
   parameters.
@@ -60,6 +64,9 @@ Two guarantees are unchanged: nothing is ever marked unwatched, and a dry run ne
   `[Range]` attributes carry the same bounds. A poll interval above the maximum in a stored configuration is clamped
   by the worker instead of faulting the poll task. The descriptions say what each setting does without unexplained
   rule codes; the webhook token description says an empty token disables the webhook.
+  (Changed later: of these, `Validate` rejects only a negative `PollMinutes`, a `SnapshotMaxAgeHours` below 1 and a
+  negative `MaxWrites`; a poll interval above 7 days and a blank path map row load, see F-1a and F-1b in
+  `specs/audit-f-review-fixes.md`.)
 
 ### Worker
 
@@ -87,6 +94,8 @@ Two guarantees are unchanged: nothing is ever marked unwatched, and a dry run ne
 - **B1-17** `GET /pxar/api/runs` lists runs and `GET /pxar/api/runs/{id}` returns one run's meta and rows, both behind
   the `Admin` policy, camelCase, `Cache-Control: no-store`; an unknown or malformed id is 404. Every JSON error
   response has a stable `code` beside the existing `error` text.
+  (Changed later: these routes and `/pxar/auth/plex/*` require the `PxarAdmin` policy, which is Shoko's Admin policy
+  or the plugin's session cookie, see `specs/embedded-admin-session.md`.)
 - **B1-18** Webhook payload reading and scrobble parsing are separate functions from the handler (no behaviour
   change). `PxarHealth` uses `SnapshotState.Value()` and documents the real rule.
 

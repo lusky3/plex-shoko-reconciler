@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -51,20 +52,17 @@ public static class PxarUiEndpoints
         ArgumentNullException.ThrowIfNull(routes);
         // The anonymous sign-in for the iframe, which carries no credentials (see PxarSessionEndpoints).
         routes.MapPxarSessionEndpoints();
-        var ui = routes.MapGroup("/pxar").RequireAuthorization(PxarAdminSession.PolicyName);
+        // The policy is the same as on the JSON routes and is checked by the authorization middleware. The scheme
+        // only words the refusal for a browser (see PxarPageRefusal); it lets nobody in.
+        var ui = routes.MapGroup("/pxar").RequireAuthorization(
+            new AuthorizeAttribute(PxarAdminSession.PolicyName) { AuthenticationSchemes = PxarPageRefusal.SchemeName });
         ui.AddEndpointFilter(async (ctx, next) =>
         {
-            var headers = ctx.HttpContext.Response.Headers;
-            headers.ContentSecurityPolicy = ContentSecurityPolicy;
-            headers.XContentTypeOptions = "nosniff";
-            headers.CacheControl = "no-store";
-            headers["Referrer-Policy"] = ReferrerPolicy;
+            SetPageHeaders(ctx.HttpContext.Response);
             return await next(ctx);
         });
         // POSTs come from a form inside the embedded iframe: refuse any that another site initiated.
-        var post = ui.MapGroup("").RequireSameOrigin(() => Html(
-            StatusCodes.Status403Forbidden,
-            PxarHtmlRenderer.Message("Forbidden", "Cross-origin request refused.", NavPage.Status)));
+        var post = ui.MapGroup("").RequireSameOrigin(CrossOriginRefused);
 
         ui.MapGet("", Status);
         ui.MapGet("/run/apply", ApplyConfirm);
@@ -88,8 +86,41 @@ public static class PxarUiEndpoints
         ui.MapGet("/link/sections", LinkLibrariesAsync);
         post.MapPost("/link/sections", LinkSaveLibrariesAsync);
         ui.MapGet("/link/unlink", LinkUnlinkConfirm);
-        post.MapPost("/link/unlink", LinkUnlink);
+        post.MapPost("/link/unlink", LinkUnlinkAsync);
         return routes;
+    }
+
+    /// <summary>The headers every answer of the admin pages carries.</summary>
+    internal static void SetPageHeaders(HttpResponse response)
+    {
+        var headers = response.Headers;
+        headers.ContentSecurityPolicy = ContentSecurityPolicy;
+        headers.XContentTypeOptions = "nosniff";
+        headers.CacheControl = "no-store";
+        headers["Referrer-Policy"] = ReferrerPolicy;
+    }
+
+    private static IResult CrossOriginRefused() => Html(
+        StatusCodes.Status403Forbidden,
+        PxarHtmlRenderer.Message("Forbidden", "Cross-origin request refused.", NavPage.Status));
+
+    /// <summary>
+    /// The plugin's own answer to a page request the admin policy has refused, or <c>null</c> when the caller keeps
+    /// Shoko's bare refusal. Only a caller whose <c>Accept</c> header names <c>text/html</c> gets one: a GET goes to
+    /// the sign-in page, and a POST is told that nothing was saved. A cross-site POST gets the cross-site refusal
+    /// first, as it would with a session. Nothing here depends on whether the caller ever had a session.
+    /// </summary>
+    internal static IResult? SignedOutAnswer(HttpRequest request)
+    {
+        if (!request.Headers.Accept.Any(value => value?.Contains("text/html", StringComparison.OrdinalIgnoreCase) == true))
+            return null;
+        if (HttpMethods.IsGet(request.Method))
+            return SeeOther(PxarSessionEndpoints.SignInAddress(request.Path));
+        if (!HttpMethods.IsPost(request.Method))
+            return null;
+        return SameOrigin.IsSameOrigin(request)
+            ? Html(StatusCodes.Status401Unauthorized, PxarHtmlRenderer.SessionExpired())
+            : CrossOriginRefused();
     }
 
     private static IResult Html(int status, string html) =>
@@ -117,12 +148,33 @@ public static class PxarUiEndpoints
         }
     }
 
+    /// <summary>
+    /// The answer to a settings save that threw: Shoko's reason when it refused the values, otherwise a page that
+    /// points at the log, where the failure is written. <paramref name="what"/> names what was being saved, as in
+    /// "the libraries". Nothing was saved in either case. The log names the failure by its type alone, as the JSON
+    /// routes do: the text of a save failure may quote stored values.
+    /// </summary>
+    private static IResult SaveFailed(Exception ex, string what, ILogger logger, params Markup[] actions)
+    {
+        if (ex is ConfigurationValidationException)
+            return BadRequest($"Shoko refused {what}: {ex.Message}", NavPage.Status, actions);
+        logger.LogError("Shoko could not save {What} ({Type})", what, ex.GetType().Name);
+        return Html(
+            StatusCodes.Status500InternalServerError,
+            PxarHtmlRenderer.Message("Not saved", $"Shoko could not save {what}. See the Shoko log for details.", NavPage.Status, actions));
+    }
+
     private static Markup RetryButton(string action, string label) => PxarHtmlRenderer.PostButton(action, label);
 
     private static Markup RetryLink(string href, string label) =>
         Markup.Trusted($"<a href=\"{Markup.Encode(href)}\">{Markup.Encode(label)}</a>");
 
     // ---- status and starting a run -------------------------------------------------------------------------
+
+    // The values of "unlinked" on the Status page, one for each way an unlink can end at plex.tv.
+    private const string UnlinkedSignedOut = "1";
+    private const string UnlinkedNotSignedOut = "local";
+    private const string UnlinkedNothingStored = "none";
 
     /// <summary>
     /// What the last form did, as a fixed sentence. Only known values of known parameters are mapped, so no text
@@ -136,7 +188,10 @@ public static class PxarUiEndpoints
             "already" => "An apply run is already waiting.",
             "already-dry" => "A dry run is already waiting.",
             "full" => "The queue is full. Try again shortly.",
-            _ => query["unlinked"] == "1" ? "The Plex token was removed. The server and library choices are kept for linking again."
+            _ => query["unlinked"] == UnlinkedSignedOut ? "The Plex token and server address were removed, and the token was signed out at plex.tv. Library choices are kept for linking again."
+                : query["unlinked"] == UnlinkedNotSignedOut ? "The Plex token and server address were removed here, but the token could not be signed out at plex.tv. "
+                    + $"To stop it working, remove the \"{PlexOAuthClient.Product}\" device under authorised devices in your Plex account. Library choices are kept for linking again."
+                : query["unlinked"] == UnlinkedNothingStored ? "No Plex token was stored. The server address was removed. Library choices are kept for linking again."
                 : query["saved"] == "libraries" ? "Libraries saved."
                 : query["saved"] == "rules" ? "Rules saved."
                 : null,
@@ -467,7 +522,8 @@ public static class PxarUiEndpoints
     /// complete a request its user never approved. The id comes from the form body alone and the code from nowhere,
     /// so a crafted link cannot name a PIN, and a PIN this server did not start is never asked about.
     /// </summary>
-    private static async Task<IResult> LinkCheckAsync(HttpRequest request, [FromServices] PlexLinkService link, CancellationToken ct)
+    private static async Task<IResult> LinkCheckAsync(
+        HttpRequest request, [FromServices] PlexLinkService link, [FromServices] ILogger<ReconcileWorker> logger, CancellationToken ct)
     {
         var form = await TryReadFormAsync(request, ct);
         var named = long.TryParse(form?[PinField].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0;
@@ -486,6 +542,13 @@ public static class PxarUiEndpoints
         catch (PlexException)
         {
             return BadGateway(PxarHtmlRenderer.PlexTvUnavailable(PxarHtmlRenderer.PostButton("/pxar/link/check", "Check again", (PinField, id))));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Past plex.tv, completing a link only saves the token. The request stays pending, so it can be checked again.
+            return SaveFailed(
+                ex, "the Plex token", logger,
+                PxarHtmlRenderer.PostButton("/pxar/link/check", "Check again", (PinField, id)), RetryLink("/pxar", "Back to status"));
         }
     }
 
@@ -543,6 +606,7 @@ public static class PxarUiEndpoints
         [FromServices] IReconcileSettings settings,
         [FromServices] IPlexOAuthClient oauth,
         [FromServices] IPlexServerProbe probe,
+        [FromServices] ILogger<ReconcileWorker> logger,
         CancellationToken ct)
     {
         var config = settings.Current;
@@ -555,8 +619,12 @@ public static class PxarUiEndpoints
         {
             // Only an address plex.tv lists for this account may receive the account token.
             var servers = await oauth.GetResourcesAsync(config.PlexToken, config.PlexClientIdentifier, ct);
-            if (!servers.Any(s => s.Connections.Any(c => c.Uri == uri)))
+            var listed = servers.SelectMany(s => s.Connections).Where(c => c.Uri == uri).ToList();
+            if (listed.Count == 0)
                 return BadRequest("Unknown server address.", NavPage.Status, RetryLink("/pxar/link/servers", "Back to the server list"));
+            // The list offers no button for such an address; a hand-made post gets the same answer.
+            if (!listed.Any(c => c.CanBePicked))
+                return Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.AddressNotEncrypted(uri));
         }
         catch (PlexException ex)
         {
@@ -575,7 +643,14 @@ public static class PxarUiEndpoints
                 _ => PxarHtmlRenderer.AddressNotReachable(uri),
             });
         }
-        settings.Update(c => c.PlexUrl = uri);
+        try
+        {
+            settings.Update(c => c.PlexUrl = uri);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return SaveFailed(ex, "the Plex server address", logger);
+        }
         return SeeOther("/pxar/link/sections");
     }
 
@@ -617,7 +692,8 @@ public static class PxarUiEndpoints
     }
 
     private static async Task<IResult> LinkSaveLibrariesAsync(
-        HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] IPlexClient plex, CancellationToken ct)
+        HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] IPlexClient plex,
+        [FromServices] ILogger<ReconcileWorker> logger, CancellationToken ct)
     {
         var config = settings.Current;
         if (!CanPickLibraries(config))
@@ -638,16 +714,37 @@ public static class PxarUiEndpoints
         {
             return PlexServerFailure(ex, config.PlexUrl);
         }
-        settings.UpdateRules(r => r.PlexSections = [.. picked]);
+        try
+        {
+            settings.UpdateRules(r => r.PlexSections = [.. picked]);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return SaveFailed(ex, "the libraries", logger);
+        }
         return SeeOther("/pxar?saved=libraries");
     }
 
     private static IResult LinkUnlinkConfirm([FromServices] PlexLinkService link) =>
         link.IsLinked ? Page(PxarHtmlRenderer.Unlink()) : SeeOther("/pxar");
 
-    private static IResult LinkUnlink([FromServices] PlexLinkService link)
+    /// <summary>Removes the link, then says on the Status page whether the token was also signed out at plex.tv.</summary>
+    private static async Task<IResult> LinkUnlinkAsync([FromServices] PlexLinkService link, [FromServices] ILogger<ReconcileWorker> logger)
     {
-        link.Unlink();
-        return SeeOther("/pxar?unlinked=1");
+        PlexSignOut signOut;
+        try
+        {
+            signOut = await link.UnlinkAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return SaveFailed(ex, "the removal of the Plex link", logger);
+        }
+        return SeeOther("/pxar?unlinked=" + signOut switch
+        {
+            PlexSignOut.SignedOut => UnlinkedSignedOut,
+            PlexSignOut.Failed => UnlinkedNotSignedOut,
+            _ => UnlinkedNothingStored,
+        });
     }
 }
