@@ -102,6 +102,8 @@ In the `reason` column of a reported row:
 - `ignore_policy`: a re-watch that the "Re-watch of a newer release" setting says to ignore.
 - `no_playback`: a re-watch candidate with no play after the latest known watch and the file's import.
 - `multiple_prerequisites`: a re-watch that needs several other writes of the same run first. It is decided on a later run.
+- `deferred_not_played_yet`: a webhook or trigger named the item, but Plex has not recorded a play yet. The plugin checks again after 60 seconds, 2 minutes and 5 minutes (see Webhook timing).
+- `recheck_gave_up`: the item was still not played after the last of those re-checks. The next poll run looks at it again.
 
 A row that plans a write has the reason `anidb_episode_watched` (R1), `new_watch` (R2) or `rewatch_new_release` (R3).
 
@@ -142,6 +144,10 @@ For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/
 For Tautulli and scripts. In Tautulli, add a Webhook notification agent with the URL `<shoko-address>/pxar/trigger`, method POST, trigger on Watched, JSON Headers `{"X-Pxar-Token": "<token>"}` and JSON Data `{"rating_key": "{rating_key}"}`. The Status page shows these lines with your address and, right after you generate a token, the token.
 
 Tautulli's Test Notifications button sends the header and data fields of the dialog itself, not the saved ones, so fill the header in there too. A test with empty data queues a full apply run.
+
+#### Webhook timing
+
+Tautulli's default "watched" point for TV episodes is 85%, but Plex records a play at about 90%. A webhook can therefore reach the plugin a minute before Plex lists the play, and the item still looks unplayed. When an apply run started by a webhook or `/pxar/trigger` finds a requested item not played yet, the plugin reports it as `deferred_not_played_yet` and checks that item again after 60 seconds, then after 2 minutes, then after 5 minutes, in runs with the source `recheck`. If the third check still finds no play it reports `recheck_gave_up` and stops. The 30 minute poll stays the safety net: the waiting checks are kept in memory only, so a restart drops them. Dry runs never re-check. If the Status page shows a notice about webhooks arriving before Plex records the play, raise Watched Percent for TV Episodes in Tautulli to 90 or higher, or add a Playback Stop trigger.
 
 - Auth: the token, or a Shoko admin API key sent the way Shoko's own API takes it. No credentials: 401. A valid key of a non-admin user: 403.
 - A request authorised as a Shoko admin (not by the token) is refused with 403 `cross_origin` when a browser says another site started it: `Sec-Fetch-Site: cross-site`, or an `Origin` or `Referer` on another host or port (or with `http` when the request came over HTTPS). Scripts and `curl` send none of these headers and are not affected.
