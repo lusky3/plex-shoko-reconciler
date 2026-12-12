@@ -160,7 +160,7 @@ curl -X POST -H "X-Pxar-Token: <token>" "<shoko-address>/pxar/trigger?apply=fals
 
 Both need a Shoko admin and return JSON.
 
-- `GET /pxar/api/runs`: the stored runs, newest first, with mode, scope, snapshot state, `source` (what started the run: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key`, `web_ui` or `scheduled_action`; null when not recorded) and counts per status.
+- `GET /pxar/api/runs`: the stored runs, newest first, with mode, scope, snapshot state, `source` (what started the run: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key`, `web_ui`, `scheduled_action` or `recheck`; null when not recorded) and counts per status.
 - `GET /pxar/api/runs/{id}`: one run and its rows. 404 for an unknown id.
 
 ### `GET /pxar/healthz`

@@ -1151,6 +1151,260 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.False(worker.TryDequeue(out _));
     }
 
+    // ---- re-check of an item Plex has not played yet (D-3 to D-6) ------------------------------------------------
+
+    /// <summary>What asked for each run, in order: the active source as each run starts listing Plex.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string?> _runSources = new();
+
+    /// <summary>A started worker whose loop is past its start-up; every run's source lands in <see cref="_runSources"/>.</summary>
+    private async Task<ReconcileWorker> StartedTracking()
+    {
+        var worker = Worker();
+        _h.Plex.OnList = () => _runSources.Enqueue(worker.Status.ActiveSource);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.EffectivePollMinutes is not null);
+        return worker;
+    }
+
+    /// <summary>Completes once <paramref name="runs"/> runs have started and the last of them has finished.</summary>
+    private Task RunsDone(ReconcileWorker worker, int runs) =>
+        Until(worker, s => s is { RunStartedAt: null, QueuedRequests: 0 } && _runSources.Count == runs);
+
+    /// <summary>A Plex item that was never played, for a Shoko file AniDB does not have watched: no action.</summary>
+    private void Unplayed(int shokoId, string key)
+    {
+        _h.Shoko.MyList.Add(Ml(1000 + shokoId, 50 + shokoId));
+        _h.AddFile(shokoId, 1000 + shokoId, 50 + shokoId, $"/shoko/a/e{shokoId}.mkv");
+        _h.AddItem(key, $"/plex/a/e{shokoId}.mkv");
+    }
+
+    /// <summary>Plex records the play late, the way it does once the viewer passes its own threshold.</summary>
+    private void PlexRecordsThePlay(string key)
+    {
+        const string when = "2026-03-01T11:59:00+00:00";
+        var index = _h.Plex.Items.FindIndex(i => i.RatingKey == key);
+        _h.Plex.Items[index] = _h.Plex.Items[index] with { ViewCount = 1, LastViewedAt = Ts(when) };
+        _h.AddPlay(key, when);
+    }
+
+    [Fact]
+    public async Task AWebhookItemPlexPlaysLaterIsWrittenByItsReCheckWithoutAPoll()
+    {
+        Unplayed(1, "rk1");
+        var worker = await StartedTracking();
+
+        worker.Enqueue(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook));
+        await RunsDone(worker, 1);
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(Start + TimeSpan.FromSeconds(60), worker.Rechecks.NextDueAt);
+        Assert.Empty(_h.Shoko.Writes);
+
+        PlexRecordsThePlay("rk1");
+        _time.Advance(TimeSpan.FromSeconds(60));
+        await RunsDone(worker, 2);
+
+        Assert.Equal([RunSources.PlexWebhook, RunSources.Recheck], _runSources);
+        Assert.Equal(1, Assert.Single(_h.Shoko.Writes).FileId);
+        Assert.Equal(Start + TimeSpan.FromSeconds(60), worker.LastRunAt);
+        Assert.Equal(RunSources.Recheck, Meta(worker.LastRun!)!.Source);
+        Assert.False(worker.Rechecks.IsPending("rk1"));
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task AnItemPlexNeverPlaysIsReCheckedAfter60Then120Then300SecondsAndThenGivenUp()
+    {
+        Unplayed(1, "rk1");
+        var worker = await StartedTracking();
+        worker.Enqueue(new TriggerRequest(["rk1"], true, RunSources.TriggerToken));
+        await RunsDone(worker, 1);
+
+        var at = Start;
+        var delays = RecheckSchedule.Delays;
+        for (var i = 0; i < delays.Count; i++)
+        {
+            at += delays[i];
+            Assert.Equal(at, worker.Rechecks.NextDueAt);
+            _time.Advance(delays[i]);
+            await RunsDone(worker, i + 2);
+            Assert.Equal(at, worker.LastRunAt);
+        }
+
+        Assert.False(worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(0, worker.Rechecks.Count);
+        Assert.Equal([RunSources.TriggerToken, RunSources.Recheck, RunSources.Recheck, RunSources.Recheck], _runSources);
+        Assert.Single(_log.Entries, e => e.Message.Contains("gave up", StringComparison.Ordinal) && e.Message.Contains("rk1", StringComparison.Ordinal));
+
+        _time.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(4, _runSources.Count);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task ABurstOfTriggersForOneItemKeepsOnePendingCheckAndAtMostThreeReCheckRuns()
+    {
+        Unplayed(1, "rk1");
+        var worker = await StartedTracking();
+        string[] burst = [RunSources.PlexWebhook, RunSources.PlexWebhook, RunSources.TriggerToken];
+        for (var i = 0; i < burst.Length; i++)
+        {
+            worker.Enqueue(new TriggerRequest(["rk1"], true, burst[i]));
+            await RunsDone(worker, i + 1);
+            _time.Advance(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.Equal(1, worker.Rechecks.Count);
+        Assert.Equal(Start + TimeSpan.FromSeconds(60), worker.Rechecks.NextDueAt); // the first trigger's time is kept
+
+        _time.Advance(TimeSpan.FromSeconds(30));
+        await RunsDone(worker, 4);
+        _time.Advance(RecheckSchedule.Delays[1]);
+        await RunsDone(worker, 5);
+        _time.Advance(RecheckSchedule.Delays[2]);
+        await RunsDone(worker, 6);
+        Assert.Equal(0, worker.Rechecks.Count);
+        Assert.Equal(3, _runSources.Count(s => s == RunSources.Recheck));
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task StoppingTheWorkerCancelsAPendingReCheckWithoutThrowing()
+    {
+        Unplayed(1, "rk1");
+        var worker = await StartedTracking();
+        worker.Enqueue(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook));
+        await RunsDone(worker, 1);
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+
+        await worker.StopAsync(Ct);
+
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Error);
+        _time.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(0, worker.Status.QueuedRequests);
+        Assert.Single(_runSources);
+    }
+
+    [Fact]
+    public async Task AFullRunResolvesEveryPendingKeyItSeesPlayedAndKeepsTheOthers()
+    {
+        Unplayed(1, "rk1");
+        Unplayed(2, "rk2");
+        var worker = await StartedTracking();
+        worker.Enqueue(new TriggerRequest(["rk1", "rk2"], true, RunSources.PlexWebhook));
+        await RunsDone(worker, 1);
+        Assert.Equal(2, worker.Rechecks.Count);
+
+        PlexRecordsThePlay("rk1");
+        worker.Enqueue(new TriggerRequest(null, true, RunSources.Poll));
+        await RunsDone(worker, 2);
+
+        Assert.Equal(1, Assert.Single(_h.Shoko.Writes).FileId);
+        Assert.False(worker.Rechecks.IsPending("rk1"));
+        Assert.True(worker.Rechecks.IsPending("rk2"));
+        Assert.Equal(Start + TimeSpan.FromSeconds(60), worker.Rechecks.NextDueAt);
+        await worker.StopAsync(Ct);
+    }
+
+    [Theory]
+    [InlineData(RunSources.PlexWebhook, true, true)]
+    [InlineData(RunSources.TriggerToken, true, true)]
+    [InlineData(RunSources.PlexWebhook, false, false)] // a dry run never leads to a write
+    [InlineData(RunSources.TriggerToken, false, false)]
+    [InlineData("quick_action", true, false)]
+    [InlineData(RunSources.Poll, true, false)]
+    [InlineData(RunSources.TriggerApiKey, true, false)]
+    [InlineData(RunSources.WebUi, true, false)]
+    [InlineData(RunSources.Recheck, true, false)] // a re-check only continues the keys it took
+    public async Task OnlyAWebhookOrTokenTriggerStartsAReCheck(string source, bool apply, bool deferred)
+    {
+        Unplayed(1, "rk1");
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], apply, source), Ct);
+
+        Assert.Equal(deferred, worker.Rechecks.IsPending("rk1"));
+    }
+
+    [Fact]
+    public async Task AWebhookForAPlayedItemOrOneNotInPlexStartsNoReCheck()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(["rk1", "missing"], true, RunSources.PlexWebhook), Ct);
+
+        Assert.Equal(0, worker.Rechecks.Count);
+        Assert.Single(_h.Shoko.Writes);
+    }
+
+    [Fact]
+    public async Task AWebhookForAPendingItemNowPlayedResolvesIt()
+    {
+        Unplayed(1, "rk1");
+        var worker = Worker();
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+
+        PlexRecordsThePlay("rk1");
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
+
+        Assert.False(worker.Rechecks.IsPending("rk1"));
+        Assert.Single(_h.Shoko.Writes);
+    }
+
+    [Fact]
+    public void AReCheckRunCarriesEachKeysAttemptAndOtherRunsCarryNone()
+    {
+        var worker = Worker();
+        worker.Rechecks.Defer("rk1");
+        _time.Advance(TimeSpan.FromSeconds(60));
+        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
+
+        var recheck = worker.ScopeFor(new TriggerRequest(["rk1"], true, RunSources.Recheck));
+        Assert.Equal(new Dictionary<string, int> { ["rk1"] = 1 }, recheck.RecheckAttempts);
+        Assert.Equal(["rk1"], recheck.RatingKeys);
+
+        Assert.Null(worker.ScopeFor(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook)).RecheckAttempts);
+        var full = worker.ScopeFor(new TriggerRequest(null, true, RunSources.Poll));
+        Assert.Null(full.RatingKeys);
+        Assert.Null(full.RecheckAttempts);
+    }
+
+    [Fact]
+    public async Task AReCheckRunThatFailsCountsAsAMiss()
+    {
+        Unplayed(1, "rk1");
+        var worker = Worker();
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
+        _time.Advance(TimeSpan.FromSeconds(60));
+        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
+
+        _plex.Throw = new PlexException("boom");
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.Recheck), Ct);
+
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt);
+    }
+
+    [Fact]
+    public async Task WithMaxPendingKeysWaitingANewKeyIsDroppedWithOneLogLine()
+    {
+        Unplayed(1, "rk1");
+        Unplayed(2, "rk2");
+        var worker = Worker();
+        for (var i = 0; i < RecheckSchedule.MaxPending; i++)
+            worker.Rechecks.Defer($"k{i}");
+
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
+        await worker.RunOneAsync(new TriggerRequest(["rk2"], true, RunSources.PlexWebhook), Ct);
+
+        Assert.False(worker.Rechecks.IsPending("rk1"));
+        Assert.False(worker.Rechecks.IsPending("rk2"));
+        Assert.Equal(RecheckSchedule.MaxPending, worker.Rechecks.Count);
+        Assert.Single(_log.Entries, e => e.Message.Contains("wait for a re-check", StringComparison.Ordinal));
+    }
+
     /// <summary>Record equality compares the key lists by reference; this compares their contents.</summary>
     private sealed class TriggerRequestComparer : IEqualityComparer<TriggerRequest>
     {

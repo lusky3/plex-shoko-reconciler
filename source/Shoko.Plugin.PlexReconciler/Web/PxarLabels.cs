@@ -97,6 +97,7 @@ public static class PxarLabels
         [RunSources.TriggerApiKey] = "trigger with API key",
         [RunSources.ShokoEvent] = "Shoko watch event",
         [RunSources.ScheduledAction] = "Shoko scheduled action",
+        [RunSources.Recheck] = "re-check of a trigger",
     };
 
     /// <summary>The label of a status wire value; <c>null</c> for one this version does not know.</summary>

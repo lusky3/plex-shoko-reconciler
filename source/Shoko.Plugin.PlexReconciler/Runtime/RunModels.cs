@@ -11,10 +11,20 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// <param name="RatingKeys">
 /// A trigger for specific Plex items: only the actions of these items execute and are listed (<c>null</c>: all).
 /// </param>
+/// <param name="RecheckAttempts">
+/// A re-check run (<see cref="RunSources.Recheck"/>) only: for each rating key, which re-check of that key this run is
+/// (1 to 3). <c>null</c> for every other run, the first trigger of a key included.
+/// </param>
+/// <param name="PendingRechecks">
+/// A full run only: the rating keys waiting for a re-check. The run returns those it still finds unplayed in
+/// <see cref="RunResult.UnplayedRequested"/>, so the worker can drop the others. It changes nothing else.
+/// </param>
 public sealed record RunScope(
     IReadOnlySet<Rule>? Rules = null,
     int? FileId = null,
-    IReadOnlySet<string>? RatingKeys = null)
+    IReadOnlySet<string>? RatingKeys = null,
+    IReadOnlyDictionary<string, int>? RecheckAttempts = null,
+    IReadOnlySet<string>? PendingRechecks = null)
 {
     public static readonly RunScope Full = new();
 
@@ -43,6 +53,13 @@ public sealed record RunResult(
     /// R3 actions are listed as skipped with <see cref="Reasons.LedgerRowUnreadable"/>.
     /// </summary>
     public IReadOnlyList<long> UnreadableLedgerRows { get; init; } = [];
+
+    /// <summary>
+    /// The requested rating keys (<see cref="RunScope.RatingKeys"/>, or on a full run
+    /// <see cref="RunScope.PendingRechecks"/>) that Plex has with a view count of 0 and no history play, and for
+    /// which the run listed no action, in ordinal order. Empty when the run read no snapshot.
+    /// </summary>
+    public IReadOnlyList<string> UnplayedRequested { get; init; } = [];
 
     /// <summary>How many outcomes of the run have this status.</summary>
     public int Count(Status status) => Counts.GetValueOrDefault(status.Value());

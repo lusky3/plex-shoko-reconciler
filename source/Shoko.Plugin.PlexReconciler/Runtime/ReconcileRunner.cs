@@ -91,7 +91,7 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var actions = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
+        var (actions, unplayed) = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, ledger, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct,
             HoldBackReason(written), plexServerChanged);
@@ -116,7 +116,11 @@ public sealed class ReconcileRunner(
         var reportPath = reports.Publish(meta, outcomes, snapshot.Index.FileState);
         var counts = Tally(outcomes, executor.ShokoChanged);
         LogTally(meta, counts);
-        return new RunResult(runId, counts, reportPath, state) { UnreadableLedgerRows = written.UnreadableRows };
+        return new RunResult(runId, counts, reportPath, state)
+        {
+            UnreadableLedgerRows = written.UnreadableRows,
+            UnplayedRequested = unplayed,
+        };
     }
 
     /// <summary>
@@ -188,12 +192,15 @@ public sealed class ReconcileRunner(
         }
     }
 
-    /// <summary>Every action a full run would plan, cut down to the ones the scope lists.</summary>
-    private async Task<List<ReconcileAction>> PlanAsync(
+    /// <summary>
+    /// Every action a full run would plan, cut down to the ones the scope lists, and the requested keys Plex has not
+    /// played (<see cref="RunResult.UnplayedRequested"/>).
+    /// </summary>
+    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed)> PlanAsync(
         ReconcileRules rules, ShokoSnapshot snapshot, LedgerState written, RunScope scope, CancellationToken ct)
     {
         var (items, history) = await FetchPlexAsync(rules, ct).ConfigureAwait(false);
-        return ReconcilePlanner.Plan(
+        var listed = ReconcilePlanner.Plan(
             items,
             history,
             new PathMatcher(snapshot.Files, rules.PathMap),
@@ -202,6 +209,39 @@ public sealed class ReconcileRunner(
             snapshot.Fresh,
             written.R1Marked,
             written.AppliedSets).Where(scope.Lists).ToList();
+        return (listed, UnplayedRequested(scope.RatingKeys ?? scope.PendingRechecks, items, history, listed));
+    }
+
+    /// <summary>
+    /// The requested keys Plex has with a view count of 0 and no history play, and for which no action is listed:
+    /// Plex may not have recorded the play yet. A key Plex does not have is not among them.
+    /// </summary>
+    internal static IReadOnlyList<string> UnplayedRequested(
+        IReadOnlySet<string>? requested,
+        IReadOnlyList<PlexItem> items,
+        IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>> history,
+        IReadOnlyList<ReconcileAction> listed)
+    {
+        if (requested is not { Count: > 0 })
+            return [];
+        var acted = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var action in listed)
+        {
+            if (action.RatingKey is { } key)
+                acted.Add(key);
+            acted.UnionWith(action.SourceRatingKeys);
+        }
+        var played = items.Where(i => i.ViewCount > 0).Select(i => i.RatingKey).ToHashSet(StringComparer.Ordinal);
+        return
+        [
+            .. items.Select(i => i.RatingKey)
+                .Where(key => requested.Contains(key)
+                    && !played.Contains(key)
+                    && !(history.TryGetValue(key, out var plays) && plays.Count > 0)
+                    && !acted.Contains(key))
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal),
+        ];
     }
 
     /// <summary>Outcomes per status wire value, plus how many of the failures were <c>shoko_changed</c>.</summary>

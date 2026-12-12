@@ -868,4 +868,66 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Equal(2, _h.Plex.Reads);
         Assert.Single(_h.Shoko.Writes); // the second run found the ledger row
     }
+
+    // ---- unplayed requested keys (D-1) --------------------------------------------------------------------------
+
+    /// <summary>
+    /// rk1: in Plex, never played, no action: unplayed. rk2: a new watch. rk3: not in Plex. rk4: viewCount 0 but a
+    /// history play. rk5: never played in Plex, but AniDB has it watched, so the run lists an R1 mark for it.
+    /// </summary>
+    private void FiveRequestedKeys()
+    {
+        _h.Shoko.MyList.Add(Ml(1001, 51));
+        _h.AddFile(1, 1001, 51, "/shoko/a/e1.mkv");
+        _h.AddItem("rk1", "/plex/a/e1.mkv");
+        _h.NewWatch(2, 1002, 52, "rk2");
+        _h.Shoko.MyList.Add(Ml(1004, 54));
+        _h.AddFile(4, 1004, 54, "/shoko/a/e4.mkv");
+        _h.AddItem("rk4", "/plex/a/e4.mkv");
+        _h.AddPlay("rk4", "2026-02-10T20:00:00+00:00");
+        _h.Shoko.MyList.Add(Ml(1005, 55, "2026-01-05T20:00:00+00:00"));
+        _h.AddFile(5, 1005, 55, "/shoko/a/e5.mkv");
+        _h.AddItem("rk5", "/plex/a/e5.mkv");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AScopedRunReturnsTheRequestedKeysPlexHasNotPlayedAndNoActionListed(bool apply)
+    {
+        FiveRequestedKeys();
+        var result = await _h.Run(apply, scope: new RunScope(RatingKeys: new HashSet<string> { "rk1", "rk2", "rk3", "rk4", "rk5" }));
+
+        Assert.Equal(["rk1"], result.UnplayedRequested);
+        Assert.Contains(Rows(result), r => r["rating_key"] == "rk5"); // the R1 mark is what keeps rk5 out
+    }
+
+    [Fact]
+    public async Task AFullRunReturnsNoUnplayedKeysUnlessItIsGivenThePendingRechecks()
+    {
+        FiveRequestedKeys();
+        Assert.Empty((await _h.Run(apply: false)).UnplayedRequested);
+
+        var watched = await _h.Run(apply: false, scope: RunScope.Full with { PendingRechecks = new HashSet<string> { "rk1", "rk2", "rk3", "rk4", "rk5" } });
+        Assert.Equal(["rk1"], watched.UnplayedRequested);
+    }
+
+    [Fact]
+    public async Task ARunWithoutASnapshotReturnsNoUnplayedKeys()
+    {
+        FiveRequestedKeys();
+        _h.Shoko.Unavailable = true;
+        var result = await _h.Run(scope: new RunScope(RatingKeys: new HashSet<string> { "rk1" }));
+        Assert.Equal(SnapshotState.Unavailable, result.Snapshot);
+        Assert.Empty(result.UnplayedRequested);
+    }
+
+    [Fact]
+    public void ARunScopeCarriesNoRecheckAttemptsByDefault()
+    {
+        Assert.Null(RunScope.Full.RecheckAttempts);
+        var scope = new RunScope(
+            RatingKeys: new HashSet<string> { "rk1" }, RecheckAttempts: new Dictionary<string, int> { ["rk1"] = 2 });
+        Assert.Equal(2, scope.RecheckAttempts!["rk1"]);
+    }
 }
