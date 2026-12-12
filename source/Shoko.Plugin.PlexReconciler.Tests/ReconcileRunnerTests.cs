@@ -221,6 +221,21 @@ public sealed class ReconcileRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task AScopedRunReportsAnItemTouchingAnUncertainEpisodeAndWritesNothing()
+    {
+        // L-6: the MyList cache holds only eid 52 of file 1 (eids 51 and 52), so eid 51 is uncertain. rk2 plays
+        // file 2 (eid 51 only); without the rule that play is an R2.
+        _h.Shoko.MyList.Add(Ml(1001, 52, "2026-01-01T00:00:00+00:00"));
+        _h.Shoko.Files[1] = new ShokoVideoEntry(
+            1, 1001, new[] { 51, 52 }, false, new[] { "/shoko/a/e1.mkv" }, Ts("2025-01-01T00:00:00+00:00"), 700, "G1001");
+        _h.NewWatch(2, 1002, 51, "rk2");
+        var result = await _h.Run(scope: new RunScope(RatingKeys: new HashSet<string> { "rk2" }));
+        Assert.Empty(_h.Shoko.Writes);
+        var row = Assert.Single(Rows(result));
+        Assert.Equal(("rk2", "R4", "reported", "snapshot_incomplete_multi_episode"), (row["rating_key"], row["rule"], row["status"], row["reason"]));
+    }
+
+    [Fact]
     public async Task RuleAndFileScopesLimitWritesOnly()
     {
         _h.NewWatch(1, 1001, 51, "rk1");

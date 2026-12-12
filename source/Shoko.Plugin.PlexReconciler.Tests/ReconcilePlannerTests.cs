@@ -783,6 +783,41 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
+    public void AnItemWithSeveralPartsIsReportOnlyWhenOnePartTouchesAnUncertainEpisode()
+    {
+        // L-3: never played in Plex, every episode looks watched on AniDB, so without the rule this is an R1 mark.
+        // Only part 1 (file 1, snapshot {2} of {1, 2}) touches an uncertain episode; part 2 (file 2, eid 5) does not.
+        var sc = new Scenario
+        {
+            Items = [Item("a", ["/p/x1.mkv", "/p/x2.mkv"], views: 0)],
+            Files = [Shoko(1, 100, [1, 2], "/p/x1.mkv"), Shoko(2, 200, [5], "/p/x2.mkv")],
+            Entries = [Entry(100, 2, T1), Entry(999, 1, T1), Entry(200, 5, T1)],
+        };
+        Assert.Equal(
+            [(ActionKind.Report, Rule.R4, "snapshot_incomplete_multi_episode", (int?)1)],
+            sc.Run().Select(a => (a.Kind, a.Rule, a.Reason, a.FileId)));
+    }
+
+    [Fact]
+    public void ALedgerPendingWatchOfAnUncertainEpisodeDoesNotLetAWriteThrough()
+    {
+        // The ledger holds an applied watch of eid 1 (file 3, T1) that the snapshot does not show yet. That makes
+        // eid 1 count as watched, which would gate file 2's later play as an R3; eid 1 is uncertain, so no write.
+        var sc = new Scenario
+        {
+            Items = [Item("b", "/p/y.mkv", last: T2)],
+            Files = [Shoko(1, 100, [1, 2], "/p/x.mkv"), Shoko(2, 200, [1], "/p/y.mkv")],
+            Entries = [Entry(100, 2, T1), Entry(200, 1, null)],
+            History = History(("b", [T2])),
+        };
+        var acts = sc.Run(pending: [new PendingWatch(3, 300, new[] { 1 }, T1)]);
+        Assert.Empty(Sets(acts));
+        Assert.Equal(
+            [(ActionKind.Report, Rule.R4, "snapshot_incomplete_multi_episode", (int?)2)],
+            acts.Select(a => (a.Kind, a.Rule, a.Reason, a.FileId)));
+    }
+
+    [Fact]
     public void UncertainEidsHoldsTheEpisodesOfPartlyHeldMultiEpisodeFilesOnly()
     {
         var files = new[]

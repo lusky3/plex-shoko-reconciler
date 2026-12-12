@@ -52,15 +52,16 @@ These numbers were checked on the live install on 2026-12-11. They are the reaso
 ### Part A: lossy MyList reads (L)
 
 Definitions. For a Shoko file, the snapshot episode set is the set of AniDB episode ids the snapshot has rows for
-that file, and the Shoko episode set is the set of AniDB episode ids of the episodes Shoko links to that file. The two
-sets are in a subset relation when one contains the other (equal sets included). A "snapshot incomplete" file is one
+that file, and the Shoko episode set is the set of AniDB episode ids of the episodes Shoko links to that file. A
+"snapshot incomplete" file is one
 whose snapshot episode set is a non-empty strict subset of its Shoko episode set. `UncertainEids` is the union of the
 Shoko episode sets of every snapshot incomplete file of the run.
 
 - **L-1** A file whose snapshot episode set is a non-empty strict subset of its Shoko episode set yields no write and
   one R4 report row with the reason `snapshot_incomplete_multi_episode`.
-- **L-2** `eid_mismatch` is reported only when the snapshot episode set and the Shoko episode set of a file are not
-  in a subset relation (each has an episode the other lacks).
+- **L-2** `eid_mismatch` is reported when the snapshot episode set of a file is non-empty and differs from its Shoko
+  episode set, unless it is a strict subset of the Shoko episode set (a snapshot incomplete file, L-1). A snapshot set
+  that is a superset of the Shoko set, or shares only some or none of its episodes, stays `eid_mismatch`.
 - **L-3** An item whose Shoko files' episodes intersect `UncertainEids` yields no R1, R2 or R3 action, only report
   rows, even when the snapshot incomplete file is a different file of that item.
 - **L-4** When the snapshot has a row for every episode of every file (a full read), the planner output is identical
@@ -115,6 +116,13 @@ deferral only when its source is `trigger_token` or `plex_webhook`. A re-check r
 - **Q-6** An action fails its job (throws `InvalidOperationException`, naming the run id) when the run does not end
   with the worker status `ok`, and throws `OperationCanceledException` when its token is cancelled; Shoko not being
   ready is reported as a finished job, as for the scheduled actions.
+
+## Known limitations
+
+- Part A only sees a dropped row through a Shoko file that has more episodes than the cached rows. When the MyList
+  holds a multi-episode file that Shoko no longer has, or AniDB links a file to more episodes than Shoko does, a
+  dropped row cannot be seen from cached data, so a wrong R2 stays possible there. This change reduces the risk; it
+  does not remove it.
 
 ## Cost note
 
