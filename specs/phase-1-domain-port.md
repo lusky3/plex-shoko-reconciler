@@ -26,6 +26,9 @@ Implements SPEC.md Section 2, 5.2, 5.3 and Section 9 Phase 1 (task LUS-1 in the 
   each conflict is kept and the rest are planned again as R2b candidates), and the undated watch guard.
   (Changed later: rule R2b is called R3 from `0.1.0-rc.6`, and old `R2b` ledger rows and reports still read, see
   `specs/rule-r3-rename.md`.)
+  (Changed later: `eid_mismatch` is not reported for a multi-episode file whose MyList rows are only some of Shoko's
+  episodes; that is `snapshot_incomplete_multi_episode` from `0.1.0-rc.7`, see
+  `specs/rc7-recheck-lossy-mylist-quick-actions.md`.)
 - Ledger schema, status strings, timestamp format and before/after JSON stay byte-compatible with PXAR's
   `ledger.sqlite`, including the migration of ledgers without the audit columns.
 - Reports keep PXAR's CSV columns, CSV formula-injection guard, escaped HTML twin, run meta JSON, and atomic publish

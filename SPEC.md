@@ -13,7 +13,7 @@ What the plugin does:
 - Saves a watch date on the exact Shoko file when Plex shows a play that AniDB doesn't have (R2, and R3 for a re-watch of a different release).
 - Reports anything it can't decide (R4) and writes nothing for it.
 - Links to a Plex account with the plex.tv PIN flow.
-- Exposes most settings in Shoko's settings page (the Plex libraries, path map and re-watch rule are edited on the plugin's Status page), Apply and Preview as Shoko scheduled actions, and an admin UI as a page inside Shoko's Web UI. The admin UI starts runs and links or unlinks Plex; it is not read-only.
+- Exposes most settings in Shoko's settings page (the Plex libraries, path map and re-watch rule are edited on the plugin's Status page), Apply and Preview as Shoko scheduled actions, "Sync with Plex" as a quick action on a series, an episode and a file (section 5.6), and an admin UI as a page inside Shoko's Web UI. The admin UI starts runs and links or unlinks Plex; it is not read-only.
 - Accepts Plex webhooks and a Tautulli-compatible trigger.
 
 Guarantees that hold everywhere:
@@ -45,7 +45,9 @@ Guarantees that hold everywhere:
     │   ├── Shoko.Plugin.PlexReconciler.csproj   # net10.0, Shoko.Abstractions, Shoko.BuildTools.Targets, Microsoft.EntityFrameworkCore.Sqlite (compile only)
     │   ├── Plugin.cs                            # entry point, service and route registration
     │   ├── Actions/
-    │   │   └── ReconcileScheduledActions.cs     # Apply and Preview as Shoko scheduled actions
+    │   │   ├── ActionRuns.cs                    # what every action shares: Validate and RunAsync (not ready, cancelled, not ok)
+    │   │   ├── ReconcileScheduledActions.cs     # Apply and Preview as Shoko scheduled actions
+    │   │   └── SyncWithPlexActions.cs           # "Sync with Plex" on a series, an episode and a file
     │   ├── Config/
     │   │   ├── PlexReconcilerConfig.cs          # visible settings, validation, IReconcileSettings
     │   │   └── ReconcileRules.cs                # libraries, path map and re-watch rule; migration from rc.3
@@ -64,6 +66,7 @@ Guarantees that hold everywhere:
     │   │   ├── PlexOAuthClient.cs               # plex.tv PINs, resources and sign-out
     │   │   └── PlexServiceCollectionExtensions.cs  # HttpClient registration
     │   ├── Runtime/
+    │   │   ├── RecheckSchedule.cs               # the in-memory re-check queue of the webhook (section 5.6)
     │   │   ├── ReconcileRunner.cs               # one run: read, plan, write under the cap, report
     │   │   ├── ReconcileWorker.cs               # background loop, start-up wait, run recording, WorkerStatus
     │   │   ├── RunModels.cs                     # RunScope, RunResult, TriggerRequest
@@ -115,6 +118,7 @@ Guarantees that hold everywhere:
         ├── PluginRegistrationTests.cs           # the service container, the pages and Setup
         ├── PxarExpiredSessionTests.cs           # page routes for a caller without a valid session
         ├── PxarLedgerImportTests.cs             # the PXAR ledger import and the drop-in
+        ├── PxarPlayTimingTests.cs               # the Status page notice about webhooks that arrive early
         ├── PxarSessionStoreTests.cs             # PxarSessions
         ├── PxarSessionTests.cs                  # /pxar/session and the session cookie
         ├── PxarTestHost.cs                      # in-memory host, test authentication and plex.tv double for route tests
@@ -123,17 +127,20 @@ Guarantees that hold everywhere:
         ├── PythonJsonTests.cs                   # PythonJson
         ├── ReconcilePlannerTests.cs             # ReconcilePlanner, and the builders other tests use
         ├── ReconcileRulesTests.cs               # ReconcileRules, its migration and the backup Setup writes
+        ├── RecheckScheduleTests.cs              # RecheckSchedule
         ├── ReconcileRunnerTests.cs              # ReconcileRunner
         ├── ReconcileScheduledActionTests.cs     # the scheduled actions
         ├── ReconcileWorkerTests.cs              # ReconcileWorker
         ├── ReportReaderTests.cs                 # ReportReader
         ├── ReportWriterTests.cs                 # ReportWriter
+        ├── RunScopeTests.cs                     # which actions a RunScope lists and executes
         ├── RunnerHarness.cs                     # Plex, Shoko, settings and clock doubles around a real runner
         ├── SameOriginTests.cs                   # SameOrigin
         ├── ScenarioTests.cs                     # PXAR's scenarios over several consecutive runs
         ├── ShokoAdapterTests.cs                 # ShokoSnapshotReader and ShokoWatchWriter
         ├── ShokoReadinessTests.cs               # ShokoReadiness
         ├── ShokoTimeTests.cs                    # ShokoTime
+        ├── SyncWithPlexActionsTests.cs          # the quick actions
         ├── TempDirectory.cs                     # a temporary directory removed on dispose
         ├── TokenGuardTests.cs                   # TokenGuard
         ├── TriggerQueueTests.cs                 # TriggerQueue
@@ -248,7 +255,10 @@ Per Plex item, the first check that applies decides:
 4. No file path at all, or any file without a `fid`: R4 `unrecognised`.
 5. Any manually linked file: R4 `manual_link`.
 6. Any file without episodes: R4 `no_episodes`.
-7. Any file whose episodes in the MyList differ from Shoko's: R4 `eid_mismatch`, one row per such file. A file the MyList links to no episode is not a mismatch. This blocks everything for the item, R1 included.
+7. Any file whose episodes in the MyList differ from Shoko's: R4 `eid_mismatch`, one row per such file. A file the MyList links to no episode is not a mismatch, and neither is a file the MyList holds only some of (step 8). A MyList set that is a superset of Shoko's, or shares only some or none of its episodes, is a mismatch. This blocks everything for the item, R1 included.
+8. Any file of the item whose episodes intersect `UncertainEids`: R4 `snapshot_incomplete_multi_episode`, one row per such file. This blocks everything for the item, R1 included. It comes after step 7, so `eid_mismatch` wins when both apply.
+
+Snapshot incomplete. Shoko's MyList cache keeps one row per MyList id, so a file that covers several episodes loses rows in cached reads until the next fetch from AniDB (about daily). A file is snapshot incomplete when it has more than one Shoko episode and the MyList has rows for it (by `fid`) whose episode ids are a non-empty proper subset of the file's Shoko episodes. `UncertainEids` is the union of the Shoko episode ids of every snapshot incomplete file among all Shoko files (not only the ones a Plex item matched), computed once per plan; it is empty when the snapshot has every row, and the plan is then the same as before. An item is affected when any of its files shares an episode with that set, so a file that is complete itself is held back too if another file of one of its episodes is incomplete: a dropped row may be the only watched one. Cases that can't be seen from cached data (a MyList-only file Shoko no longer has, a file AniDB links to more episodes than Shoko) are not detected. Planning never depends on the scope, so scoped runs apply this exactly like full runs.
 
 Then the item is either never played or played.
 
@@ -302,7 +312,7 @@ Runs are serialized by a semaphore. One run:
 5. Gives every report action the status `reported`, and executes the rest in this order: R1, then every R2, then every R3.
 6. Publishes the report and returns counts per status.
 
-Scope (`RunScope`). Rating keys limit which actions are listed and executed; a merged SET is in scope when any of its source items is. Rules and a file id limit execution only.
+Scope (`RunScope`). Rating keys limit which actions are listed and executed; a merged SET is in scope when any of its source items is. `Eids`, a set of AniDB episode ids, does the same by episode: an action is listed when any of its episodes is in the set, and a report row planned with no episode ids is not listed. A scope with no `Eids` behaves as before, and an empty set lists nothing. Rules and a file id limit execution only. A run with `Eids` is not a full run. `RunScope` also carries `RecheckAttempts` and `PendingRechecks` for the re-check (section 5.6).
 
 For each executable action, the first of these that applies decides its status:
 
@@ -343,7 +353,7 @@ Unreadable ledger rows. The planner needs every applied SET to tell a re-watch o
 Reports (`ReportWriter`). Each run writes three files named after its run id (`yyyyMMddTHHmmssZ-` plus six hex characters) into `reports/`:
 
 - `<run id>.csv`: one row per outcome. Columns, in order: `rule`, `kind`, `status`, `rating_key`, `file_id`, `fid`, `eids`, `when`, `reason`, `detail`, `aid`, `release_group`, `anidb_state`, `anidb_viewdate`, `title`, `path`. New columns are only ever appended. `title` is the Plex item's display title (`Show S01E05 Episode title`, with missing parts left out). `path` is the Shoko path the item matched when the row is about a Shoko file, else the item's first Plex path. Every non-integer cell that starts with a formula character gets a leading apostrophe; `ReportReader` removes it again.
-- `<run id>.json`: the run meta: `run_id`, `mode` (`apply` or `plan`), `full`, `snapshot` (`ok`, `stale`, `unavailable`), `rules`, `file_id`, and `source` when the caller named what started the run.
+- `<run id>.json`: the run meta: `run_id`, `mode` (`apply` or `plan`), `full`, `snapshot` (`ok`, `stale`, `unavailable`), `rules`, `file_id`, `source` when the caller named what started the run, and `mylist_rows` and `mylist_ids` (how many rows and distinct non-zero MyList ids the snapshot held) on a run that read a snapshot. The two counts are left out when the run had no snapshot and when an older meta file has none. They differ on the run that refetched the MyList from AniDB (rows above ids), because the cache keeps one row per id. The run page shows them as "MyList read".
 - `<run id>.html`: a static, escaped HTML table of the same rows.
 
 The CSV is written under a temporary name and renamed after the meta file exists, so a reader never sees a report without its meta. The HTML file is written last; if that fails, a warning is logged and the publish still succeeds. After each publish the directory is pruned to the newest 200 runs. Only a file named `<run id>.csv`, `.json` or `.html` with a valid run id is a report: any other file is left alone and does not count. Older runs are removed a run at a time, all their files together, and the run just published is never removed. A `<run id>.csv.partial` left by a crash is removed too, except the newest one.
@@ -379,7 +389,7 @@ Queue. Requests (`TriggerRequest`: rating keys or none, apply or dry run, source
 - Otherwise a scoped request takes one of 32 places, or is rejected. A request naming more than 200 rating keys is rejected.
 - `TryEnqueue` reports `Queued`, `Coalesced` or `Rejected`. A closed queue rejects everything.
 
-Sources in use, as the constants of `RunSources`: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key`, `web_ui`, `scheduled_action`, `recheck`.
+Sources in use, as the constants of `RunSources`: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key`, `web_ui`, `scheduled_action`, `recheck`, `quick_action`.
 
 Polling. The worker first waits for Shoko to finish starting (`ISystemService.WaitForStartupAsync`), with status `waiting`. Only then does it read the poll interval: with `PollMinutes` above 0 it queues a full apply run and then one per interval. The interval is read once, after that wait (a stored value above 7 days is treated as 7 days), which is why a change needs a restart. `WorkerStatus.EffectivePollMinutes` is the interval in use. If Shoko fails to start, or the wait itself throws, that is recorded as one failed run (`error:<exception type>`), the worker logs it at Error, the queue is emptied and stops taking requests in one step (webhooks and triggers get the queue-full answer) and the worker does nothing more until Shoko restarts. Scheduled actions wait for Shoko to start in the same way.
 
@@ -389,9 +399,11 @@ Unloadable settings. Every read of the settings by the worker is inside error ha
 
 Database not ready. A run that reads Shoko while its database is not ready throws `DatabaseNotReadyException`, matched by its full type name because Shoko.Abstractions 6.0.0 lacks the type. The snapshot reader rethrows it as `ShokoNotReadyException`, which is not a `ShokoException`, so the runner does not turn it into `snapshot_unavailable`. The worker records status `waiting` without counting a failure, logs at Information and retries the same request after 15 s, then 30 s, then every 60 s, until a run gets past it. A scheduled action that hits it fails with "Shoko is still starting; the action was not run." and is not retried.
 
-Re-check (`RecheckSchedule`). Plex can record a play a minute after Tautulli's webhook arrives (Tautulli's default watched point is 85%, Plex's is about 90%). For an apply run with source `plex_webhook` or `trigger_token` and a rating-key scope, each requested key that Plex has no play for is added to an in-memory set of waiting keys (at most 200, one entry per key, so a burst of webhooks for one key keeps one). The runner reports such a key as an R4 row with reason `deferred_not_played_yet` and the detail `attempt 1/3`; it is no write and no failure. A timer per key then queues a scoped apply run with source `recheck` after 60 s, then 120 s, then 300 s. A re-check never starts re-checks of its own: it only continues the keys it carries, so a key that is still unplayed after the third re-check is reported as R4 `recheck_gave_up` (detail `after 3 re-checks`), logged at Information, and dropped. A key that Plex has played by then is resolved by the run in the normal way. Dry runs and full runs never re-check. Stopping the worker cancels every timer, and no re-check starts afterwards. The set is not stored: after a restart the 30 minute poll is the safety net.
+Re-check (`RecheckSchedule`). Plex can record a play a minute after Tautulli's webhook arrives (Tautulli's default watched point is 85%, Plex's is about 90%). For an apply run with source `plex_webhook` or `trigger_token` and a rating-key scope, each requested key that Plex has no play for is added to an in-memory set of waiting keys (at most 200, one entry per key, so a burst of webhooks for one key keeps one). The runner reports such a key as an R4 row with reason `deferred_not_played_yet` and the detail `attempt 1/3`; it is no write and no failure. A timer per key then queues a scoped apply run with source `recheck` after 60 s, then 120 s, then 300 s. A re-check never starts re-checks of its own, and neither does a `poll`, `quick_action`, `web_ui`, `trigger_api_key` or `scheduled_action` run: it only continues the keys it carries, so a key that is still unplayed after the third re-check is reported as R4 `recheck_gave_up` (detail `after 3 re-checks`), logged at Information, and dropped. A key that Plex has played by then is resolved by the run in the normal way. Dry runs and full runs never re-check. Stopping the worker cancels every timer, and no re-check starts afterwards. The set is not stored: after a restart the 30 minute poll is the safety net.
 
 Scheduled actions (`ReconcileScheduledActions`). Two `IScheduledAction`s: "Apply Plex and AniDB changes" (`ApplyChangesAction`, which asks for confirmation) and "Preview Plex and AniDB changes" (`PreviewChangesAction`, a dry run). They declare no default trigger; `PollMinutes` stays the automatic schedule. `Validate` refuses what the worker would skip: a missing token, URL or library, or settings that cannot be read. `Execute` starts a full run with source `scheduled_action` through `ReconcileWorker.RunAndRecordAsync`, so the run waits its turn behind a run in progress and is recorded in `WorkerStatus` like any other.
+
+Quick actions (`SyncWithPlexActions`). Three public sealed classes, `SyncSeriesWithPlexAction`, `SyncEpisodeWithPlexAction` and `SyncVideoWithPlexAction`, derive from Shoko's `SeriesAction`, `EpisodeAction` and `VideoAction` (`IExecutableAction`, found by Shoko's assembly scan and built from DI with the worker and the settings). The class names are permanent: Shoko derives an action's id from the full type name and the plugin id. Each is named "Sync with Plex", declares `ActionPermission.Admin` on the type, has no confirmation, the category `PluginInferred` and `IsPrimaryAction` true. There is no group action, and the scheduled Preview stays the only dry run. `Validate` is the scheduled actions' (`ActionRuns.Validate`). `Execute` collects the AniDB episode ids of the target (a series' episodes, the episode, a file's linked episodes), drops ids that are 0 or less (no AniDB link) and calls `ReconcileWorker.RunScopedAsync(eids, "quick_action", token)`, which is `RunAndRecordAsync` with an apply run and `RunScope(Eids: eids)`: the same run lock and `WorkerStatus` recording as any run, no queue and no coalescing. A target with no AniDB episode logs one Information line (kind and Shoko id) and starts no run. A run whose counts are all zero logs one Information line with the kind, the id, the episode count and the run id, because Shoko's actions report by logging. Results are judged by `ActionRuns.RunAsync`, the same code as the scheduled actions (below). A quick action never takes part in the re-check bookkeeping. Planning reads every Plex item whatever the scope, so a quick action costs about as much as a full run.
 
 Scheduled action results. A scheduled action fails in Shoko's queue (it throws `InvalidOperationException` naming the run id and the reason) whenever its run did not end with the worker status `ok`: writes failed, or watch dates were held back because of unreadable ledger rows, as well as an unavailable snapshot. If its cancellation token is cancelled by the time the run returns, it throws `OperationCanceledException` instead, as `IScheduledAction.Execute` asks, so Shoko shows it as cancelled or queues it again after a shutdown.
 
@@ -543,3 +555,4 @@ Later changes:
   - Plex and web: the saved server address is cleared with the account; plain `http` addresses are marked and remote ones refused; both HTTP clients cap their responses; the Plex URL, token and client identifier are checked before a request; the PIN deadline prefers `expiresIn`; the same-origin check compares the scheme over HTTPS; the session cookie is `Secure` behind a TLS proxy; settings failures on the webhook, trigger and link routes are answered, not thrown.
   - Storage and planner: report pruning works a run at a time; a video with several locations is planned once; two ledger indexes were added; paths are compared in Unicode form C.
   - Second round: an unlink signs the token out at plex.tv (not verified against a real account); an expired session gets the sign-in page or a 401 page; `TriggerQueue` and `PxarLedgerImporter` were split out and `PlexClient` got a single send method.
+- `specs/rc7-recheck-lossy-mylist-quick-actions.md` (`0.1.0-rc.7`, unreleased): a multi-episode file the cached MyList only partly holds is reported (`snapshot_incomplete_multi_episode`) instead of written, and runs record how many MyList rows and lists they read; a webhook run that finds an item Plex has not recorded as played re-checks it after 60 s, 2 min and 5 min (source `recheck`), with a Status page notice; "Sync with Plex" quick actions on a series, an episode and a file (source `quick_action`, scope `Eids`).

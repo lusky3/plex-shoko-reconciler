@@ -44,6 +44,8 @@ Four changes, each behind its own failing tests. The JSON API (`/pxar/auth/plex/
 `IScheduledAction`, so an admin can run a reconcile from Settings > Scheduled Actions. They are manual only (the
 automatic schedule stays `PollMinutes`). Apply asks for confirmation, Preview does not. Both refuse to start until
 Plex is linked and a library is chosen, and both wait on the runner gate when a poll or webhook run is in progress.
+(Changed later: from `0.1.0-rc.7` the plugin also offers "Sync with Plex" as a quick action on a series, an episode and
+a file, see `specs/rc7-recheck-lossy-mylist-quick-actions.md`. The scheduled actions are unchanged.)
 
 **Task 2: Move the settings the Web UI cannot draw into a hidden configuration.** Add `ReconcileRules`, an
 `IPluginConfiguration` that does not implement `IVisibleConfiguration`, so Shoko never lists it. It holds

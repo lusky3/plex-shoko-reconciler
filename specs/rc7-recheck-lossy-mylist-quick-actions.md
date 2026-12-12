@@ -87,7 +87,8 @@ deferral only when its source is `trigger_token` or `plex_webhook`. A re-check r
 - **D-3** The worker re-checks an unplayed key after 60 seconds, then 120 seconds, then 300 seconds, each as a scoped
   run with the source `recheck` carrying that key's next attempt number; after the third re-check it makes no more.
 - **D-4** A run whose source is not `trigger_token` or `plex_webhook` (including `recheck`, `poll` and `quick_action`)
-  does not start deferral; a `recheck` run only continues the attempts of its own keys.
+  does not start deferral, and neither does a dry run (a dry run never re-checks); a `recheck` run only continues the
+  attempts of its own keys.
 - **D-5** The pending set is held in memory only and holds at most 200 keys; a key arriving while 200 are pending is
   dropped with one log line and left to the poll, and nothing is persisted, so after a restart the poll is the safety
   net.
