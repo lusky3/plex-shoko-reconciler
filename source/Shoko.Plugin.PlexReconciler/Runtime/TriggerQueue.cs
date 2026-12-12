@@ -23,11 +23,15 @@ internal sealed class TriggerQueue
     /// <summary>True for a request that names no rating keys, so it asks for a run over everything.</summary>
     internal static bool IsFullRun(TriggerRequest request) => request.RatingKeys is not { Count: > 0 };
 
+    private static bool IsRecheck(TriggerRequest request) => request.Source == Domain.RunSources.Recheck;
+
     /// <summary>
     /// Queues a request. A full run is coalesced into a waiting full run of the same mode (apply or dry run), so a
     /// burst of Shoko events costs one run and a full run always fits. A scoped request is merged into a waiting
     /// scoped request of the same mode while that stays within <see cref="MaxRatingKeysPerRequest"/>; otherwise it
-    /// takes one of <see cref="MaxScopedRequests"/> places or is rejected. A closed queue rejects everything.
+    /// takes one of <see cref="MaxScopedRequests"/> places or is rejected. A re-check request is merged only with
+    /// another re-check request: a merged request runs under the waiting one's source, and the worker tells a first
+    /// trigger from a re-check by it. A closed queue rejects everything.
     /// </summary>
     internal EnqueueOutcome TryEnqueue(TriggerRequest request, Action<int> lengthChanged)
     {
@@ -61,7 +65,7 @@ internal sealed class TriggerQueue
         for (var i = 0; i < _pending.Count; i++)
         {
             var waiting = _pending[i];
-            if (IsFullRun(waiting) || waiting.Apply != request.Apply)
+            if (IsFullRun(waiting) || waiting.Apply != request.Apply || IsRecheck(waiting) != IsRecheck(request))
                 continue;
             var merged = waiting.RatingKeys!.Union(keys, StringComparer.Ordinal).ToList();
             if (merged.Count > MaxRatingKeysPerRequest)

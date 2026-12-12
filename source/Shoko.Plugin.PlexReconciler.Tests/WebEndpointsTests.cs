@@ -1103,11 +1103,11 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     public void TheRunSourcesAreTheRecordedWireValues()
     {
         Assert.Equal(
-            ["poll", "shoko_event", "plex_webhook", "trigger_token", "trigger_api_key", "web_ui", "scheduled_action"],
+            ["poll", "shoko_event", "plex_webhook", "trigger_token", "trigger_api_key", "web_ui", "scheduled_action", "recheck"],
             new[]
             {
                 RunSources.Poll, RunSources.ShokoEvent, RunSources.PlexWebhook, RunSources.TriggerToken,
-                RunSources.TriggerApiKey, RunSources.WebUi, RunSources.ScheduledAction,
+                RunSources.TriggerApiKey, RunSources.WebUi, RunSources.ScheduledAction, RunSources.Recheck,
             });
         foreach (var source in typeof(RunSources).GetFields().Select(f => (string)f.GetRawConstantValue()!))
             Assert.NotEqual(source, PxarLabels.ForSource(source)); // each has words on the pages
