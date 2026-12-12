@@ -368,7 +368,7 @@ public sealed class ReconcileRunner(
     private static RunMeta Meta(string runId, bool apply, RunScope scope, SnapshotState state, string? source) => new(
         runId,
         apply ? "apply" : "plan",
-        scope.RatingKeys is null,
+        scope.RatingKeys is null && scope.Eids is null,
         state.Value(),
         scope.Rules is { Count: > 0 } rules ? (EquatableArray<string>?)new EquatableArray<string>(rules.Select(r => r.Value()).Order(StringComparer.Ordinal)) : null,
         scope.FileId,

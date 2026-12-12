@@ -1177,6 +1177,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
         _worker.Update(s => s with { ActiveApply = false, ActiveSource = "poll" });
         Assert.Contains("Running: dry run (automatic poll), started", await Get("/pxar"));
+
+        _worker.Update(s => s with { ActiveApply = true, ActiveSource = RunSources.QuickAction });
+        Assert.Contains("Running: apply (Shoko quick action), started", await Get("/pxar"));
     }
 
     [Fact]

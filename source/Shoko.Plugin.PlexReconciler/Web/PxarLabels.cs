@@ -54,7 +54,7 @@ public static class PxarLabels
         [Reasons.DeferredNotPlayedYet] = new("Not played in Plex yet",
             "A webhook named this item but Plex has not recorded a play for it. It is checked again shortly; the detail says which check this was."),
         [Reasons.RecheckGaveUp] = new("Still not played in Plex",
-            "Plex still had no play for this item after three re-checks, so the plugin stopped checking. The next scheduled poll picks up a later play."),
+            "Plex still had no play for this item after three re-checks, so the plugin stopped checking. A later run (the poll, if on) picks up a later play."),
         [Reasons.MultiVersion] = new("Several files in one Plex item", "The Plex item combines several files, so a play cannot be tied to one of them."),
         [Reasons.NotInSnapshot] = new("Not in the MyList", "The file is not in the AniDB MyList that Shoko holds."),
         [Reasons.PartialEpisode] = new("Part of an episode", "The file covers only part of an episode, so one play does not mean the episode was watched."),
@@ -102,6 +102,7 @@ public static class PxarLabels
         [RunSources.ShokoEvent] = "Shoko watch event",
         [RunSources.ScheduledAction] = "Shoko scheduled action",
         [RunSources.Recheck] = "re-check of a trigger",
+        [RunSources.QuickAction] = "Shoko quick action",
     };
 
     /// <summary>The label of a status wire value; <c>null</c> for one this version does not know.</summary>

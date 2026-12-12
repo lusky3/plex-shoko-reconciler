@@ -50,6 +50,17 @@ Under Settings > Scheduled Actions, Shoko lists two actions for this plugin:
 
 Both are manual only: they never run on a timer (automatic runs use the poll interval below) and they show up in the Runs page with the source `scheduled_action`. While one runs, the Status page shows it as the current run, and its result counts in Last run and in the failed-run count `/pxar/healthz` reports, like any other run. If Plex isn't linked, the Plex URL is empty, no library is chosen or the settings can't be read, the run is refused and says why. A scheduled action waits for Shoko to finish starting first. If Shoko's database is still not ready, the run fails with "Shoko is still starting" and is marked failed in the Scheduled Actions list; run it again later. A run that can't read Shoko's data for any other reason is marked failed there too, and so is a run in which a write failed or watch dates were held back because a ledger row can't be read. The message names the run and says why. A run you cancel is reported to Shoko as cancelled, not as finished. The Status page has the same Dry run and Apply buttons.
 
+## Quick actions
+
+Shoko can list an action on a series, an episode and a file. The plugin adds one to each, named "Sync with Plex" (`SyncSeriesWithPlexAction`, `SyncEpisodeWithPlexAction` and `SyncVideoWithPlexAction`):
+
+- It runs the normal comparison, but only acts on the AniDB episodes of that series, episode or file. A series covers all its episodes, an episode covers itself, and a file covers the episodes it is linked to.
+- It is for Shoko admins only and always applies: there is no preview and no confirmation prompt. For a preview, use "Preview Plex and AniDB changes" (see above). There is no action on a group.
+- It appears wherever Shoko lists actions for those entities. This has not been confirmed in Shoko's web UI yet; if you don't see it there, please report it.
+- Planning covers every Plex item whatever the scope, so a quick action costs about as much as one normal run. Only what is listed and written is narrowed.
+- The run is recorded on the Runs page with the source `quick_action`, and a quick action waits its turn behind a run in progress like any other run.
+- When it has nothing to change (the episodes are already in sync, or they are not in the chosen Plex libraries), it logs one Information line in Shoko's log that names the kind, the id and the run id. A series, episode or file with no AniDB episode logs one line too and starts no run. A run that ends not cleanly (a failed write, an unreadable ledger row, an unavailable MyList) fails the job in Shoko's queue with the run id in its message; other failures, such as a Plex read error, surface the underlying error without a run id.
+
 ## Settings
 
 Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI can't draw lists or choices there, so three settings live on the plugin's own pages instead: the Plex libraries, the path map and the re-watch rule. The libraries are chosen with "Choose libraries" on the Status page, and the path map and the re-watch rule are edited in the Rules panel on the Status page (press "Save rules"). On the first start after an upgrade from `0.1.0-rc.3`, the values you had are copied across and a backup of those three settings (and nothing else, so no token) is kept as `plex-reconciler.legacy-rules.json` next to the plugin's configuration. Shoko keeps each plugin's configuration files in `configuration/<plugin id>/` under its data directory, so for this plugin that is `configuration/d043353b-3a04-449b-9dd8-71d7c039987b/`.
@@ -95,6 +106,7 @@ In the `reason` column of a reported row:
 - `eid_mismatch`: AniDB and Shoko link the file to different episodes. Nothing is written for the item until they agree.
 - `multi_version`: one played Plex item holds several files that are different Shoko files, so the plugin can't tell which one was played.
 - `partial_episode`: the file covers several episodes and AniDB has only some of them as watched.
+- `snapshot_incomplete_multi_episode`: the file covers several episodes, but the MyList Shoko returned has rows for only some of them, so whether AniDB has the rest as watched is not known. Nothing is written for the item, and the same goes for any other item that shares one of those episodes. The admin sees it as "Snapshot incomplete" on the Runs page, with a note that the next fresh read of the AniDB list should settle it. See [Known limitation](#known-limitation-the-mylist-cache).
 - `not_in_snapshot`: the file is not in the AniDB MyList that Shoko holds.
 - `stale_snapshot`: the MyList Shoko returned was empty, so nothing is written from Plex to Shoko. Get Shoko to sync the MyList, then run again.
 - `plex_marked_by_reconciler`: the item has no play in Plex's history and the plugin marked it played itself, so its "last viewed" date is not a real watch.
@@ -103,7 +115,7 @@ In the `reason` column of a reported row:
 - `no_playback`: a re-watch candidate with no play after the latest known watch and the file's import.
 - `multiple_prerequisites`: a re-watch that needs several other writes of the same run first. It is decided on a later run.
 - `deferred_not_played_yet`: a webhook or trigger named the item, but Plex has not recorded a play yet. The plugin checks again after 60 seconds, 2 minutes and 5 minutes (see Webhook timing).
-- `recheck_gave_up`: the item was still not played after the last of those re-checks. The next poll run looks at it again.
+- `recheck_gave_up`: the item was still not played after the last of those re-checks. A later run looks at it again: the poll, if `PollMinutes` is on, otherwise the next manual or triggered run.
 
 A row that plans a write has the reason `anidb_episode_watched` (R1), `new_watch` (R2) or `rewatch_new_release` (R3).
 
@@ -147,7 +159,7 @@ Tautulli's Test Notifications button sends the header and data fields of the dia
 
 #### Webhook timing
 
-Tautulli's default "watched" point for TV episodes is 85%, but Plex records a play at about 90%. A webhook can therefore reach the plugin a minute before Plex lists the play, and the item still looks unplayed. When an apply run started by a webhook or `/pxar/trigger` finds a requested item not played yet, the plugin reports it as `deferred_not_played_yet` and checks that item again after 60 seconds, then after 2 minutes, then after 5 minutes, in runs with the source `recheck`. If the third check still finds no play it reports `recheck_gave_up` and stops. The 30 minute poll stays the safety net: the waiting checks are kept in memory only, so a restart drops them. Dry runs never re-check. If the Status page shows a notice about webhooks arriving before Plex records the play, raise Watched Percent for TV Episodes in Tautulli to 90 or higher, or add a Playback Stop trigger.
+Tautulli's default "watched" point for TV episodes is 85%, but Plex records a play at about 90%. A webhook can therefore reach the plugin a minute before Plex lists the play, and the item still looks unplayed. When an apply run started by a webhook or `/pxar/trigger` finds a requested item not played yet, the plugin reports it as `deferred_not_played_yet` and checks that item again after 60 seconds, then after 2 minutes, then after 5 minutes, in runs with the source `recheck`. If the third check still finds no play it reports `recheck_gave_up` and stops. The waiting checks are kept in memory only, so a restart drops them. A play that Plex records after the last check, or after a restart, is picked up by the poll if `PollMinutes` is on, otherwise by the next manual or triggered run. Dry runs never re-check. If the Status page shows a notice about webhooks arriving before Plex records the play, raise Watched Percent for TV Episodes in Tautulli to 90 or higher, or add a Playback Stop trigger.
 
 - Auth: the token, or a Shoko admin API key sent the way Shoko's own API takes it. No credentials: 401. A valid key of a non-admin user: 403.
 - A request authorised as a Shoko admin (not by the token) is refused with 403 `cross_origin` when a browser says another site started it: `Sec-Fetch-Site: cross-site`, or an `Origin` or `Referer` on another host or port (or with `http` when the request came over HTTPS). Scripts and `curl` send none of these headers and are not affected.
@@ -166,7 +178,7 @@ curl -X POST -H "X-Pxar-Token: <token>" "<shoko-address>/pxar/trigger?apply=fals
 
 Both need a Shoko admin and return JSON.
 
-- `GET /pxar/api/runs`: the stored runs, newest first, with mode, scope, snapshot state, `source` (what started the run: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key`, `web_ui`, `scheduled_action` or `recheck`; null when not recorded) and counts per status.
+- `GET /pxar/api/runs`: the stored runs, newest first, with mode, scope, snapshot state, `source` (what started the run: `poll`, `shoko_event`, `plex_webhook`, `trigger_token`, `trigger_api_key`, `web_ui`, `scheduled_action`, `recheck` or `quick_action`; null when not recorded) and counts per status.
 - `GET /pxar/api/runs/{id}`: one run and its rows. 404 for an unknown id.
 
 ### `GET /pxar/healthz`
@@ -202,7 +214,7 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
     └── <run id>.html
 ```
 
-- `reports/` gets three files per run: the rows as CSV, a small JSON file describing the run, and a static HTML copy of the rows. Run ids look like `20261207T180411Z-ab12cd`. Only the newest 200 runs are kept. Other files you put in the folder are left alone.
+- `reports/` gets three files per run: the rows as CSV, a small JSON file describing the run (it also records `mylist_rows` and `mylist_ids`, how many MyList rows and distinct MyList ids the run read, and the Run page shows them as "MyList read"), and a static HTML copy of the rows. Run ids look like `20261207T180411Z-ab12cd`. Only the newest 200 runs are kept. Other files you put in the folder are left alone.
 - The CSV columns are `rule`, `kind`, `status`, `rating_key`, `file_id`, `fid`, `eids`, `when`, `reason`, `detail`, `aid`, `release_group`, `anidb_state`, `anidb_viewdate`, `title`, `path`. Cells that a spreadsheet would run as a formula are prefixed with an apostrophe.
 - `ledger.sqlite` records every write the plugin made or tried: one row per applied or failed write, with the state before and after. A write that fails the same way again is counted on its existing row. Planned, skipped and reported items are only in the reports.
 
@@ -217,6 +229,14 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
 - If the plugin's settings can't be loaded, the worker keeps running, reports that on the Status page and tries again on the next request. Until they load, the webhook and `/pxar/trigger` answer 503.
 - Runs never overlap. Requests wait in a bounded queue and run one at a time.
 - Webhooks, the poll timer and the Shoko event trigger start apply runs. Leave them off until a dry run looks right.
+
+## Known limitation: the MyList cache
+
+Shoko's MyList cache keeps one row per MyList id, so a file that covers several episodes loses a row in cached reads. About once a day, when the cache has expired, the first read refetches from AniDB and returns every row. The counts of that run, and some of its rows, therefore differ from the runs before and after it: `mylist_rows` is higher than `mylist_ids` on the run that refetched, and equal on the others (rows that carry no MyList id are left out of the id count, so the two can differ for those).
+
+The plugin used to take a cached read at face value, which gave false `eid_mismatch` rows and could plan a wrong R2 write for an episode whose only watched row was dropped. It now notices a multi-episode file that has more episodes in Shoko than in the MyList, reports `snapshot_incomplete_multi_episode` for the affected items and writes nothing for them. The report names the file; the next refetch gives the real answer.
+
+Two cases can't be seen from cached data and stay possible: a MyList-only file that Shoko no longer has, and a file that AniDB links to more episodes than Shoko does. For those a dropped row looks like an episode AniDB never had.
 
 ## Upgrading
 

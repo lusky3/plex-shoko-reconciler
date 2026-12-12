@@ -217,7 +217,7 @@ public sealed class ReconcileWorker(
             return;
         foreach (var key in due)
             Rechecks.Resolve(key);
-        logger.LogWarning("the queue refused the re-check of {Count} item(s); they are left to the next poll", due.Count);
+        logger.LogWarning("the queue refused the re-check of {Count} item(s); they are left to a later run (the poll, if on)", due.Count);
     }
 
     /// <summary>
@@ -289,7 +289,7 @@ public sealed class ReconcileWorker(
                 break;
             case RecheckOutcome.Refused when Interlocked.Exchange(ref _refusalLogged, 1) == 0:
                 logger.LogWarning(
-                    "{Max} items already wait for a re-check, so rating key {RatingKey} and any further one is left to the next poll until fewer wait",
+                    "{Max} items already wait for a re-check, so rating key {RatingKey} and any further one is left to a later run (the poll, if on) until fewer wait",
                     RecheckSchedule.MaxPending,
                     key);
                 break;
@@ -302,7 +302,7 @@ public sealed class ReconcileWorker(
         if (outcome == RecheckOutcome.GaveUp)
         {
             logger.LogInformation(
-                "gave up: item {RatingKey} still not played after {Attempts} checks; the next poll picks up a later play",
+                "gave up: item {RatingKey} still not played after {Attempts} checks; a later run (the poll, if on) picks up a later play",
                 key,
                 RecheckSchedule.Delays.Count);
         }
@@ -540,6 +540,29 @@ public sealed class ReconcileWorker(
     public Task<RunResult> RunAndRecordAsync(bool apply, RunScope scope, string? source, CancellationToken ct) =>
         RunAndRecordCoreAsync(apply, scope, source, logNotReady: true, ct);
 
+    /// <summary>
+    /// An apply run limited to the actions that touch these AniDB episodes (a quick action in Shoko). It is the same
+    /// run as any other, so it waits for its turn and is recorded and reported the same way.
+    /// </summary>
+    public Task<RunResult> RunScopedAsync(IReadOnlySet<int> eids, string source, CancellationToken ct) =>
+        RunAndRecordAsync(apply: true, new RunScope(Eids: eids), source, ct);
+
+    /// <summary>A quick action whose target has no AniDB episode ends without a run; this is the one line it leaves.</summary>
+    internal void LogNothingToSync(string kind, int id) =>
+        logger.LogInformation("Sync with Plex: {Kind} {Id} has no AniDB episodes, so there is nothing to sync", kind, id);
+
+    /// <summary>A quick action whose run found nothing to do: its episodes are already in sync or not in the chosen Plex libraries.</summary>
+    internal void LogNothingMatched(string kind, int id, int episodes, string runId) =>
+        logger.LogInformation(
+            "Sync with Plex: {Kind} {Id}: nothing to change for its {Episodes} AniDB episode(s); they are already in sync or not in the chosen Plex libraries. Run {RunId} changed nothing",
+            kind, id, episodes, runId);
+
+    /// <summary>A quick action whose run only reported rows (for example a snapshot incomplete file): nothing was written, and the report is where to look.</summary>
+    internal void LogOnlyReported(string kind, int id, int reported, string runId) =>
+        logger.LogInformation(
+            "Sync with Plex: {Kind} {Id}: nothing was written; {Reported} row(s) were reported only (see the run report). Run {RunId}",
+            kind, id, reported, runId);
+
     /// <param name="logNotReady">Whether a not-ready run logs here; the queue's retry loop logs its own line instead.</param>
     private async Task<RunResult> RunAndRecordCoreAsync(bool apply, RunScope scope, string? source, bool logNotReady, CancellationToken ct)
     {
@@ -548,7 +571,7 @@ public sealed class ReconcileWorker(
         try
         {
             // An unfiltered full apply run also tells which waiting keys Plex has played meanwhile.
-            if (apply && scope is { RatingKeys: null, Rules: null, FileId: null } && Rechecks.Count > 0)
+            if (apply && scope is { RatingKeys: null, Rules: null, FileId: null, Eids: null } && Rechecks.Count > 0)
                 scope = scope with { PendingRechecks = new HashSet<string>(Rechecks.PendingKeys(), StringComparer.Ordinal) };
             Update(s => s with { RunStartedAt = _clock.GetUtcNow(), ActiveApply = apply, ActiveSource = source });
             RunResult result;
