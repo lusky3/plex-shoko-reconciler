@@ -158,6 +158,16 @@ public sealed class PxarUiPartsTests
     }
 
     [Fact]
+    public void ThePartlyHeldMultiEpisodeFileLabelSaysNothingWasWrittenAndAFreshReadSettlesIt()
+    {
+        var label = PxarLabels.ForReason("snapshot_incomplete_multi_episode");
+        Assert.NotNull(label);
+        Assert.Equal("Snapshot incomplete", label.Name);
+        Assert.Contains("nothing is written", label.Description);
+        Assert.Contains("next fresh read", label.Description);
+    }
+
+    [Fact]
     public void UnknownWireValuesAreShownAsTheyAre()
     {
         Assert.Null(PxarLabels.ForStatus("new_status"));
