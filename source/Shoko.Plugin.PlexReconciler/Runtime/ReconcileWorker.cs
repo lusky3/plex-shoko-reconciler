@@ -551,10 +551,10 @@ public sealed class ReconcileWorker(
     internal void LogNothingToSync(string kind, int id) =>
         logger.LogInformation("Sync with Plex: {Kind} {Id} has no AniDB episodes, so there is nothing to sync", kind, id);
 
-    /// <summary>A quick action whose run found nothing to do: none of the target's episodes is in the chosen Plex libraries.</summary>
+    /// <summary>A quick action whose run found nothing to do: its episodes are already in sync or not in the chosen Plex libraries.</summary>
     internal void LogNothingMatched(string kind, int id, int episodes, string runId) =>
         logger.LogInformation(
-            "Sync with Plex: {Kind} {Id}: none of its {Episodes} AniDB episode(s) is in the chosen Plex libraries; run {RunId} changed nothing",
+            "Sync with Plex: {Kind} {Id}: nothing to change for its {Episodes} AniDB episode(s); they are already in sync or not in the chosen Plex libraries. Run {RunId} changed nothing",
             kind, id, episodes, runId);
 
     /// <param name="logNotReady">Whether a not-ready run logs here; the queue's retry loop logs its own line instead.</param>

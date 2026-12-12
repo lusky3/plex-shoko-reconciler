@@ -333,10 +333,32 @@ public sealed class SyncWithPlexActionsTests : IDisposable
         var meta = ReportWriter_Meta(Assert.Single(Directory.GetFiles(_h.ReportsPath, "*.json")));
         var entry = Assert.Single(_log.Entries, e => e.Message.Contains("Sync with Plex"));
         Assert.Equal(LogLevel.Information, entry.Level);
-        Assert.Contains("episode", entry.Message);
-        Assert.Contains("9", entry.Message);
+        Assert.Contains("episode 9:", entry.Message);
+        Assert.Contains("already in sync", entry.Message);
         Assert.Contains(meta.RunId, entry.Message);
         Assert.DoesNotContain("/", entry.Message);
+    }
+
+    // The planner makes no row for an episode that is already watched on both sides, so this run matches nothing too.
+    [Fact]
+    public async Task AnEpisodeAlreadyInSync_FinishesAndLogsTheSameSingleLine()
+    {
+        _h.Shoko.MyList.Add(RunnerHarness.Ml(12345, 50, "2026-02-10T20:00:00+00:00"));
+        _h.AddFile(1, 12345, 50, "/shoko/a/e1.mkv");
+        _h.AddItem("rk1", "/plex/a/e1.mkv", views: 1, last: "2026-02-10T20:00:00+00:00");
+        _h.AddPlay("rk1", "2026-02-10T20:00:00+00:00");
+
+        await ForEpisode(50, localId: 9).Execute(Ct);
+
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Empty(_h.Plex.Scrobbles);
+        var meta = ReportWriter_Meta(Assert.Single(Directory.GetFiles(_h.ReportsPath, "*.json")));
+        var entry = Assert.Single(_log.Entries, e => e.Message.Contains("Sync with Plex"));
+        Assert.Equal(LogLevel.Information, entry.Level);
+        Assert.Contains("episode 9:", entry.Message);
+        Assert.Contains("1 AniDB episode(s)", entry.Message);
+        Assert.Contains("already in sync", entry.Message);
+        Assert.Contains(meta.RunId, entry.Message);
     }
 
     [Fact]
