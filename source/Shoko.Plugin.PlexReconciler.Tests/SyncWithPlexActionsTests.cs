@@ -246,6 +246,7 @@ public sealed class SyncWithPlexActionsTests : IDisposable
 
         Assert.Equal(WorkerStatus.Failed, _worker.Status.LastStatus);
         Assert.EndsWith(_worker.Status.LastError!, failure.Message);
+        Assert.Contains(_worker.Status.LastRun!.RunId, failure.Message);
     }
 
     [Fact]
@@ -312,11 +313,39 @@ public sealed class SyncWithPlexActionsTests : IDisposable
     public void ThereIsNoGroupAction() =>
         Assert.DoesNotContain(typeof(Plugin).Assembly.GetTypes(), t => typeof(GroupAction).IsAssignableFrom(t));
 
+    // Shoko's ActionService requires the direct base type, so an intermediate class would break the plugin load.
     [Fact]
-    public void TheScopesAreSeriesEpisodeAndVideo()
+    public void TheScopesAreSeriesEpisodeAndVideoAsDirectBases()
     {
-        Assert.True(typeof(SeriesAction).IsAssignableFrom(typeof(SyncSeriesWithPlexAction)));
-        Assert.True(typeof(EpisodeAction).IsAssignableFrom(typeof(SyncEpisodeWithPlexAction)));
-        Assert.True(typeof(VideoAction).IsAssignableFrom(typeof(SyncVideoWithPlexAction)));
+        Assert.Equal(typeof(SeriesAction), typeof(SyncSeriesWithPlexAction).BaseType);
+        Assert.Equal(typeof(EpisodeAction), typeof(SyncEpisodeWithPlexAction).BaseType);
+        Assert.Equal(typeof(VideoAction), typeof(SyncVideoWithPlexAction).BaseType);
+    }
+
+    [Fact]
+    public async Task ARunThatMatchesNothing_FinishesAndSaysSoInOneLogLine()
+    {
+        TwoWatches();
+
+        await ForEpisode(99, localId: 9).Execute(Ct);
+
+        Assert.Empty(_h.Shoko.Writes);
+        var meta = ReportWriter_Meta(Assert.Single(Directory.GetFiles(_h.ReportsPath, "*.json")));
+        var entry = Assert.Single(_log.Entries, e => e.Message.Contains("Sync with Plex"));
+        Assert.Equal(LogLevel.Information, entry.Level);
+        Assert.Contains("episode", entry.Message);
+        Assert.Contains("9", entry.Message);
+        Assert.Contains(meta.RunId, entry.Message);
+        Assert.DoesNotContain("/", entry.Message);
+    }
+
+    [Fact]
+    public async Task ARunThatChangedSomething_LogsNoNothingChangedLine()
+    {
+        TwoWatches();
+
+        await ForEpisode(50).Execute(Ct);
+
+        Assert.DoesNotContain(_log.Entries, e => e.Message.Contains("Sync with Plex"));
     }
 }

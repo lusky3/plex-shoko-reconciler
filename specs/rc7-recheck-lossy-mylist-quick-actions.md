@@ -112,10 +112,12 @@ deferral only when its source is `trigger_token` or `plex_webhook`. A re-check r
   scheduled Preview action is unchanged.
 - **Q-5** Each action maps its target to the narrowest scope: a series to its episodes' `Eids`, an episode to its
   `Eid`, a file to the `Eids` of its linked episodes; a target with no Shoko files, or whose files are in no Plex
-  library, finishes the job with an explanatory report and never throws.
+  library, finishes the job and never throws. The explanation is one Information log line naming the kind, the
+  id and (when a run happened) the run id, plus the, possibly empty, report, because Shoko's actions report by
+  logging.
 - **Q-6** An action fails its job (throws `InvalidOperationException`, naming the run id) when the run does not end
   with the worker status `ok`, and throws `OperationCanceledException` when its token is cancelled; Shoko not being
-  ready is reported as a finished job, as for the scheduled actions.
+  ready fails the job with the plain message "Shoko is still starting", as for the scheduled actions.
 
 ## Known limitations
 

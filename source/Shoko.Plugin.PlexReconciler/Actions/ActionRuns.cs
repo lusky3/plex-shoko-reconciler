@@ -34,9 +34,9 @@ internal static class ActionRuns
 
     /// <summary>
     /// Starts the run and turns what Shoko's queue must see as a failure into an exception: Shoko not ready, a
-    /// cancelled token, a run that read nothing, or a run that did not end cleanly.
+    /// cancelled token, a run that read nothing, or a run that did not end cleanly. Returns the run otherwise.
     /// </summary>
-    public static async Task RunAsync(Func<Task<RunResult>> run, CancellationToken token)
+    public static async Task<RunResult> RunAsync(Func<Task<RunResult>> run, CancellationToken token)
     {
         RunResult result;
         try
@@ -64,5 +64,7 @@ internal static class ActionRuns
         var (status, why) = ReconcileWorker.Classify(result);
         if (status != WorkerStatus.Ok)
             throw new InvalidOperationException($"Run {result.RunId} did not end cleanly ({status}): {why}");
+
+        return result;
     }
 }

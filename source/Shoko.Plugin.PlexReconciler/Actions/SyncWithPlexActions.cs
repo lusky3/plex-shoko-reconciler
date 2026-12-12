@@ -30,7 +30,11 @@ internal static class SyncWithPlex
             return;
         }
 
-        await ActionRuns.RunAsync(() => worker.RunScopedAsync(eids, RunSources.QuickAction, token), token);
+        var result = await ActionRuns.RunAsync(() => worker.RunScopedAsync(eids, RunSources.QuickAction, token), token);
+
+        // Shoko's actions report by logging: say why a run that matched nothing left the report empty.
+        if (result.Counts.Values.Sum() == 0)
+            worker.LogNothingMatched(kind, id, eids.Count, result.RunId);
     }
 }
 
