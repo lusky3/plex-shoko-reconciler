@@ -8,6 +8,7 @@ using Shoko.Abstractions.Metadata.Shoko;
 using Shoko.Abstractions.Video;
 using Shoko.Plugin.PlexReconciler.Actions;
 using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Runtime;
 using Xunit;
 
@@ -359,6 +360,29 @@ public sealed class SyncWithPlexActionsTests : IDisposable
         Assert.Contains("1 AniDB episode(s)", entry.Message);
         Assert.Contains("already in sync", entry.Message);
         Assert.Contains(meta.RunId, entry.Message);
+    }
+
+    // The MyList cache holds only eid 52 of file 1 (eids 51 and 52), so a play of eid 51 on another file is report-only.
+    // Shoko's actions report by logging, so a run whose only rows are reports must still leave one line.
+    [Fact]
+    public async Task ARunWhoseOnlyRowsAreReports_LogsOneLineWithTheCount()
+    {
+        _h.Shoko.MyList.Add(RunnerHarness.Ml(1001, 52, "2026-01-01T00:00:00+00:00"));
+        _h.Shoko.Files[1] = new ShokoVideoEntry(
+            1, 1001, new[] { 51, 52 }, false, new[] { "/shoko/a/e1.mkv" }, RunnerHarness.Ts("2025-01-01T00:00:00+00:00"), 700, "G1001");
+        _h.NewWatch(2, 1002, 51, "rk2");
+
+        await ForEpisode(51, localId: 9).Execute(Ct);
+
+        Assert.Empty(_h.Shoko.Writes);
+        var meta = ReportWriter_Meta(Assert.Single(Directory.GetFiles(_h.ReportsPath, "*.json")));
+        var entry = Assert.Single(_log.Entries, e => e.Message.Contains("Sync with Plex"));
+        Assert.Equal(LogLevel.Information, entry.Level);
+        Assert.Contains("episode 9:", entry.Message);
+        Assert.Contains("1 row(s) were reported", entry.Message);
+        Assert.Contains(meta.RunId, entry.Message);
+        Assert.DoesNotContain("/", entry.Message);
+        Assert.DoesNotContain("token", entry.Message);
     }
 
     [Fact]

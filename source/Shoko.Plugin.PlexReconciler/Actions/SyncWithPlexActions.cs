@@ -35,6 +35,8 @@ internal static class SyncWithPlex
         // Shoko's actions report by logging: say why a run that matched nothing left the report empty.
         if (result.Counts.Values.Sum() == 0)
             worker.LogNothingMatched(kind, id, eids.Count, result.RunId);
+        else if (result.Count(Status.Applied) == 0 && result.Count(Status.Failed) == 0 && result.Count(Status.Reported) > 0)
+            worker.LogOnlyReported(kind, id, result.Count(Status.Reported), result.RunId);
     }
 }
 

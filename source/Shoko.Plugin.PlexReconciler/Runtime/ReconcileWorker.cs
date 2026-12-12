@@ -217,7 +217,7 @@ public sealed class ReconcileWorker(
             return;
         foreach (var key in due)
             Rechecks.Resolve(key);
-        logger.LogWarning("the queue refused the re-check of {Count} item(s); they are left to the next poll", due.Count);
+        logger.LogWarning("the queue refused the re-check of {Count} item(s); they are left to a later run (the poll, if on)", due.Count);
     }
 
     /// <summary>
@@ -289,7 +289,7 @@ public sealed class ReconcileWorker(
                 break;
             case RecheckOutcome.Refused when Interlocked.Exchange(ref _refusalLogged, 1) == 0:
                 logger.LogWarning(
-                    "{Max} items already wait for a re-check, so rating key {RatingKey} and any further one is left to the next poll until fewer wait",
+                    "{Max} items already wait for a re-check, so rating key {RatingKey} and any further one is left to a later run (the poll, if on) until fewer wait",
                     RecheckSchedule.MaxPending,
                     key);
                 break;
@@ -302,7 +302,7 @@ public sealed class ReconcileWorker(
         if (outcome == RecheckOutcome.GaveUp)
         {
             logger.LogInformation(
-                "gave up: item {RatingKey} still not played after {Attempts} checks; the next poll picks up a later play",
+                "gave up: item {RatingKey} still not played after {Attempts} checks; a later run (the poll, if on) picks up a later play",
                 key,
                 RecheckSchedule.Delays.Count);
         }
@@ -556,6 +556,12 @@ public sealed class ReconcileWorker(
         logger.LogInformation(
             "Sync with Plex: {Kind} {Id}: nothing to change for its {Episodes} AniDB episode(s); they are already in sync or not in the chosen Plex libraries. Run {RunId} changed nothing",
             kind, id, episodes, runId);
+
+    /// <summary>A quick action whose run only reported rows (for example a snapshot incomplete file): nothing was written, and the report is where to look.</summary>
+    internal void LogOnlyReported(string kind, int id, int reported, string runId) =>
+        logger.LogInformation(
+            "Sync with Plex: {Kind} {Id}: nothing was written; {Reported} row(s) were reported only (see the run report). Run {RunId}",
+            kind, id, reported, runId);
 
     /// <param name="logNotReady">Whether a not-ready run logs here; the queue's retry loop logs its own line instead.</param>
     private async Task<RunResult> RunAndRecordCoreAsync(bool apply, RunScope scope, string? source, bool logNotReady, CancellationToken ct)
