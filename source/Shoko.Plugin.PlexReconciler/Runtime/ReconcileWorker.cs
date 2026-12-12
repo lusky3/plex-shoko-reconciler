@@ -260,6 +260,20 @@ public sealed class ReconcileWorker(
         WakeRechecks();
     }
 
+    /// <summary>
+    /// A re-check that was skipped before it started (settings missing or unreadable) uses one attempt, like one that
+    /// saw nothing. Without this its taken keys would have no due time and wait until a restart. A not-ready Shoko
+    /// needs nothing here: the queue retries that same request until it runs.
+    /// </summary>
+    private void SkippedRecheck(TriggerRequest request)
+    {
+        if (request.Source != RunSources.Recheck || request.RatingKeys is not { Count: > 0 } keys)
+            return;
+        foreach (var key in keys)
+            Missed(key);
+        WakeRechecks();
+    }
+
     private void Deferred(string key)
     {
         switch (Rechecks.Defer(key))
@@ -473,6 +487,7 @@ public sealed class ReconcileWorker(
             var type = ex.GetType().Name;
             // Log before the status is published: whoever sees the new status can then already find its log line.
             logger.LogError(ex, "run from {Source} not started: the plugin settings could not be loaded", request.Source);
+            SkippedRecheck(request);
             Finish(null, WorkerStatus.ErrorPrefix + type, SettingsUnreadable(type), failed: true, endsRun: false);
             return true;
         }
@@ -480,6 +495,7 @@ public sealed class ReconcileWorker(
         {
             var what = "Not configured: missing " + string.Join(", ", missing);
             logger.LogInformation("run from {Source} skipped. {Reason}", request.Source, what);
+            SkippedRecheck(request);
             Finish(null, WorkerStatus.NotConfigured, what, failed: false, endsRun: false);
             return true;
         }

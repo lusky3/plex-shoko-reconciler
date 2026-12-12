@@ -1387,6 +1387,28 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt);
     }
 
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("unreadable")]
+    public async Task AReCheckRunSkippedBeforeItStartsCountsAsAMissAndDoesNotStrandItsKey(string why)
+    {
+        var worker = Worker();
+        worker.Rechecks.Defer("rk1");
+        _time.Advance(TimeSpan.FromSeconds(60));
+        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
+        Assert.Null(worker.Rechecks.NextDueAt); // taken: only its run's report-back can move it
+        if (why == "missing")
+            _h.Config.PlexToken = "";
+        else
+            _settings.Throw = new ConfigurationValidationFailure();
+
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.Recheck), Ct);
+
+        Assert.Equal(0, _h.Plex.Reads); // the run was skipped
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt);
+    }
+
     [Fact]
     public async Task WithMaxPendingKeysWaitingANewKeyIsDroppedWithOneLogLine()
     {
