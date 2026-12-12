@@ -547,6 +547,10 @@ public sealed class ReconcileWorker(
     public Task<RunResult> RunScopedAsync(IReadOnlySet<int> eids, string source, CancellationToken ct) =>
         RunAndRecordAsync(apply: true, new RunScope(Eids: eids), source, ct);
 
+    /// <summary>A quick action whose target has no AniDB episode ends without a run; this is the one line it leaves.</summary>
+    internal void LogNothingToSync(string kind, int id) =>
+        logger.LogInformation("Sync with Plex: {Kind} {Id} has no AniDB episodes, so there is nothing to sync", kind, id);
+
     /// <param name="logNotReady">Whether a not-ready run logs here; the queue's retry loop logs its own line instead.</param>
     private async Task<RunResult> RunAndRecordCoreAsync(bool apply, RunScope scope, string? source, bool logNotReady, CancellationToken ct)
     {
