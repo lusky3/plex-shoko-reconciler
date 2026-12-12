@@ -680,6 +680,26 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task ARunScopedToEpisodesLeavesAWaitingKeyPendingAndUntaken()
+    {
+        // rk1 is a waiting key whose item Plex has not played. A quick action must neither look at it (no
+        // PendingRechecks in its scope) nor use up one of its attempts.
+        _h.AddFile(1, 1001, 51, "/shoko/a/e1.mkv");
+        _h.AddItem("rk1", "/plex/a/e1.mkv", views: 0);
+        _h.Shoko.MyList.Add(RunnerHarness.Ml(1001, 51));
+        var worker = Worker();
+        worker.Rechecks.Defer("rk1");
+
+        var result = await worker.RunScopedAsync(new HashSet<int> { 99 }, RunSources.QuickAction, Ct);
+
+        Assert.Empty(result.UnplayedRequested);
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(0, worker.Rechecks.Attempt("rk1"));
+        _time.Advance(TimeSpan.FromSeconds(60));
+        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
+    }
+
+    [Fact]
     public async Task ADirectNotReadyRunLogsOnceAndWaits()
     {
         _h.NewWatch();
