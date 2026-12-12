@@ -53,9 +53,8 @@ These numbers were checked on the live install on 2026-12-11. They are the reaso
 
 Definitions. For a Shoko file, the snapshot episode set is the set of AniDB episode ids the snapshot has rows for
 that file, and the Shoko episode set is the set of AniDB episode ids of the episodes Shoko links to that file. A
-"snapshot incomplete" file is one
-whose snapshot episode set is a non-empty strict subset of its Shoko episode set. `UncertainEids` is the union of the
-Shoko episode sets of every snapshot incomplete file of the run.
+"snapshot incomplete" file is one whose snapshot episode set is a non-empty strict subset of its Shoko episode set.
+`UncertainEids` is the union of the Shoko episode sets of every snapshot incomplete file of the run.
 
 - **L-1** A file whose snapshot episode set is a non-empty strict subset of its Shoko episode set yields no write and
   one R4 report row with the reason `snapshot_incomplete_multi_episode`.
@@ -101,10 +100,11 @@ deferral only when its source is `trigger_token` or `plex_webhook`. A re-check r
 
 ### Part C: quick actions (Q)
 
-- **Q-1** `RunScope` gains `Eids`, a set of AniDB episode ids; a scoped run with a non-empty `Eids` plans only the
+- **Q-1** `RunScope` gains `Eids`, a set of AniDB episode ids; a scoped run with a non-empty `Eids` lists and executes only the
   items whose episodes are in that set, and a scope with no `Eids` behaves as before.
 - **Q-2** `ReconcileWorker.RunScopedAsync` runs the worker for a given `RunScope` with the source `quick_action`,
-  always in apply mode, through the same job queue and run lock as other runs.
+  always in apply mode, under the same run turn as other runs but not through the job queue (no queue and no
+  coalescing).
 - **Q-3** The plugin exposes three public classes, `SyncSeriesWithPlexAction`, `SyncEpisodeWithPlexAction` and
   `SyncVideoWithPlexAction`, deriving from Shoko's `SeriesAction`, `EpisodeAction` and `VideoAction`. Their class
   names are permanent because action ids derive from the full type name and the plugin id.
@@ -115,8 +115,9 @@ deferral only when its source is `trigger_token` or `plex_webhook`. A re-check r
   `Eid`, a file to the `Eids` of its linked episodes; a target with no Shoko files, or whose files are in no Plex
   library, finishes the job and never throws. A target with no AniDB episode logs one Information line naming the kind
   and the id. A run that changes nothing (the episodes are already in sync, or not in the chosen Plex libraries)
-  logs one Information line naming the kind, the id, the episode count and the run id, plus the, possibly
-  empty, report, because Shoko's actions report by logging.
+  logs one Information line naming the kind, the id, the episode count and the run id. A run that applied and failed
+  nothing but only reported rows logs one Information line naming the kind, the id, the number of reported rows and
+  the run id. Both are there because Shoko's actions report by logging.
 - **Q-6** An action fails its job (throws `InvalidOperationException`, naming the run id) when the run does not end
   with the worker status `ok`, and throws `OperationCanceledException` when its token is cancelled; Shoko not being
   ready fails the job with the plain message "Shoko is still starting", as for the scheduled actions.
