@@ -107,6 +107,20 @@ public sealed class ShokoAdapterTests
     }
 
     [Fact]
+    public async Task TheSnapshotCountsMyListRowsAndDistinctMyListIds()
+    {
+        var mylist = Mylist(
+            new MylistEntry { MylistID = 900, FileID = 123, EpisodeID = 50 },
+            new MylistEntry { MylistID = 900, FileID = 123, EpisodeID = 51 },
+            new MylistEntry { MylistID = 901, FileID = 124, EpisodeID = 52 });
+
+        var snapshot = await Reader(mylist, new Mock<IVideoService>()).ReadAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, snapshot.MylistRows);
+        Assert.Equal(2, snapshot.MylistIds);
+    }
+
+    [Fact]
     public async Task MyListFailureBecomesShokoException()
     {
         var mylist = new Mock<IMylistService>();

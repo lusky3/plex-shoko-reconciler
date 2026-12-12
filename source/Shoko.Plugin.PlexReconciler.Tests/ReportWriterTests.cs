@@ -376,6 +376,30 @@ public sealed class ReportWriterTests : IDisposable
             File.ReadAllText(_tmp.File("m.json")));
     }
 
+    [Fact]
+    public void RunMetaRoundTripsTheMyListCounts()
+    {
+        var meta = new RunMeta("r", "plan", true, "ok", MylistRows: 52028, MylistIds: 51547);
+        ReportWriter.WriteRunMeta(meta, _tmp.File("m.json"));
+
+        Assert.Equal(meta, ReportWriter.LoadRunMeta(_tmp.File("m.json")));
+        Assert.Contains("\"mylist_ids\": 51547, \"mylist_rows\": 52028", File.ReadAllText(_tmp.File("m.json")));
+    }
+
+    [Fact]
+    public void AMetaFileWithoutTheMyListCountsReadsThemAsNull()
+    {
+        File.WriteAllText(_tmp.File("m.json"), "{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": \"ok\"}");
+
+        var meta = ReportWriter.LoadRunMeta(_tmp.File("m.json"));
+
+        Assert.Null(meta?.MylistRows);
+        Assert.Null(meta?.MylistIds);
+
+        ReportWriter.WriteRunMeta(new RunMeta("r", "plan", true, "ok"), _tmp.File("n.json"));
+        Assert.DoesNotContain("mylist", File.ReadAllText(_tmp.File("n.json")));
+    }
+
     [Theory]
     [InlineData("{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": \"ok\"}")]
     [InlineData("{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": \"ok\", \"source\": null}")]

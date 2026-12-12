@@ -122,7 +122,8 @@ public static class ReconcilePlanner
     /// Per-pass inputs of <see cref="PlanItem"/>. <see cref="WatchState"/>: snapshot + writes already applied
     /// (ledger); drives R1, which must only follow watches that really exist. <see cref="WatchStateWithPlanned"/>:
     /// additionally counts the SETs planned earlier in this same Plan() call; drives R2/R3, so a second file of an
-    /// episode is gated as a re-watch instead of getting its own R2.
+    /// episode is gated as a re-watch instead of getting its own R2. <see cref="UncertainEids"/>: episodes whose
+    /// AniDB watch state the snapshot cannot tell (computed once per plan over every Shoko file).
     /// </summary>
     private sealed record PlanContext(
         IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>> History,
@@ -131,7 +132,8 @@ public static class ReconcilePlanner
         WatchState WatchStateWithPlanned,
         R2bPolicy R2bPolicy,
         bool SnapshotFresh,
-        IReadOnlySet<string> R1Marked);
+        IReadOnlySet<string> R1Marked,
+        IReadOnlySet<int> UncertainEids);
 
     /// <param name="r1Marked">
     /// Rating keys the reconciler already marked played (R1); their lastViewedAt is never used as a date.
@@ -166,6 +168,7 @@ public static class ReconcilePlanner
         var watchState = new WatchState(mylist, pendingList);
         var marked = r1Marked ?? new HashSet<string>();
         var resolved = items.Select(item => (Item: item, Resolution: Resolve(item, matcher))).ToList();
+        var uncertainEids = UncertainEids(matcher.Files, mylist);
 
         PlanContext ContextWith(IEnumerable<PendingWatch> planned) => new(
             history,
@@ -174,7 +177,8 @@ public static class ReconcilePlanner
             new WatchState(mylist, pendingList, planned),
             r2bPolicy,
             snapshotFresh,
-            marked);
+            marked,
+            uncertainEids);
 
         return InReportOrder(PlanSettlingR2Conflicts(resolved, ContextWith, out passes));
     }
@@ -281,9 +285,41 @@ public static class ReconcilePlanner
         return new Resolution(matches, []);
     }
 
+    /// <summary>
+    /// The snapshot holds some, not all, of this multi-episode file's episode rows. Shoko's MyList cache keeps one
+    /// row per MyList id, so a file covering several episodes loses rows in cached reads until the next full fetch.
+    /// </summary>
+    private static bool SnapshotIncomplete(ShokoVideoEntry file, MyListIndex snapshot) =>
+        file.EpisodeIds.Count > 1
+        && snapshot.EidsForFid(file.AniDBFileId) is { Count: > 0 } anidbEids
+        && anidbEids.IsProperSubsetOf(file.EpisodeIds);
+
+    /// <summary>
+    /// Every episode of a multi-episode Shoko file the snapshot only partly holds (see
+    /// <see cref="SnapshotIncomplete"/>). Their watch state on AniDB is unknown: a dropped row may be the only
+    /// watched one. Empty when the snapshot holds every row (a full read).
+    /// </summary>
+    internal static IReadOnlySet<int> UncertainEids(IEnumerable<ShokoVideoEntry> files, MyListIndex snapshot)
+    {
+        HashSet<int>? result = null;
+        foreach (var file in files)
+        {
+            if (!SnapshotIncomplete(file, snapshot))
+                continue;
+            result ??= [];
+            result.UnionWith(file.EpisodeIds);
+        }
+        return result ?? (IReadOnlySet<int>)FrozenSet<int>.Empty;
+    }
+
+    /// <summary>
+    /// AniDB and Shoko link the file to different episodes. A snapshot that holds only some of Shoko's episodes is
+    /// not a disagreement (see <see cref="SnapshotIncomplete"/>); one that holds more than Shoko's is.
+    /// </summary>
     private static bool EidMismatch(ShokoVideoEntry file, MyListIndex snapshot) =>
         snapshot.EidsForFid(file.AniDBFileId) is { Count: > 0 } anidbEids
-        && !anidbEids.SetEquals(file.EpisodeIds);
+        && !anidbEids.SetEquals(file.EpisodeIds)
+        && !SnapshotIncomplete(file, snapshot);
 
     private static List<ReconcileAction> PlanR1(string ratingKey, EquatableArray<int> eids, WatchState watchState)
     {
@@ -416,6 +452,14 @@ public static class ReconcilePlanner
         var mismatched = files.Where(f => EidMismatch(f, ctx.Snapshot)).DistinctBy(f => f.VideoId).ToList();
         if (mismatched.Count > 0)
             return mismatched.Select(f => Report(Rule.R4, Reasons.EidMismatch, ratingKey, f)).ToList();
+        // The snapshot dropped episode rows of a multi-episode file these episodes belong to (this file or another
+        // one), so whether AniDB has them watched is unknown: report, never write, not even the Plex-only R1
+        var uncertain = files
+            .Where(f => f.EpisodeIds.Any(ctx.UncertainEids.Contains))
+            .DistinctBy(f => f.VideoId)
+            .ToList();
+        if (uncertain.Count > 0)
+            return uncertain.Select(f => Report(Rule.R4, Reasons.SnapshotIncompleteMultiEpisode, ratingKey, f)).ToList();
         // Unwatched means never played: viewCount 0 with a history play is an item the user un-marked, which R1 must
         // not mark again and whose play still counts for R2/R3.
         var neverPlayed = item.ViewCount == 0 && ctx.History.GetValueOrDefault(ratingKey) is not { Count: > 0 };

@@ -281,6 +281,10 @@ public class ReportWriter
         };
         if (meta.Source is not null)
             data["source"] = meta.Source;
+        if (meta.MylistRows is { } rows)
+            data["mylist_rows"] = rows;
+        if (meta.MylistIds is { } ids)
+            data["mylist_ids"] = ids;
         CreateParent(path);
         File.WriteAllText(path, PythonJson.Dumps(data) + "\n", Utf8);
     }
@@ -319,13 +323,17 @@ public class ReportWriter
             }
             // Added later and informational: a file without a usable source is still a meta file.
             var source = root.TryGetProperty("source", out var so) && so.ValueKind == JsonValueKind.String ? so.GetString() : null;
-            return new RunMeta(runId, mode, full.Value, s.GetString()!, rules, fileId, source);
+            return new RunMeta(runId, mode, full.Value, s.GetString()!, rules, fileId, source, OptionalCount(root, "mylist_rows"), OptionalCount(root, "mylist_ids"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             return null;
         }
     }
+
+    /// <summary>A non-negative whole number property, or null when it is absent or not one (added later, informational).</summary>
+    private static int? OptionalCount(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var n) && n >= 0 ? n : null;
 
     // ---- pruning ---------------------------------------------------------------------------------------------
 

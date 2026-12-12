@@ -39,8 +39,12 @@ public sealed class PathMatcher
     private readonly Dictionary<string, Dictionary<int, Located>> _exact = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<int, Located>> _byKey = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Every Shoko file the matcher was built from, whether or not a Plex item matches it.</summary>
+    internal IReadOnlyList<ShokoVideoEntry> Files { get; }
+
     public PathMatcher(IEnumerable<ShokoVideoEntry> files, IEnumerable<PathMapEntry> pathMap)
     {
+        Files = files.ToList();
         // longest Plex prefix first (stable, so equal lengths keep their configured order); a missing rule, or one
         // without a prefix on either side, maps nothing
         _map = (pathMap ?? [])
@@ -48,7 +52,7 @@ public sealed class PathMatcher
             .Select(m => (Plex: PrefixKey(m.PlexPrefix), Shoko: PrefixKey(m.ShokoPrefix)))
             .OrderByDescending(m => m.Plex.Length)
             .ToList();
-        foreach (var file in files)
+        foreach (var file in Files)
         {
             foreach (var path in file.AbsolutePaths)
             {

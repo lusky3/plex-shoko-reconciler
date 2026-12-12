@@ -430,6 +430,19 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task RunDetailShowsHowManyMyListRowsAndListsWereReadOnlyWhenRecorded()
+    {
+        _reports.Publish(new RunMeta(RunA, "plan", true, "ok", MylistRows: 52028, MylistIds: 51547), []);
+        _reports.Publish(new RunMeta(RunB, "plan", true, "ok"), []);
+
+        var recorded = await Get($"/pxar/runs/{RunA}");
+        var older = await Get($"/pxar/runs/{RunB}");
+
+        Assert.Contains("MyList read: 52028 rows, 51547 lists", recorded);
+        Assert.DoesNotContain("MyList read:", older);
+    }
+
+    [Fact]
     public async Task RunDetailLeadsWithTitleAndPathAndSaysWhatEachRowDoes()
     {
         Publish(RunA, true, "ok",
