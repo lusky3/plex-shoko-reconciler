@@ -10,11 +10,15 @@ public sealed class MyListIndex
     private readonly Dictionary<int, List<DateTimeOffset>> _views = [];
     private readonly Dictionary<int, HashSet<int>> _fidEids = [];
     private readonly Dictionary<int, MyListFileState> _fileStates = [];
+    private readonly HashSet<ulong> _mylistIds = [];
 
     public MyListIndex(IEnumerable<MyListSnapshotEntry> entries)
     {
         foreach (var entry in entries)
         {
+            RowCount++;
+            if (entry.MylistId is { } mylistId and not 0)
+                _mylistIds.Add(mylistId);
             if (entry.Fid is { } fid and not 0)
             {
                 _allFids.Add(fid);
@@ -36,6 +40,12 @@ public sealed class MyListIndex
             }
         }
     }
+
+    /// <summary>How many MyList rows the index was built from.</summary>
+    public int RowCount { get; }
+
+    /// <summary>How many distinct MyList ids those rows had (rows without an id are not counted).</summary>
+    public int MylistIdCount => _mylistIds.Count;
 
     private static TValue GetOrAdd<TValue>(Dictionary<int, TValue> map, int key) where TValue : new()
     {

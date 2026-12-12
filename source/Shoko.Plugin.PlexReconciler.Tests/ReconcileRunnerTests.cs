@@ -616,6 +616,32 @@ public sealed class ReconcileRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task TheRunMetaRecordsHowManyMyListRowsAndListsTheRunRead()
+    {
+        // One MyList id covering two episodes comes back as two rows: a full read has more rows than lists.
+        _h.Shoko.MyList.Add(new MyListSnapshotEntry(1001, 51, 1, null, "HDD", MylistId: 900));
+        _h.Shoko.MyList.Add(new MyListSnapshotEntry(1001, 52, 1, null, "HDD", MylistId: 900));
+        _h.Shoko.MyList.Add(new MyListSnapshotEntry(1002, 53, 1, null, "HDD", MylistId: 901));
+
+        var result = await _h.Run(apply: false);
+
+        var meta = RunnerHarness.Meta(result);
+        Assert.Equal(3, meta?.MylistRows);
+        Assert.Equal(2, meta?.MylistIds);
+    }
+
+    [Fact]
+    public async Task ARunWithoutASnapshotRecordsNoMyListCounts()
+    {
+        _h.Shoko.Unavailable = true;
+
+        var result = await _h.Run();
+
+        Assert.Null(RunnerHarness.Meta(result)?.MylistRows);
+        Assert.Null(RunnerHarness.Meta(result)?.MylistIds);
+    }
+
+    [Fact]
     public async Task ARunWithoutASnapshotStillRecordsItsSource()
     {
         _h.Shoko.Unavailable = true;
