@@ -540,6 +540,13 @@ public sealed class ReconcileWorker(
     public Task<RunResult> RunAndRecordAsync(bool apply, RunScope scope, string? source, CancellationToken ct) =>
         RunAndRecordCoreAsync(apply, scope, source, logNotReady: true, ct);
 
+    /// <summary>
+    /// An apply run limited to the actions that touch these AniDB episodes (a quick action in Shoko). It is the same
+    /// run as any other, so it waits for its turn and is recorded and reported the same way.
+    /// </summary>
+    public Task<RunResult> RunScopedAsync(IReadOnlySet<int> eids, string source, CancellationToken ct) =>
+        RunAndRecordAsync(apply: true, new RunScope(Eids: eids), source, ct);
+
     /// <param name="logNotReady">Whether a not-ready run logs here; the queue's retry loop logs its own line instead.</param>
     private async Task<RunResult> RunAndRecordCoreAsync(bool apply, RunScope scope, string? source, bool logNotReady, CancellationToken ct)
     {
@@ -548,7 +555,7 @@ public sealed class ReconcileWorker(
         try
         {
             // An unfiltered full apply run also tells which waiting keys Plex has played meanwhile.
-            if (apply && scope is { RatingKeys: null, Rules: null, FileId: null } && Rechecks.Count > 0)
+            if (apply && scope is { RatingKeys: null, Rules: null, FileId: null, Eids: null } && Rechecks.Count > 0)
                 scope = scope with { PendingRechecks = new HashSet<string>(Rechecks.PendingKeys(), StringComparer.Ordinal) };
             Update(s => s with { RunStartedAt = _clock.GetUtcNow(), ActiveApply = apply, ActiveSource = source });
             RunResult result;

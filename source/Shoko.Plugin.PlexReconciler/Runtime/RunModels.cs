@@ -19,19 +19,26 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// A full run only: the rating keys waiting for a re-check. The run returns those it still finds unplayed in
 /// <see cref="RunResult.UnplayedRequested"/>, so the worker can drop the others. It changes nothing else.
 /// </param>
+/// <param name="Eids">
+/// A quick action: only the actions whose AniDB episode ids (<see cref="ReconcileAction.Eids"/>) intersect this set are
+/// listed and executed (<c>null</c>: all). A report-only row with no episode ids is not listed under this scope. An
+/// empty set matches nothing. It combines with the other conditions; all of them must hold.
+/// </param>
 public sealed record RunScope(
     IReadOnlySet<Rule>? Rules = null,
     int? FileId = null,
     IReadOnlySet<string>? RatingKeys = null,
     IReadOnlyDictionary<string, int>? RecheckAttempts = null,
-    IReadOnlySet<string>? PendingRechecks = null)
+    IReadOnlySet<string>? PendingRechecks = null,
+    IReadOnlySet<int>? Eids = null)
 {
     public static readonly RunScope Full = new();
 
     public bool Lists(ReconcileAction action) =>
-        RatingKeys is null
-        || action.RatingKey is { } key && RatingKeys.Contains(key)
-        || action.SourceRatingKeys.Any(RatingKeys.Contains);
+        (RatingKeys is null
+            || action.RatingKey is { } key && RatingKeys.Contains(key)
+            || action.SourceRatingKeys.Any(RatingKeys.Contains))
+        && (Eids is null || action.Eids.Any(Eids.Contains));
 
     public bool Executes(ReconcileAction action) =>
         Lists(action)

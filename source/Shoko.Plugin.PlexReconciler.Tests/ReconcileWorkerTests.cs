@@ -650,6 +650,36 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task ARunScopedToEpisodesAppliesOnlyThoseEpisodesAndRecordsTheQuickActionSource()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        _h.NewWatch(2, 1002, 52, "rk2");
+        var worker = Worker();
+
+        var result = await worker.RunScopedAsync(new HashSet<int> { 52 }, RunSources.QuickAction, Ct);
+
+        Assert.Equal([2], _h.Shoko.Writes.Select(w => w.FileId));
+        var meta = Meta(result)!;
+        Assert.Equal("quick_action", meta.Source);
+        Assert.Equal("apply", meta.Mode);
+        Assert.False(meta.Full);
+        Assert.Same(result, worker.LastRun);
+    }
+
+    [Fact]
+    public async Task ARunScopedToEpisodesDoesNotTakePartInTheRecheckBookkeeping()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        var worker = Worker();
+
+        var result = await worker.RunScopedAsync(new HashSet<int> { 99 }, RunSources.QuickAction, Ct);
+
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Empty(result.UnplayedRequested);
+        Assert.False(Meta(result)!.Full);
+    }
+
+    [Fact]
     public async Task ADirectNotReadyRunLogsOnceAndWaits()
     {
         _h.NewWatch();

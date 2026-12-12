@@ -102,6 +102,7 @@ public static class PxarLabels
         [RunSources.ShokoEvent] = "Shoko watch event",
         [RunSources.ScheduledAction] = "Shoko scheduled action",
         [RunSources.Recheck] = "re-check of a trigger",
+        [RunSources.QuickAction] = "Shoko quick action",
     };
 
     /// <summary>The label of a status wire value; <c>null</c> for one this version does not know.</summary>
