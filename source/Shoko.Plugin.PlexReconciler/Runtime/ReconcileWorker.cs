@@ -231,7 +231,8 @@ public sealed class ReconcileWorker(
     {
         if (!apply)
             return;
-        var recheck = source == RunSources.Recheck;
+        var role = RecheckSchedule.RoleOf(apply, scope, source);
+        var recheck = role == RecheckRole.Recheck;
         if (result is null || result.Snapshot == SnapshotState.Unavailable)
         {
             // The run saw nothing: a re-check used one of its attempts, a first trigger starts nothing.
@@ -246,7 +247,7 @@ public sealed class ReconcileWorker(
 
         if ((scope.RatingKeys ?? scope.PendingRechecks) is not { } requested)
             return;
-        var first = scope.RatingKeys is not null && source is RunSources.TriggerToken or RunSources.PlexWebhook;
+        var first = role == RecheckRole.First;
         var unplayed = result.UnplayedRequested.ToHashSet(StringComparer.Ordinal);
         foreach (var key in requested)
         {
@@ -281,8 +282,9 @@ public sealed class ReconcileWorker(
             case RecheckOutcome.Pending:
                 Interlocked.Exchange(ref _refusalLogged, 0);
                 logger.LogDebug(
-                    "Plex has not played rating key {RatingKey} yet; it is checked again in {Seconds} s",
+                    "deferred: item {RatingKey} not played in Plex yet (attempt 1/{Max}); checked again in {Seconds} s",
                     key,
+                    RecheckSchedule.Delays.Count,
                     (int)RecheckSchedule.Delays[0].TotalSeconds);
                 break;
             case RecheckOutcome.Refused when Interlocked.Exchange(ref _refusalLogged, 1) == 0:
@@ -296,11 +298,20 @@ public sealed class ReconcileWorker(
 
     private void Missed(string key)
     {
-        if (Rechecks.Miss(key) == RecheckOutcome.GaveUp)
+        var outcome = Rechecks.Miss(key);
+        if (outcome == RecheckOutcome.GaveUp)
         {
             logger.LogInformation(
-                "Plex still has rating key {RatingKey} unplayed after {Attempts} re-checks; gave up, the next poll picks up a later play",
+                "gave up: item {RatingKey} still not played after {Attempts} checks; the next poll picks up a later play",
                 key,
+                RecheckSchedule.Delays.Count);
+        }
+        else if (outcome == RecheckOutcome.Pending && Rechecks.Attempt(key) is { } done)
+        {
+            logger.LogDebug(
+                "deferred: item {RatingKey} not played in Plex yet (attempt {Attempt}/{Max})",
+                key,
+                done + 1,
                 RecheckSchedule.Delays.Count);
         }
     }

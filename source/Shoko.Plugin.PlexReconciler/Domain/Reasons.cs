@@ -21,6 +21,12 @@ public static class Reasons
     /// keeps one row per MyList id), so its watch state is not known.
     /// </summary>
     public const string SnapshotIncompleteMultiEpisode = "snapshot_incomplete_multi_episode";
+
+    /// <summary>A webhook or token trigger named an item Plex has not recorded as played yet; another re-check follows.</summary>
+    public const string DeferredNotPlayedYet = "deferred_not_played_yet";
+
+    /// <summary>The third re-check also found the item unplayed in Plex; no more follow.</summary>
+    public const string RecheckGaveUp = "recheck_gave_up";
     public const string MultiVersion = "multi_version";
     public const string NotInSnapshot = "not_in_snapshot";
     public const string PartialEpisode = "partial_episode";

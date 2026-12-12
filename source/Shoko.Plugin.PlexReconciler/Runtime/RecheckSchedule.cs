@@ -1,3 +1,5 @@
+using Shoko.Plugin.PlexReconciler.Domain;
+
 namespace Shoko.Plugin.PlexReconciler.Runtime;
 
 /// <summary>What <see cref="RecheckSchedule"/> did with a key.</summary>
@@ -22,6 +24,19 @@ public enum RecheckOutcome
     NotPending,
 }
 
+/// <summary>What a run does about the re-check of the keys it was asked for.</summary>
+public enum RecheckRole
+{
+    /// <summary>Nothing: the run neither starts a re-check nor continues one.</summary>
+    None,
+
+    /// <summary>A webhook or token trigger: an unplayed key starts waiting for its first re-check.</summary>
+    First,
+
+    /// <summary>A re-check run: an unplayed key moves on to its next attempt, or is given up.</summary>
+    Recheck,
+}
+
 /// <summary>
 /// The rating keys a webhook or token trigger named that Plex had not played yet, each waiting for its next
 /// re-check. A key is re-checked after <see cref="Delays"/> (60 s, then 120 s, then 300 s) and then given up. It is
@@ -33,6 +48,21 @@ public sealed class RecheckSchedule(TimeProvider clock)
     /// <summary>How long a key waits before its first, second and third re-check.</summary>
     public static IReadOnlyList<TimeSpan> Delays { get; } =
         [TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(300)];
+
+    /// <summary>
+    /// The one rule for whether a run takes part in deferral, shared by the worker (which schedules) and the runner
+    /// (which reports): only an apply run, and only a re-check or a scoped <c>trigger_token</c> / <c>plex_webhook</c> run.
+    /// </summary>
+    public static RecheckRole RoleOf(bool apply, RunScope scope, string? source)
+    {
+        if (!apply)
+            return RecheckRole.None;
+        if (source == RunSources.Recheck)
+            return RecheckRole.Recheck;
+        return scope.RatingKeys is not null && source is RunSources.TriggerToken or RunSources.PlexWebhook
+            ? RecheckRole.First
+            : RecheckRole.None;
+    }
 
     /// <summary>Most keys that wait at once. Webhook callers feed the schedule, so it must not grow without limit.</summary>
     public const int MaxPending = 200;

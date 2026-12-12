@@ -1234,6 +1234,9 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Equal(0, worker.Rechecks.Count);
         Assert.Equal([RunSources.TriggerToken, RunSources.Recheck, RunSources.Recheck, RunSources.Recheck], _runSources);
         Assert.Single(_log.Entries, e => e.Message.Contains("gave up", StringComparison.Ordinal) && e.Message.Contains("rk1", StringComparison.Ordinal));
+        foreach (var n in new[] { 1, 2, 3 })
+            Assert.Single(_log.Entries, e => e.Message.Contains("deferred", StringComparison.Ordinal) && e.Message.Contains($"(attempt {n}/3)", StringComparison.Ordinal));
+        Assert.DoesNotContain(_log.Entries, e => e.Message.Contains("attempt 4/3", StringComparison.Ordinal));
 
         _time.Advance(TimeSpan.FromHours(1));
         Assert.Equal(4, _runSources.Count);

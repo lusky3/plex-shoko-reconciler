@@ -91,11 +91,12 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var (actions, unplayed) = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
+        var (actions, unplayed, titles) = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, ledger, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct,
             HoldBackReason(written), plexServerChanged);
         var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
+        outcomes.AddRange(DeferralRows(RecheckSchedule.RoleOf(apply, scope, source), scope, unplayed, titles));
         var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
         var meta = Meta(runId, apply, scope, state, source) with
         {
@@ -196,7 +197,7 @@ public sealed class ReconcileRunner(
     /// Every action a full run would plan, cut down to the ones the scope lists, and the requested keys Plex has not
     /// played (<see cref="RunResult.UnplayedRequested"/>).
     /// </summary>
-    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed)> PlanAsync(
+    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items)> PlanAsync(
         ReconcileRules rules, ShokoSnapshot snapshot, LedgerState written, RunScope scope, CancellationToken ct)
     {
         var (items, history) = await FetchPlexAsync(rules, ct).ConfigureAwait(false);
@@ -209,7 +210,51 @@ public sealed class ReconcileRunner(
             snapshot.Fresh,
             written.R1Marked,
             written.AppliedSets).Where(scope.Lists).ToList();
-        return (listed, UnplayedRequested(scope.RatingKeys ?? scope.PendingRechecks, items, history, listed));
+        var byKey = new Dictionary<string, PlexItem>(StringComparer.Ordinal);
+        foreach (var item in items)
+            byKey.TryAdd(item.RatingKey, item);
+        return (listed, UnplayedRequested(scope.RatingKeys ?? scope.PendingRechecks, items, history, listed), byKey);
+    }
+
+    /// <summary>
+    /// One report-only R4 row per unplayed requested key of a run that takes part in deferral, so a trigger that did
+    /// nothing yet is not an empty report. The attempt is the first run (1/3) or the re-check number plus one; the
+    /// third re-check gives up. A re-check key that no longer waits has no attempt number and gets no row. Never a write.
+    /// </summary>
+    private static IEnumerable<Outcome> DeferralRows(
+        RecheckRole role, RunScope scope, IReadOnlyList<string> unplayed, IReadOnlyDictionary<string, PlexItem> items)
+    {
+        if (role == RecheckRole.None)
+            yield break;
+        foreach (var key in unplayed)
+        {
+            int attempt;
+            if (role == RecheckRole.First)
+                attempt = 1;
+            else if (scope.RecheckAttempts is { } attempts && attempts.TryGetValue(key, out var recheck))
+                attempt = recheck + 1;
+            else
+                continue;
+            var last = attempt > RecheckSchedule.Delays.Count;
+            var item = items[key];
+            var action = new ReconcileAction(
+                ActionKind.Report,
+                Rule.R4,
+                key,
+                null,
+                null,
+                EquatableArray<int>.Empty,
+                null,
+                last ? Reasons.RecheckGaveUp : Reasons.DeferredNotPlayedYet,
+                Title: item.Title,
+                Path: item.Paths.FirstOrDefault());
+            yield return new Outcome(
+                action,
+                Status.Reported,
+                last
+                    ? FormattableString.Invariant($"after {RecheckSchedule.Delays.Count} re-checks")
+                    : FormattableString.Invariant($"attempt {attempt}/{RecheckSchedule.Delays.Count}"));
+        }
     }
 
     /// <summary>

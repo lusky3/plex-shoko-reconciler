@@ -930,4 +930,103 @@ public sealed class ReconcileRunnerTests : IDisposable
             RatingKeys: new HashSet<string> { "rk1" }, RecheckAttempts: new Dictionary<string, int> { ["rk1"] = 2 });
         Assert.Equal(2, scope.RecheckAttempts!["rk1"]);
     }
+
+    // ---- deferral rows (D-2) --------------------------------------------------------------------------------------
+
+    private void OneUnplayedItem()
+    {
+        _h.Shoko.MyList.Add(Ml(1001, 51));
+        _h.AddFile(1, 1001, 51, "/shoko/a/e1.mkv");
+        _h.AddItem("rk1", "/plex/a/e1.mkv", title: "Show S01E01 Pilot");
+    }
+
+    private static RunScope Keys(params string[] keys) => new(RatingKeys: keys.ToHashSet(StringComparer.Ordinal));
+
+    private static RunScope Attempt(string key, int attempt) =>
+        new(RatingKeys: new HashSet<string> { key }, RecheckAttempts: new Dictionary<string, int> { [key] = attempt });
+
+    private static Dictionary<string, string> Only(RunResult result) => Assert.Single(Rows(result));
+
+    [Theory]
+    [InlineData(RunSources.PlexWebhook)]
+    [InlineData(RunSources.TriggerToken)]
+    public async Task AFirstTriggerForAnUnplayedItemListsOneDeferredRowForAttemptOne(string source)
+    {
+        OneUnplayedItem();
+        var result = await _h.Run(scope: Keys("rk1"), source: source);
+
+        var row = Only(result);
+        Assert.Equal(("R4", "reported", "rk1", "deferred_not_played_yet", "attempt 1/3", "Show S01E01 Pilot"),
+            (row["rule"], row["status"], row["rating_key"], row["reason"], row["detail"], row["title"]));
+        Assert.Equal("report", row["kind"]);
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.False(result.Counts.ContainsKey("failed"));
+        Assert.Equal(1, result.Counts["reported"]);
+    }
+
+    [Theory]
+    [InlineData(1, "deferred_not_played_yet", "attempt 2/3")]
+    [InlineData(2, "deferred_not_played_yet", "attempt 3/3")]
+    [InlineData(3, "recheck_gave_up", "after 3 re-checks")]
+    public async Task ARecheckListsTheNextAttemptOrGivesUp(int attempt, string reason, string detail)
+    {
+        OneUnplayedItem();
+        var result = await _h.Run(scope: Attempt("rk1", attempt), source: RunSources.Recheck);
+
+        var row = Only(result);
+        Assert.Equal(("R4", "reported", "rk1", reason, detail), (row["rule"], row["status"], row["rating_key"], row["reason"], row["detail"]));
+        Assert.Empty(_h.Shoko.Writes);
+    }
+
+    [Fact]
+    public async Task APlayedItemListsNoDeferralRow()
+    {
+        _h.NewWatch(2, 1002, 52, "rk2");
+        var result = await _h.Run(scope: Keys("rk2"), source: RunSources.PlexWebhook);
+        Assert.DoesNotContain(Rows(result), r => r["reason"] is "deferred_not_played_yet" or "recheck_gave_up");
+    }
+
+    [Theory]
+    [InlineData(RunSources.PlexWebhook)]
+    [InlineData(RunSources.Recheck)]
+    public async Task ADryRunListsNoDeferralRow(string source)
+    {
+        OneUnplayedItem();
+        var result = await _h.Run(apply: false, scope: Attempt("rk1", 1), source: source);
+        Assert.Empty(Rows(result));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(RunSources.Poll)]
+    [InlineData("quick_action")]
+    public async Task AFullRunOrAnotherSourceListsNoDeferralRow(string? source)
+    {
+        OneUnplayedItem();
+        Assert.Empty(Rows(await _h.Run(source: source)));
+        Assert.Empty(Rows(await _h.Run(scope: Keys("rk1"), source: source)));
+        var pending = RunScope.Full with { PendingRechecks = new HashSet<string> { "rk1" } };
+        Assert.Empty(Rows(await _h.Run(scope: pending, source: source)));
+    }
+
+    [Fact]
+    public async Task ADeferralRowIsCountedAsAReasonAndExportedInTheCsv()
+    {
+        OneUnplayedItem();
+        var result = await _h.Run(scope: Keys("rk1"), source: RunSources.PlexWebhook);
+
+        var reader = new ReportReader(new ReportWriter(_h.ReportsPath));
+        var summary = Assert.IsType<RunSummary>(reader.Summary(result.RunId));
+        Assert.Equal(1, summary.Reasons[("R4", "deferred_not_played_yet")]);
+        Assert.Equal(1, summary.Counts["reported"]);
+        Assert.Contains("deferred_not_played_yet", ReportReader.ToCsv(reader.Rows(result.RunId)!));
+    }
+
+    [Fact]
+    public async Task ADeferralRowIsNotAddedTwiceForOneKey()
+    {
+        OneUnplayedItem();
+        var result = await _h.Run(scope: Keys("rk1", "rk1"), source: RunSources.PlexWebhook);
+        Assert.Single(Rows(result));
+    }
 }
