@@ -57,9 +57,9 @@ Shoko can list an action on a series, an episode and a file. The plugin adds one
 - It runs the normal comparison, but only acts on the AniDB episodes of that series, episode or file. A series covers all its episodes, an episode covers itself, and a file covers the episodes it is linked to.
 - It is for Shoko admins only and always applies: there is no preview and no confirmation prompt. For a preview, use "Preview Plex and AniDB changes" (see above). There is no action on a group.
 - It appears wherever Shoko lists actions for those entities. This has not been confirmed in Shoko's web UI yet; if you don't see it there, please report it.
-- Planning covers every Plex item whatever the scope, so a quick action costs about as much as one normal run. Only the writes are narrowed.
+- Planning covers every Plex item whatever the scope, so a quick action costs about as much as one normal run. Only what is listed and written is narrowed.
 - The run is recorded on the Runs page with the source `quick_action`, and a quick action waits its turn behind a run in progress like any other run.
-- When it has nothing to change (the episodes are already in sync, or they are not in the chosen Plex libraries), it logs one Information line in Shoko's log that names the kind, the id and the run id. A series, episode or file with no AniDB episode logs one line too and starts no run. A run that fails (for example because Plex is unreachable) fails the job in Shoko's queue with the run id in its message.
+- When it has nothing to change (the episodes are already in sync, or they are not in the chosen Plex libraries), it logs one Information line in Shoko's log that names the kind, the id and the run id. A series, episode or file with no AniDB episode logs one line too and starts no run. A run that ends not cleanly (a failed write, an unreadable ledger row, an unavailable MyList) fails the job in Shoko's queue with the run id in its message; other failures, such as a Plex read error, surface the underlying error without a run id.
 
 ## Settings
 
@@ -232,7 +232,7 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
 
 ## Known limitation: the MyList cache
 
-Shoko's MyList cache keeps one row per MyList id, so a file that covers several episodes loses a row in cached reads. About once a day, when the cache has expired, the first read refetches from AniDB and returns every row. The counts of that run, and some of its rows, therefore differ from the runs before and after it: `mylist_rows` is higher than `mylist_ids` on the run that refetched, and equal on the others.
+Shoko's MyList cache keeps one row per MyList id, so a file that covers several episodes loses a row in cached reads. About once a day, when the cache has expired, the first read refetches from AniDB and returns every row. The counts of that run, and some of its rows, therefore differ from the runs before and after it: `mylist_rows` is higher than `mylist_ids` on the run that refetched, and equal on the others (rows that carry no MyList id are left out of the id count, so the two can differ for those).
 
 The plugin used to take a cached read at face value, which gave false `eid_mismatch` rows and could plan a wrong R2 write for an episode whose only watched row was dropped. It now notices a multi-episode file that has more episodes in Shoko than in the MyList, reports `snapshot_incomplete_multi_episode` for the affected items and writes nothing for them. The report names the file; the next refetch gives the real answer.
 
