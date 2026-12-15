@@ -160,15 +160,22 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShok
     /// <summary>The token each generic-entry sync was given.</summary>
     public List<CancellationToken> SyncTokens { get; } = [];
     public string SyncResult { get; set; } = Reasons.AnidbGenericQueued;
+
+    /// <summary>When not empty, the answers of the next generic-entry syncs in order; then <see cref="SyncResult"/> again.</summary>
+    public Queue<string> SyncResults { get; } = new();
+
+    /// <summary>Whether each generic-entry sync was allowed to wait and retry on a busy Shoko.</summary>
+    public List<bool> SyncRetries { get; } = [];
     public bool ThrowOnSync { get; set; }
 
-    public Task<string> SyncAsync(int videoId, CancellationToken cancellationToken)
+    public Task<string> SyncAsync(int videoId, CancellationToken cancellationToken, bool retryWhenBusy = true)
     {
         Syncs.Add(videoId);
+        SyncRetries.Add(retryWhenBusy);
         SyncTokens.Add(cancellationToken);
         if (ThrowOnSync)
             throw new InvalidOperationException("sync blew up");
-        return Task.FromResult(SyncResult);
+        return Task.FromResult(SyncResults.TryDequeue(out var next) ? next : SyncResult);
     }
 
     public Task<ShokoSnapshot> ReadAsync(CancellationToken ct)

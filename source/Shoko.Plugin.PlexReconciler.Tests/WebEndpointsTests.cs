@@ -47,7 +47,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         _runner = new ReconcileRunner(
             _h.Plex, _h.Shoko, _h.Shoko, _h.Shoko, _h.Ledger, reports, _settings, new FixedTime(RunnerHarness.Now),
             NullLogger<ReconcileRunner>.Instance);
-        _worker = new ReconcileWorker(_runner, _settings, NullLogger<ReconcileWorker>.Instance);
+        _worker = new ReconcileWorker(_runner, _settings, NullLogger<ReconcileWorker>.Instance, _h.Plex);
 
         _app = PxarTestHost.Start(
             services =>

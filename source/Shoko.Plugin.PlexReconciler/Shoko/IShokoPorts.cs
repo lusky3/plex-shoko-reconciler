@@ -51,6 +51,10 @@ public interface IShokoWatchWriter
 /// </summary>
 public interface IShokoGenericSync
 {
+    /// <param name="retryWhenBusy">
+    /// Whether to wait and ask again when another MyList sync holds Shoko's lock. False asks once: the caller already
+    /// saw a busy answer in this run and must not make every further file wait in turn.
+    /// </param>
     /// <returns>One of the <c>anidb_*</c> detail values of <see cref="Reasons"/>.</returns>
-    Task<string> SyncAsync(int videoId, CancellationToken cancellationToken);
+    Task<string> SyncAsync(int videoId, CancellationToken cancellationToken, bool retryWhenBusy = true);
 }

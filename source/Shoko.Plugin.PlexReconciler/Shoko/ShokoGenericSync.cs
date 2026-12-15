@@ -24,6 +24,15 @@ public sealed class ShokoGenericSync(
     ILogger<ShokoGenericSync> logger) : IShokoGenericSync
 {
     private const int Attempts = 3;
+
+    /// <summary>
+    /// The properties of the running Shoko's sync types this plugin version does not know (see
+    /// <see cref="ShokoSyncShape"/>). With any, nothing is asked of Shoko: the sync is off until the plugin knows them.
+    /// </summary>
+    internal IReadOnlyList<string> UnknownShape { get; init; } = ShokoSyncShape.Unknown;
+
+    /// <summary>1 once the unknown properties were logged: the reason is the same for every file.</summary>
+    private int _shapeWarned;
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
 
     private static readonly MylistSyncOptions PlanOptions = new()
@@ -39,13 +48,23 @@ public sealed class ShokoGenericSync(
         DeleteType = MylistDeleteType.DeleteLocalOnly,
     };
 
-    public async Task<string> SyncAsync(int videoId, CancellationToken cancellationToken)
+    public async Task<string> SyncAsync(int videoId, CancellationToken cancellationToken, bool retryWhenBusy = true)
     {
         try
         {
             var (video, user) = ShokoWatchWriter.Resolve(videos, users, settings, videoId);
             if (!user.IsAnidbUser)
                 return Reasons.AnidbNotAnidbUser;
+            if (UnknownShape.Count > 0)
+            {
+                if (Interlocked.Exchange(ref _shapeWarned, 1) == 0)
+                {
+                    logger.LogWarning(
+                        "AniDB generic-entry sync is off: this Shoko's MyList sync types have properties this plugin version does not know ({Properties}). Watch dates are still written to Shoko; update the plugin to sync manual links to AniDB again",
+                        string.Join(", ", UnknownShape));
+                }
+                return Reasons.AnidbSyncFailed;
+            }
 
             var episodes = video.Episodes;
             var anidbEpisodeIds = video.CrossReferences
@@ -55,7 +74,8 @@ public sealed class ShokoGenericSync(
             if (episodes.Count == 0 || anidbEpisodeIds.Count == 0)
                 return Reasons.AnidbNothingPlanned;
 
-            for (var attempt = 1; attempt <= Attempts; attempt++)
+            var attempts = retryWhenBusy ? Attempts : 1;
+            for (var attempt = 1; attempt <= attempts; attempt++)
             {
                 if (attempt > 1)
                     await Task.Delay(RetryDelay, time, cancellationToken).ConfigureAwait(false);

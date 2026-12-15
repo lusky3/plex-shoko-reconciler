@@ -475,7 +475,16 @@ public sealed class ReconcileRunner(
                 ? await MarkPlayedAsync(action).ConfigureAwait(false)
                 : await SetWatchedAsync(action).ConfigureAwait(false);
             if (outcome.Status == Status.Skipped)
-                return outcome; // nothing was written: no cap use, no ledger row
+            {
+                // Nothing was written: no ledger row, and no cap use, except for the AniDB sync of a manual link
+                // that Shoko already has watched. Every use of the cap is in this method.
+                if (action.ManualLink && outcome.Detail == Reasons.ShokoAlreadyWatched
+                    && await ResyncAlreadyWatchedAsync(action.FileId!.Value).ConfigureAwait(false))
+                {
+                    budget--;
+                }
+                return outcome;
+            }
             // A file that fails the re-check was never sent to Shoko, so it does not use the cap. Every other
             // failure does: the cap then also bounds the failures of one run while Shoko or Plex is down.
             if (outcome.Detail == Reasons.ShokoChanged)
@@ -526,22 +535,7 @@ public sealed class ReconcileRunner(
                     return new Outcome(action, Status.Skipped, Reasons.Shutdown);
                 stats = watches.ReadStats(fileId);
                 if (stats.Watched)
-                {
-                    // Never overwrite; but a manual link's AniDB generic entries may still be missing. Each such
-                    // sync uses one unit of the write budget, so a backlog of them is spread over several runs.
-                    // (The budget was checked before this action started, so it is positive here.) This action
-                    // leaves no ledger row and is planned again on the next run, so a file is synced at most once
-                    // a day: otherwise a sync that changes nothing would use the budget of later writes every run.
-                    if (action.ManualLink && resyncs.TryBegin(fileId))
-                    {
-                        budget--;
-                        logger.LogInformation(
-                            "Manual link {FileId} already watched in Shoko; AniDB generic sync: {Result}",
-                            fileId,
-                            await RunGenericSyncAsync(fileId).ConfigureAwait(false));
-                    }
-                    return new Outcome(action, Status.Skipped, Reasons.ShokoAlreadyWatched);
-                }
+                    return new Outcome(action, Status.Skipped, Reasons.ShokoAlreadyWatched); // never overwrite
                 if (stop.IsCancellationRequested)
                     return new Outcome(action, Status.Skipped, Reasons.Shutdown);
                 await watches.WriteWatchedAsync(fileId, when, CancellationToken.None).ConfigureAwait(false);
@@ -564,14 +558,45 @@ public sealed class ReconcileRunner(
         }
 
         /// <summary>
+        /// Shoko already has the manual link watched, so nothing is written, but its AniDB generic entries may still
+        /// be missing: sync them. True when that used one unit of the write budget, so a backlog is spread over
+        /// several runs. (The budget was checked before the action started, so a unit is there to use.) The action
+        /// leaves no ledger row and is planned again on the next run, so a file is synced at most once a day:
+        /// otherwise a sync that changes nothing would use the budget of later writes on every run. A busy answer
+        /// tried nothing: it uses no unit and is not remembered.
+        /// </summary>
+        private async Task<bool> ResyncAlreadyWatchedAsync(int fileId)
+        {
+            if (!resyncs.TryBegin(fileId))
+                return false;
+            var result = await RunGenericSyncAsync(fileId).ConfigureAwait(false);
+            logger.LogInformation("Manual link {FileId} already watched in Shoko; AniDB generic sync: {Result}", fileId, result);
+            if (result != Reasons.AnidbSyncBusy)
+                return true;
+            resyncs.Forget(fileId);
+            return false;
+        }
+
+        /// <summary>True after a sync of this run found Shoko's MyList sync busy, until one is queued (so got through) again.</summary>
+        private bool _syncBusy;
+
+        /// <summary>
         /// The port never throws and answers <c>anidb_sync_failed</c> when the stop token cancels it; this keeps even a
-        /// broken one from changing the action's status.
+        /// broken one from changing the action's status. After a busy answer the next files of the run ask once
+        /// instead of waiting and retrying in turn, which would hold the run for seconds per file.
         /// </summary>
         private async Task<string> RunGenericSyncAsync(int fileId)
         {
             try
             {
-                return await genericSync.SyncAsync(fileId, stop).ConfigureAwait(false);
+                var result = await genericSync.SyncAsync(fileId, stop, retryWhenBusy: !_syncBusy).ConfigureAwait(false);
+                // Only a sync that got through shows the lock is free again. A failure or a skip can be answered
+                // before Shoko's lock is even asked for, so it leaves the flag as it is.
+                if (result == Reasons.AnidbSyncBusy)
+                    _syncBusy = true;
+                else if (result == Reasons.AnidbGenericQueued)
+                    _syncBusy = false;
+                return result;
             }
             catch (Exception ex)
             {

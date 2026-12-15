@@ -95,7 +95,7 @@ public sealed class PxarExpiredSessionTests : IAsyncDisposable
         _h.Config.PlexToken = PlexSecret;
         _h.Config.WebhookToken = WebhookSecret;
         _h.Config.PlexUrl = "http://plex:32400";
-        _worker = new ReconcileWorker(_h.Runner, new FakeSettings(_h.Config, _h.Rules), NullLogger<ReconcileWorker>.Instance);
+        _worker = new ReconcileWorker(_h.Runner, new FakeSettings(_h.Config, _h.Rules), NullLogger<ReconcileWorker>.Instance, _h.Plex);
         _worker.Update(s => s with { LoopRunning = true });
         _ledger = new LedgerStore(_tmp.File("ledger.sqlite"));
         _client = Host().GetTestClient();
