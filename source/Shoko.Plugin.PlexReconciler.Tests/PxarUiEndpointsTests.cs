@@ -44,6 +44,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
+        public Task<IReadOnlyDictionary<string, int>> GetViewCountsAsync(IReadOnlyCollection<string> ratingKeys, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
         public Task MarkPlayedAsync(string ratingKey, CancellationToken ct = default) => throw new NotSupportedException();
     }
 

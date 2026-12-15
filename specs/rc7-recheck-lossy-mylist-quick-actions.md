@@ -101,6 +101,27 @@ deferral only when its source is `trigger_token` or `plex_webhook`. A re-check r
   says that a trigger firing for an unwatched item (such as Playback Stop) is counted too. It does not recommend
   adding a trigger. No notice is rendered otherwise.
 
+### Part B, continued: the re-check probe (P)
+
+A re-check run is a full plan pass: it reads every chosen Plex library, the history and the MyList. A trigger for an
+item that was never watched (Playback Stop on a half-watched episode) would cost three of them. The probe asks Plex
+for just the due items first.
+
+- **P-1** `IPlexClient.GetViewCountsAsync` reads the view count of the named rating keys with one
+  `GET /library/metadata/{key,key,...}` per at most 50 keys and returns one entry per item Plex answered with; a key
+  Plex does not return is absent from the result. A key that is not 1 to 20 digits is refused before any request.
+- **P-2** When keys come due, the worker probes those that are not on their last re-check. A probed key whose view
+  count is 0 counts as a miss without a run: it waits for its next delay, a Debug line is logged, and no report row
+  is written for that attempt.
+- **P-3** A probed key with a view count above 0, or one Plex did not return, is re-checked by a normal `recheck` run,
+  as is every due key that was not probed. When every due key was missed by the probe, no run is queued.
+- **P-4** The last re-check of a key (the third) is never probed: it always runs in full, so `recheck_gave_up` is
+  still reported in a run and the Status notice can count it.
+- **P-5** A probe that fails for any reason other than the worker stopping changes nothing: every due key gets its
+  normal `recheck` run, and one Debug line names the exception type only.
+- **P-6** Known limit: an item with a history play but a view count of 0 (played, then un-marked) looks unplayed to
+  the probe, so it is only seen by the last, full re-check.
+
 ### Part C: quick actions (Q)
 
 - **Q-1** `RunScope` gains `Eids`, a set of AniDB episode ids; a scoped run with a non-empty `Eids` lists and executes only the
