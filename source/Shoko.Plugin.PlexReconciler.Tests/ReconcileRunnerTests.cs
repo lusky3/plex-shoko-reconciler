@@ -221,6 +221,31 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Equal([true, false, false, true, true], _h.Shoko.SyncRetries);
     }
 
+    // Only a sync that got through shows that Shoko's lock is free again. A failure (for example a video that
+    // disappeared, answered before the lock is even asked for) shows nothing, so waiting stays off after it.
+    [Theory]
+    [InlineData("anidb_sync_failed", false)]
+    [InlineData("anidb_nothing_planned", false)]
+    [InlineData("anidb_not_anidb_user", false)]
+    [InlineData("anidb_generic_queued", true)]
+    public async Task WithinARunWaitingComesBackOnlyAfterASyncThatGotThrough(string second, bool thirdWaits)
+    {
+        for (var i = 1; i <= 3; i++)
+        {
+            _h.AddFile(i, 12000 + i, 50 + i, $"/shoko/a/e{i}.mkv");
+            _h.Shoko.Files[i] = _h.Shoko.Files[i] with { AniDBFileId = null, ManualLink = true };
+            _h.AddItem($"rk{i}", $"/plex/a/e{i}.mkv", views: 1, last: "2026-02-10T20:00:00+00:00");
+            _h.AddPlay($"rk{i}", "2026-02-10T20:00:00+00:00");
+        }
+        _h.Shoko.SyncResults.Enqueue(Domain.Reasons.AnidbSyncBusy);
+        _h.Shoko.SyncResults.Enqueue(second);
+        _h.Shoko.SyncResults.Enqueue(Domain.Reasons.AnidbSyncBusy);
+
+        await _h.Run();
+
+        Assert.Equal([true, false, thirdWaits], _h.Shoko.SyncRetries);
+    }
+
     [Fact]
     public async Task ABacklogOfAlreadyWatchedManualLinksIsWorkedThroughAcrossRuns()
     {

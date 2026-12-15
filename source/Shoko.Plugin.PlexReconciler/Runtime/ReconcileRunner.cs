@@ -577,7 +577,7 @@ public sealed class ReconcileRunner(
             return false;
         }
 
-        /// <summary>True after a sync of this run found Shoko's MyList sync busy, until one gets through again.</summary>
+        /// <summary>True after a sync of this run found Shoko's MyList sync busy, until one is queued (so got through) again.</summary>
         private bool _syncBusy;
 
         /// <summary>
@@ -590,7 +590,12 @@ public sealed class ReconcileRunner(
             try
             {
                 var result = await genericSync.SyncAsync(fileId, stop, retryWhenBusy: !_syncBusy).ConfigureAwait(false);
-                _syncBusy = result == Reasons.AnidbSyncBusy;
+                // Only a sync that got through shows the lock is free again. A failure or a skip can be answered
+                // before Shoko's lock is even asked for, so it leaves the flag as it is.
+                if (result == Reasons.AnidbSyncBusy)
+                    _syncBusy = true;
+                else if (result == Reasons.AnidbGenericQueued)
+                    _syncBusy = false;
                 return result;
             }
             catch (Exception ex)
