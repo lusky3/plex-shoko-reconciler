@@ -156,19 +156,85 @@ public sealed class ShokoGenericSyncTests
         return await task;
     }
 
-    // The sync passes Shoko's plan back with only its steps replaced (plan with { Actions = kept }), so every other
-    // property of the plan travels unfiltered. Today there is one, CreatedAt, which is informational. When a Shoko
-    // upgrade adds a property this fails: decide then whether it may pass through, and update the spec with it.
-    [Fact]
-    public void ShokosSyncPlanHasOnlyItsStepsAndItsCreationTime()
-    {
-        var properties = typeof(MylistSyncPlan)
-            .GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
-            .Where(p => p.Name != "EqualityContract")
-            .Select(p => p.Name)
-            .Order(StringComparer.Ordinal);
+    // ---- the shape of Shoko's sync types ----
+    // The sync passes Shoko's plan back with only its steps replaced, keeps steps by a few of their properties, and
+    // sets some of the options. A property this plugin version does not know would travel or default unseen.
 
-        Assert.Equal([nameof(MylistSyncPlan.Actions), nameof(MylistSyncPlan.CreatedAt)], properties);
+    public static TheoryData<Type, string[]> KnownShapes => new()
+    {
+        { typeof(MylistSyncPlan), ["Actions", "CreatedAt"] },
+        {
+            typeof(MylistSyncAction),
+            [
+                "AnidbEpisode", "DeleteType", "Description", "Direction", "Entry", "EpisodeUserData", "HasEntry", "HasEpisode",
+                "HasLocalEpisode", "HasVideo", "IsEntryConsistent", "Kind", "ShokoEpisode", "State", "Video", "VideoUserData", "WatchedAt",
+            ]
+        },
+        {
+            typeof(MylistSyncOptions),
+            [
+                "DeleteType", "FetchMode", "IncludeNoOperations", "PlanOnly", "ReadUnwatched", "ReadWatched", "SetUnwatched", "SetWatched",
+                "StorageState", "Targets", "UpdateStates", "WatchedEpisodeMode", "WatchedSyncMode",
+            ]
+        },
+    };
+
+    // Build time: fails when the Shoko.Abstractions package the plugin is built against changes one of the types.
+    // Decide then whether the new property may pass, and update ShokoSyncShape.Known and the spec with it.
+    [Theory]
+    [MemberData(nameof(KnownShapes))]
+    public void TheSyncTypesOfThePackageHaveExactlyTheKnownProperties(Type type, string[] expected)
+    {
+        Assert.Equal(expected, ShokoSyncShape.PropertyNames(type).Order(StringComparer.Ordinal));
+        Assert.Equal(expected, ShokoSyncShape.Known[type].Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void NoPropertyOfTheSyncTypesIsUnknownOnThePackageVersion() => Assert.Empty(ShokoSyncShape.Unknown);
+
+    private sealed class PlanWithMore
+    {
+        public int Actions { get; set; }
+        public int CreatedAt { get; set; }
+        public bool ApplyDeletes { get; set; }
+        internal int NotPublic { get; set; }
+    }
+
+    private sealed class PlanWithLess
+    {
+        public int Actions { get; set; }
+    }
+
+    // Run time: the same question asked of the types of the Shoko the plugin runs in.
+    [Fact]
+    public void APropertyTheRunningShokoAddedIsReportedByTypeAndName()
+    {
+        var known = new Dictionary<Type, IReadOnlySet<string>>
+        {
+            [typeof(PlanWithMore)] = new HashSet<string> { "Actions", "CreatedAt" },
+            [typeof(PlanWithLess)] = new HashSet<string> { "Actions", "CreatedAt" }, // a removed one is not unknown
+        };
+
+        Assert.Equal(["PlanWithMore.ApplyDeletes"], ShokoSyncShape.FindUnknown(known));
+    }
+
+    [Fact]
+    public async Task WithAnUnknownPropertyNothingIsAskedOfShokoAndTheLogSaysWhyOnce()
+    {
+        var log = new CapturingLogger<ShokoGenericSync>();
+        var sync = new ShokoGenericSync(_videos.Object, _mylist.Object, _users.Object, new FakeSettings(new PlexReconcilerConfig()), _time, log)
+        {
+            UnknownShape = ["MylistSyncPlan.ApplyDeletes"],
+        };
+
+        Assert.Equal(Reasons.AnidbSyncFailed, await sync.SyncAsync(VideoId, _ct));
+        Assert.Equal(Reasons.AnidbSyncFailed, await sync.SyncAsync(VideoId, _ct));
+
+        _mylist.Verify(m => m.SyncAsync(It.IsAny<IEnumerable<IShokoEpisode>>(), It.IsAny<MylistSyncOptions?>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mylist.Verify(m => m.ApplySyncPlanAsync(It.IsAny<MylistSyncPlan>(), It.IsAny<CancellationToken>()), Times.Never);
+        var line = Assert.Single(log.Entries);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Warning, line.Level);
+        Assert.Contains("MylistSyncPlan.ApplyDeletes", line.Message);
     }
 
     // The runner asks for this once a sync of the same run was busy: one look, no waiting.
