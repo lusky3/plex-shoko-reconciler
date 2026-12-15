@@ -23,15 +23,25 @@ internal sealed class TriggerQueue
     /// <summary>True for a request that names no rating keys, so it asks for a run over everything.</summary>
     internal static bool IsFullRun(TriggerRequest request) => request.RatingKeys is not { Count: > 0 };
 
-    private static bool IsRecheck(TriggerRequest request) => request.Source == Domain.RunSources.Recheck;
+    /// <summary>
+    /// What a request's source means for re-checks: 2 for a re-check, 1 for a source whose unplayed items start one
+    /// (<c>trigger_token</c>, <c>plex_webhook</c>), 0 for every other. Requests merge only within one of these, because
+    /// a merged request runs under the waiting one's source and <see cref="RecheckSchedule.RoleOf"/> decides by it.
+    /// </summary>
+    private static int RecheckGroup(TriggerRequest request) => request.Source switch
+    {
+        Domain.RunSources.Recheck => 2,
+        Domain.RunSources.TriggerToken or Domain.RunSources.PlexWebhook => 1,
+        _ => 0,
+    };
 
     /// <summary>
     /// Queues a request. A full run is coalesced into a waiting full run of the same mode (apply or dry run), so a
     /// burst of Shoko events costs one run and a full run always fits. A scoped request is merged into a waiting
     /// scoped request of the same mode while that stays within <see cref="MaxRatingKeysPerRequest"/>; otherwise it
-    /// takes one of <see cref="MaxScopedRequests"/> places or is rejected. A re-check request is merged only with
-    /// another re-check request: a merged request runs under the waiting one's source, and the worker tells a first
-    /// trigger from a re-check by it. A closed queue rejects everything.
+    /// takes one of <see cref="MaxScopedRequests"/> places or is rejected. Requests are merged only when
+    /// their sources mean the same for re-checks (<see cref="RecheckGroup"/>): a merged request runs under the waiting
+    /// one's source, and the worker decides by it whether an unplayed item starts or continues a re-check. A closed queue rejects everything.
     /// </summary>
     internal EnqueueOutcome TryEnqueue(TriggerRequest request, Action<int> lengthChanged)
     {
@@ -65,7 +75,7 @@ internal sealed class TriggerQueue
         for (var i = 0; i < _pending.Count; i++)
         {
             var waiting = _pending[i];
-            if (IsFullRun(waiting) || waiting.Apply != request.Apply || IsRecheck(waiting) != IsRecheck(request))
+            if (IsFullRun(waiting) || waiting.Apply != request.Apply || RecheckGroup(waiting) != RecheckGroup(request))
                 continue;
             var merged = waiting.RatingKeys!.Union(keys, StringComparer.Ordinal).ToList();
             if (merged.Count > MaxRatingKeysPerRequest)
