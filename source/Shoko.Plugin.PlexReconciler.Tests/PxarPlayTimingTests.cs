@@ -105,7 +105,7 @@ public sealed class PxarPlayTimingTests
     {
         var html = Page(new PlayTimingCounts(7, 5, 2));
         Assert.Contains(
-            "Webhooks named 7 items that Plex had no play for yet (5 were picked up by a re-check, 2 gave up). "
+            "Webhooks named 7 items that Plex had no play for yet (5 re-check runs wrote changes, 2 gave up). "
             + "If these were watched episodes, the webhook reached the plugin before Plex recorded the play: "
             + "in Tautulli, raise Watched Percent for TV Episodes to 90 or higher. "
             + "A trigger that fires for an unwatched item, such as Playback Stop, is counted here too.",
@@ -119,7 +119,7 @@ public sealed class PxarPlayTimingTests
     public void NoticeUsesTheSingularForOnePlay()
     {
         var html = Page(new PlayTimingCounts(1, 1, 1));
-        Assert.Contains("Webhooks named 1 item that Plex had no play for yet (1 was picked up by a re-check, 1 gave up).", html);
+        Assert.Contains("Webhooks named 1 item that Plex had no play for yet (1 re-check run wrote changes, 1 gave up).", html);
     }
 
     [Fact]

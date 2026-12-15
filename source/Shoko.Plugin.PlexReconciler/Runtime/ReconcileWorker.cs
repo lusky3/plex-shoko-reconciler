@@ -210,14 +210,17 @@ public sealed class ReconcileWorker(
     private void WakeRechecks() =>
         Interlocked.Exchange(ref _recheckWake, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
 
-    /// <summary>Queues the due keys' re-check. When the queue refuses it, the keys are left to a later run (the poll, if on).</summary>
-    private void EnqueueRecheck(IReadOnlyList<string> due)
+    /// <summary>
+    /// Queues the due keys' re-check. When the queue has no place for it, the re-check counts as a miss, like one
+    /// that saw nothing: each key keeps its later checks, or is given up after its last.
+    /// </summary>
+    internal void EnqueueRecheck(IReadOnlyList<string> due)
     {
         if (TryEnqueue(new TriggerRequest(due, true, RunSources.Recheck)) != EnqueueOutcome.Rejected)
             return;
+        logger.LogWarning("the queue refused the re-check of {Count} item(s); it counts as a missed check", due.Count);
         foreach (var key in due)
-            Rechecks.Resolve(key);
-        logger.LogWarning("the queue refused the re-check of {Count} item(s); they are left to a later run (the poll, if on)", due.Count);
+            Missed(key);
     }
 
     /// <summary>

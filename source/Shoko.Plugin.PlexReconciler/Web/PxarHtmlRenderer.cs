@@ -276,7 +276,7 @@ public static class PxarHtmlRenderer
     /// </summary>
     public static string PlayTimingNotice(PlayTimingCounts t) =>
         $"Webhooks named {Plural(t.Deferred, "item", "items")} that Plex had no play for yet "
-        + $"({t.Applied.ToString(CultureInfo.InvariantCulture)} {(t.Applied == 1 ? "was" : "were")} picked up by a re-check, "
+        + $"({Plural(t.Applied, "re-check run", "re-check runs")} wrote changes, "
         + $"{t.GaveUp.ToString(CultureInfo.InvariantCulture)} gave up). "
         + "If these were watched episodes, the webhook reached the plugin before Plex recorded the play: "
         + "in Tautulli, raise Watched Percent for TV Episodes to 90 or higher. "

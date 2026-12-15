@@ -1406,6 +1406,27 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Single(_h.Shoko.Writes);
     }
 
+    // A re-check the queue has no place for must not drop its keys: with polling off nothing else would look again.
+    [Fact]
+    public void AReCheckTheQueueRefusesCountsAsAMissAndKeepsItsLaterChecks()
+    {
+        var worker = Worker();
+        worker.Rechecks.Defer("rk1");
+        _time.Advance(RecheckSchedule.Delays[0]);
+        var due = worker.Rechecks.TakeDue();
+        var size = ReconcileWorker.MaxRatingKeysPerRequest;
+        for (var i = 0; i < ReconcileWorker.MaxQueuedScopedRequests; i++)
+            Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(Keys(i * size, size), true, "t")));
+
+        worker.EnqueueRecheck(due);
+
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(1, worker.Rechecks.Attempt("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt);
+        Assert.Equal(ReconcileWorker.MaxQueuedScopedRequests, worker.Status.QueuedRequests);
+        Assert.Single(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("refused the re-check of 1 item", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void AReCheckRunCarriesEachKeysAttemptAndOtherRunsCarryNone()
     {
