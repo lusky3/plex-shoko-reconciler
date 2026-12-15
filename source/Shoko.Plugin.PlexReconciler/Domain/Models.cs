@@ -295,6 +295,9 @@ public static class RunSources
     /// re-check never starts another re-check of its own; it only continues the attempts of the keys it carries.
     /// </summary>
     public const string Recheck = "recheck";
+
+    /// <summary>A "Sync with Plex" action started from Shoko, scoped to the episodes of a series, episode or file.</summary>
+    public const string QuickAction = "quick_action";
 }
 
 /// <summary>Timestamps as the Python reference implementation writes them (<c>datetime.isoformat()</c> in UTC).</summary>

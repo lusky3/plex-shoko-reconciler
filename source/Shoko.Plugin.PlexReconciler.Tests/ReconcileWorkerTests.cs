@@ -650,6 +650,56 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task ARunScopedToEpisodesAppliesOnlyThoseEpisodesAndRecordsTheQuickActionSource()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        _h.NewWatch(2, 1002, 52, "rk2");
+        var worker = Worker();
+
+        var result = await worker.RunScopedAsync(new HashSet<int> { 52 }, RunSources.QuickAction, Ct);
+
+        Assert.Equal([2], _h.Shoko.Writes.Select(w => w.FileId));
+        var meta = Meta(result)!;
+        Assert.Equal("quick_action", meta.Source);
+        Assert.Equal("apply", meta.Mode);
+        Assert.False(meta.Full);
+        Assert.Same(result, worker.LastRun);
+    }
+
+    [Fact]
+    public async Task ARunScopedToEpisodesDoesNotTakePartInTheRecheckBookkeeping()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        var worker = Worker();
+
+        var result = await worker.RunScopedAsync(new HashSet<int> { 99 }, RunSources.QuickAction, Ct);
+
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Empty(result.UnplayedRequested);
+        Assert.False(Meta(result)!.Full);
+    }
+
+    [Fact]
+    public async Task ARunScopedToEpisodesLeavesAWaitingKeyPendingAndUntaken()
+    {
+        // rk1 is a waiting key whose item Plex has not played. A quick action must neither look at it (no
+        // PendingRechecks in its scope) nor use up one of its attempts.
+        _h.AddFile(1, 1001, 51, "/shoko/a/e1.mkv");
+        _h.AddItem("rk1", "/plex/a/e1.mkv", views: 0);
+        _h.Shoko.MyList.Add(RunnerHarness.Ml(1001, 51));
+        var worker = Worker();
+        worker.Rechecks.Defer("rk1");
+
+        var result = await worker.RunScopedAsync(new HashSet<int> { 99 }, RunSources.QuickAction, Ct);
+
+        Assert.Empty(result.UnplayedRequested);
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(0, worker.Rechecks.Attempt("rk1"));
+        _time.Advance(RecheckSchedule.Delays[0]);
+        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
+    }
+
+    [Fact]
     public async Task ADirectNotReadyRunLogsOnceAndWaits()
     {
         _h.NewWatch();
@@ -1196,16 +1246,16 @@ public sealed class ReconcileWorkerTests : IDisposable
         worker.Enqueue(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook));
         await RunsDone(worker, 1);
         Assert.True(worker.Rechecks.IsPending("rk1"));
-        Assert.Equal(Start + TimeSpan.FromSeconds(60), worker.Rechecks.NextDueAt);
+        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.Rechecks.NextDueAt);
         Assert.Empty(_h.Shoko.Writes);
 
         PlexRecordsThePlay("rk1");
-        _time.Advance(TimeSpan.FromSeconds(60));
+        _time.Advance(RecheckSchedule.Delays[0]);
         await RunsDone(worker, 2);
 
         Assert.Equal([RunSources.PlexWebhook, RunSources.Recheck], _runSources);
         Assert.Equal(1, Assert.Single(_h.Shoko.Writes).FileId);
-        Assert.Equal(Start + TimeSpan.FromSeconds(60), worker.LastRunAt);
+        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.LastRunAt);
         Assert.Equal(RunSources.Recheck, Meta(worker.LastRun!)!.Source);
         Assert.False(worker.Rechecks.IsPending("rk1"));
         await worker.StopAsync(Ct);
@@ -1257,9 +1307,9 @@ public sealed class ReconcileWorkerTests : IDisposable
         }
 
         Assert.Equal(1, worker.Rechecks.Count);
-        Assert.Equal(Start + TimeSpan.FromSeconds(60), worker.Rechecks.NextDueAt); // the first trigger's time is kept
+        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.Rechecks.NextDueAt); // the first trigger's time is kept
 
-        _time.Advance(TimeSpan.FromSeconds(30));
+        _time.Advance(RecheckSchedule.Delays[0] - TimeSpan.FromSeconds(30));
         await RunsDone(worker, 4);
         _time.Advance(RecheckSchedule.Delays[1]);
         await RunsDone(worker, 5);
@@ -1305,7 +1355,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Equal(1, Assert.Single(_h.Shoko.Writes).FileId);
         Assert.False(worker.Rechecks.IsPending("rk1"));
         Assert.True(worker.Rechecks.IsPending("rk2"));
-        Assert.Equal(Start + TimeSpan.FromSeconds(60), worker.Rechecks.NextDueAt);
+        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.Rechecks.NextDueAt);
         await worker.StopAsync(Ct);
     }
 
@@ -1356,12 +1406,33 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Single(_h.Shoko.Writes);
     }
 
+    // A re-check the queue has no place for must not drop its keys: with polling off nothing else would look again.
+    [Fact]
+    public void AReCheckTheQueueRefusesCountsAsAMissAndKeepsItsLaterChecks()
+    {
+        var worker = Worker();
+        worker.Rechecks.Defer("rk1");
+        _time.Advance(RecheckSchedule.Delays[0]);
+        var due = worker.Rechecks.TakeDue();
+        var size = ReconcileWorker.MaxRatingKeysPerRequest;
+        for (var i = 0; i < ReconcileWorker.MaxQueuedScopedRequests; i++)
+            Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(Keys(i * size, size), true, "t")));
+
+        worker.EnqueueRecheck(due);
+
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(1, worker.Rechecks.Attempt("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt);
+        Assert.Equal(ReconcileWorker.MaxQueuedScopedRequests, worker.Status.QueuedRequests);
+        Assert.Single(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("refused the re-check of 1 item", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void AReCheckRunCarriesEachKeysAttemptAndOtherRunsCarryNone()
     {
         var worker = Worker();
         worker.Rechecks.Defer("rk1");
-        _time.Advance(TimeSpan.FromSeconds(60));
+        _time.Advance(RecheckSchedule.Delays[0]);
         Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
 
         var recheck = worker.ScopeFor(new TriggerRequest(["rk1"], true, RunSources.Recheck));
@@ -1380,7 +1451,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         Unplayed(1, "rk1");
         var worker = Worker();
         await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
-        _time.Advance(TimeSpan.FromSeconds(60));
+        _time.Advance(RecheckSchedule.Delays[0]);
         Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
 
         _plex.Throw = new PlexException("boom");
@@ -1397,7 +1468,7 @@ public sealed class ReconcileWorkerTests : IDisposable
     {
         var worker = Worker();
         worker.Rechecks.Defer("rk1");
-        _time.Advance(TimeSpan.FromSeconds(60));
+        _time.Advance(RecheckSchedule.Delays[0]);
         Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
         Assert.Null(worker.Rechecks.NextDueAt); // taken: only its run's report-back can move it
         if (why == "missing")

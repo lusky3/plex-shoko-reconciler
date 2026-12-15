@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Shoko.Abstractions.Config.Exceptions;
 using Shoko.Plugin.PlexReconciler.Config;
@@ -254,7 +255,7 @@ public static class PxarUiEndpoints
             MissingSettings = ReconcileWorker.MissingSettings(config, rules),
             // The summaries are cached by the reader, so this is a directory listing plus cache hits.
             PlayTiming = PxarViews.PlayTiming(
-                reports.Runs(), (request.HttpContext.RequestServices.GetService(typeof(TimeProvider)) as TimeProvider ?? TimeProvider.System).GetUtcNow()),
+                reports.Runs(), request.HttpContext.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow()),
         });
     }
 

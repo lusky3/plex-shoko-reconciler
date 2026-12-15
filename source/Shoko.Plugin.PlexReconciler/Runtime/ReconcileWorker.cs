@@ -97,7 +97,7 @@ public sealed class ReconcileWorker(
 
     /// <summary>
     /// Keys a webhook or token trigger named that Plex had not played yet, waiting for a re-check. In memory only:
-    /// after a restart the poll is the safety net.
+    /// after a restart a later run (the poll, if on) is the safety net.
     /// </summary>
     internal RecheckSchedule Rechecks { get; } = new(clock ?? TimeProvider.System);
 
@@ -191,8 +191,8 @@ public sealed class ReconcileWorker(
                     continue;
                 using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 var delay = Task.Delay(wait, _clock, delayCts.Token);
-                // A timer counts from when it is set up. If the clock jumped meanwhile (a host resumed from sleep,
-                // a test clock), it would fire late, so it is set up again from the new time.
+                // The delay counts from when it is created, not from `now`. If the clock moved between the two, the
+                // delay would end later than the due time, so the loop computes the wait again instead of waiting.
                 if (_clock.GetUtcNow() - now < ClockJump)
                     await Task.WhenAny(delay, wake).ConfigureAwait(false);
                 await delayCts.CancelAsync().ConfigureAwait(false);
@@ -204,20 +204,23 @@ public sealed class ReconcileWorker(
         }
     }
 
-    /// <summary>How far the clock may move while the re-check timer is set up before the timer is set up again.</summary>
+    /// <summary>How far the clock may move between reading it and creating the re-check delay before the wait is computed again.</summary>
     private static readonly TimeSpan ClockJump = TimeSpan.FromSeconds(1);
 
     private void WakeRechecks() =>
         Interlocked.Exchange(ref _recheckWake, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
 
-    /// <summary>Queues the due keys' re-check. When the queue refuses it, the keys are left to the poll.</summary>
-    private void EnqueueRecheck(IReadOnlyList<string> due)
+    /// <summary>
+    /// Queues the due keys' re-check. When the queue has no place for it, the re-check counts as a miss, like one
+    /// that saw nothing: each key keeps its later checks, or is given up after its last.
+    /// </summary>
+    internal void EnqueueRecheck(IReadOnlyList<string> due)
     {
         if (TryEnqueue(new TriggerRequest(due, true, RunSources.Recheck)) != EnqueueOutcome.Rejected)
             return;
+        logger.LogWarning("the queue refused the re-check of {Count} item(s); it counts as a missed check", due.Count);
         foreach (var key in due)
-            Rechecks.Resolve(key);
-        logger.LogWarning("the queue refused the re-check of {Count} item(s); they are left to the next poll", due.Count);
+            Missed(key);
     }
 
     /// <summary>
@@ -289,7 +292,7 @@ public sealed class ReconcileWorker(
                 break;
             case RecheckOutcome.Refused when Interlocked.Exchange(ref _refusalLogged, 1) == 0:
                 logger.LogWarning(
-                    "{Max} items already wait for a re-check, so rating key {RatingKey} and any further one is left to the next poll until fewer wait",
+                    "{Max} items already wait for a re-check, so rating key {RatingKey} and any further one is left to a later run (the poll, if on) until fewer wait",
                     RecheckSchedule.MaxPending,
                     key);
                 break;
@@ -302,7 +305,7 @@ public sealed class ReconcileWorker(
         if (outcome == RecheckOutcome.GaveUp)
         {
             logger.LogInformation(
-                "gave up: item {RatingKey} still not played after {Attempts} checks; the next poll picks up a later play",
+                "gave up: item {RatingKey} still not played after {Attempts} checks; a later run (the poll, if on) picks up a later play",
                 key,
                 RecheckSchedule.Delays.Count);
         }
@@ -540,6 +543,13 @@ public sealed class ReconcileWorker(
     public Task<RunResult> RunAndRecordAsync(bool apply, RunScope scope, string? source, CancellationToken ct) =>
         RunAndRecordCoreAsync(apply, scope, source, logNotReady: true, ct);
 
+    /// <summary>
+    /// An apply run limited to the actions that touch these AniDB episodes (a quick action in Shoko). It is the same
+    /// run as any other, so it waits for its turn and is recorded and reported the same way.
+    /// </summary>
+    public Task<RunResult> RunScopedAsync(IReadOnlySet<int> eids, string source, CancellationToken ct) =>
+        RunAndRecordAsync(apply: true, new RunScope(Eids: eids), source, ct);
+
     /// <param name="logNotReady">Whether a not-ready run logs here; the queue's retry loop logs its own line instead.</param>
     private async Task<RunResult> RunAndRecordCoreAsync(bool apply, RunScope scope, string? source, bool logNotReady, CancellationToken ct)
     {
@@ -548,7 +558,7 @@ public sealed class ReconcileWorker(
         try
         {
             // An unfiltered full apply run also tells which waiting keys Plex has played meanwhile.
-            if (apply && scope is { RatingKeys: null, Rules: null, FileId: null } && Rechecks.Count > 0)
+            if (apply && scope is { RatingKeys: null, Rules: null, FileId: null, Eids: null } && Rechecks.Count > 0)
                 scope = scope with { PendingRechecks = new HashSet<string>(Rechecks.PendingKeys(), StringComparer.Ordinal) };
             Update(s => s with { RunStartedAt = _clock.GetUtcNow(), ActiveApply = apply, ActiveSource = source });
             RunResult result;

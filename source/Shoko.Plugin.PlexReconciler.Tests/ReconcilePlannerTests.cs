@@ -799,6 +799,41 @@ public class ReconcilePlannerTests
     }
 
     [Fact]
+    public void AFileSharingOnlySomeEpisodesWithTheUncertainSetIsReportOnly()
+    {
+        // File 1 (eids 1 and 2, snapshot {2}) makes eids {1, 2} uncertain. File 2 has eids {2, 3} and its snapshot
+        // rows are complete, but it shares eid 2 with the uncertain set, so its play must not become a write.
+        var sc = new Scenario
+        {
+            Items = [Item("b", "/p/y.mkv", last: T2)],
+            Files = [Shoko(1, 100, [1, 2], "/p/x.mkv"), Shoko(2, 200, [2, 3], "/p/y.mkv")],
+            Entries = [Entry(100, 2, T1), Entry(200, 2, null), Entry(200, 3, null)],
+            History = History(("b", [T2])),
+        };
+        var acts = sc.Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal(
+            [(ActionKind.Report, Rule.R4, "snapshot_incomplete_multi_episode", (int?)2)],
+            acts.Select(a => (a.Kind, a.Rule, a.Reason, a.FileId)));
+    }
+
+    [Fact]
+    public void AnEidMismatchOnAnItemWinsOverAnUncertainEpisodeOnTheSameItem()
+    {
+        // Part 1 (file 1, eid 5) is a real mismatch: AniDB links fid 100 to eid 9. Part 2 (file 2, eid 1) touches an
+        // uncertain episode, because file 3 (eids 1 and 2, snapshot {2}) is snapshot incomplete. Step 7 comes first.
+        var sc = new Scenario
+        {
+            Items = [Item("a", ["/p/x1.mkv", "/p/x2.mkv"], views: 0)],
+            Files = [Shoko(1, 100, [5], "/p/x1.mkv"), Shoko(2, 200, [1], "/p/x2.mkv"), Shoko(3, 300, [1, 2], "/p/z.mkv")],
+            Entries = [Entry(100, 9, T1), Entry(200, 1, T1), Entry(300, 2, T1)],
+        };
+        Assert.Equal(
+            [(ActionKind.Report, Rule.R4, "eid_mismatch", (int?)1)],
+            sc.Run().Select(a => (a.Kind, a.Rule, a.Reason, a.FileId)));
+    }
+
+    [Fact]
     public void ALedgerPendingWatchOfAnUncertainEpisodeDoesNotLetAWriteThrough()
     {
         // The ledger holds an applied watch of eid 1 (file 3, T1) that the snapshot does not show yet. That makes
