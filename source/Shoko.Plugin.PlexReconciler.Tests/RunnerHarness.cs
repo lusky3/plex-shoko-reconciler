@@ -108,6 +108,10 @@ internal sealed class FakePlex : IPlexClient
             History.Where(kv => inSection.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => (IReadOnlyList<DateTimeOffset>)kv.Value));
     }
 
+    public Task<IReadOnlyDictionary<string, int>> GetViewCountsAsync(IReadOnlyCollection<string> ratingKeys, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyDictionary<string, int>>(
+            Items.Where(i => ratingKeys.Contains(i.RatingKey)).GroupBy(i => i.RatingKey).ToDictionary(g => g.Key, g => g.First().ViewCount));
+
     public Task MarkPlayedAsync(string ratingKey, CancellationToken ct)
     {
         OnScrobble?.Invoke(ratingKey);

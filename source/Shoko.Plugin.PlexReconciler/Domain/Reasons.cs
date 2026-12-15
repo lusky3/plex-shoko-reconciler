@@ -15,6 +15,17 @@ public static class Reasons
     public const string ManualLink = "manual_link";
     public const string NoEpisodes = "no_episodes";
     public const string EidMismatch = "eid_mismatch";
+    public const string MultiVersion = "multi_version";
+    public const string NotInSnapshot = "not_in_snapshot";
+    public const string PartialEpisode = "partial_episode";
+    public const string PlexMarkedByReconciler = "plex_marked_by_reconciler";
+    public const string NoDate = "no_date";
+    public const string UnknownFileAge = "unknown_file_age";
+    public const string PredatesFile = "predates_file";
+    public const string StaleSnapshot = "stale_snapshot";
+    public const string IgnorePolicy = "ignore_policy";
+    public const string NoPlayback = "no_playback";
+    public const string MultiplePrerequisites = "multiple_prerequisites";
 
     /// <summary>
     /// The item depends on a multi-episode file the MyList snapshot holds only some episode rows of (Shoko's cache
@@ -27,17 +38,6 @@ public static class Reasons
 
     /// <summary>The third re-check also found the item unplayed in Plex; no more follow.</summary>
     public const string RecheckGaveUp = "recheck_gave_up";
-    public const string MultiVersion = "multi_version";
-    public const string NotInSnapshot = "not_in_snapshot";
-    public const string PartialEpisode = "partial_episode";
-    public const string PlexMarkedByReconciler = "plex_marked_by_reconciler";
-    public const string NoDate = "no_date";
-    public const string UnknownFileAge = "unknown_file_age";
-    public const string PredatesFile = "predates_file";
-    public const string StaleSnapshot = "stale_snapshot";
-    public const string IgnorePolicy = "ignore_policy";
-    public const string NoPlayback = "no_playback";
-    public const string MultiplePrerequisites = "multiple_prerequisites";
 
     // ---- why the planner plans a write (CSV reason) ----
 

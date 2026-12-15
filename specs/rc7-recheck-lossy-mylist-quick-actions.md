@@ -53,9 +53,8 @@ These numbers were checked on the live install on 2026-12-11. They are the reaso
 
 Definitions. For a Shoko file, the snapshot episode set is the set of AniDB episode ids the snapshot has rows for
 that file, and the Shoko episode set is the set of AniDB episode ids of the episodes Shoko links to that file. A
-"snapshot incomplete" file is one
-whose snapshot episode set is a non-empty strict subset of its Shoko episode set. `UncertainEids` is the union of the
-Shoko episode sets of every snapshot incomplete file of the run.
+"snapshot incomplete" file is one whose snapshot episode set is a non-empty strict subset of its Shoko episode set.
+`UncertainEids` is the union of the Shoko episode sets of every snapshot incomplete file of the run.
 
 - **L-1** A file whose snapshot episode set is a non-empty strict subset of its Shoko episode set yields no write and
   one R4 report row with the reason `snapshot_incomplete_multi_episode`.
@@ -84,26 +83,53 @@ deferral only when its source is `trigger_token` or `plex_webhook`. A re-check r
 - **D-2** For each unplayed requested key the runner writes one report row with the reason `deferred_not_played_yet`
   while attempts remain, and one row with the reason `recheck_gave_up` after the last attempt, using the attempt number
   carried on `RunScope.RecheckAttempts` (one number per key); the worker writes neither row.
-- **D-3** The worker re-checks an unplayed key after 60 seconds, then 120 seconds, then 300 seconds, each as a scoped
+- **D-3** The worker re-checks an unplayed key after 90 seconds, then 120 seconds, then 300 seconds, each as a scoped
   run with the source `recheck` carrying that key's next attempt number; after the third re-check it makes no more.
 - **D-4** A run whose source is not `trigger_token` or `plex_webhook` (including `recheck`, `poll` and `quick_action`)
-  does not start deferral; a `recheck` run only continues the attempts of its own keys.
+  does not start deferral, and neither does a dry run (a dry run never re-checks); a `recheck` run only continues the
+  attempts of its own keys.
 - **D-5** The pending set is held in memory only and holds at most 200 keys; a key arriving while 200 are pending is
-  dropped with one log line and left to the poll, and nothing is persisted, so after a restart the poll is the safety
-  net.
+  dropped with one log line and left to a later run, and nothing is persisted, so after a restart a later run (the
+  poll, if `PollMinutes` is on) is the safety net. The limit equals the most rating keys one queued request may name,
+  so every key due at once fits one re-check request. A due re-check the queue refuses (every scoped place taken)
+  counts as a miss: its keys keep their later checks, or are given up after the last.
 - **D-6** A key that is already pending is not added again: a burst of triggers for the same rating key yields one
   pending check and, over time, at most three re-check runs. Stopping the worker cancels every pending timer and no
   re-check run starts afterwards.
 - **D-7** The Status page shows a notice only when the stored run summaries of the last 7 days contain at least one
-  `deferred_not_played_yet` row (deferred greater than 0); the notice tells the admin to raise Tautulli's TV watched
-  percent to 90 or higher or to add a Playback Stop trigger, and no notice is rendered otherwise.
+  `deferred_not_played_yet` row (deferred greater than 0); the notice says how many items a webhook named that Plex had no
+  play for, tells the admin to raise Tautulli's TV watched percent to 90 or higher if those were watched episodes, and
+  says that a trigger firing for an unwatched item (such as Playback Stop) is counted too. It does not recommend
+  adding a trigger. No notice is rendered otherwise.
+
+### Part B, continued: the re-check probe (P)
+
+A re-check run is a full plan pass: it reads every chosen Plex library, the history and the MyList. A trigger for an
+item that was never watched (Playback Stop on a half-watched episode) would cost three of them. The probe asks Plex
+for just the due items first.
+
+- **P-1** `IPlexClient.GetViewCountsAsync` reads the view count of the named rating keys with one
+  `GET /library/metadata/{key,key,...}` per at most 50 keys and returns one entry per item Plex answered with; a key
+  Plex does not return is absent from the result. A key that is not 1 to 20 digits is refused before any request.
+- **P-2** When keys come due, the worker probes those that are not on their last re-check. A probed key whose view
+  count is 0 counts as a miss without a run: it waits for its next delay, a Debug line is logged, and no report row
+  is written for that attempt.
+- **P-3** A probed key with a view count above 0, or one Plex did not return, is re-checked by a normal `recheck` run,
+  as is every due key that was not probed. When every due key was missed by the probe, no run is queued.
+- **P-4** The last re-check of a key (the third) is never probed: it always runs in full, so `recheck_gave_up` is
+  still reported in a run and the Status notice can count it.
+- **P-5** A probe that fails for any reason other than the worker stopping changes nothing: every due key gets its
+  normal `recheck` run, and one Debug line names the exception type only.
+- **P-6** Known limit: an item with a history play but a view count of 0 (played, then un-marked) looks unplayed to
+  the probe, so it is only seen by the last, full re-check.
 
 ### Part C: quick actions (Q)
 
-- **Q-1** `RunScope` gains `Eids`, a set of AniDB episode ids; a scoped run with a non-empty `Eids` plans only the
+- **Q-1** `RunScope` gains `Eids`, a set of AniDB episode ids; a scoped run with a non-empty `Eids` lists and executes only the
   items whose episodes are in that set, and a scope with no `Eids` behaves as before.
 - **Q-2** `ReconcileWorker.RunScopedAsync` runs the worker for a given `RunScope` with the source `quick_action`,
-  always in apply mode, through the same job queue and run lock as other runs.
+  always in apply mode, under the same run turn as other runs but not through the job queue (no queue and no
+  coalescing).
 - **Q-3** The plugin exposes three public classes, `SyncSeriesWithPlexAction`, `SyncEpisodeWithPlexAction` and
   `SyncVideoWithPlexAction`, deriving from Shoko's `SeriesAction`, `EpisodeAction` and `VideoAction`. Their class
   names are permanent because action ids derive from the full type name and the plugin id.
@@ -112,10 +138,14 @@ deferral only when its source is `trigger_token` or `plex_webhook`. A re-check r
   scheduled Preview action is unchanged.
 - **Q-5** Each action maps its target to the narrowest scope: a series to its episodes' `Eids`, an episode to its
   `Eid`, a file to the `Eids` of its linked episodes; a target with no Shoko files, or whose files are in no Plex
-  library, finishes the job with an explanatory report and never throws.
+  library, finishes the job and never throws. A target with no AniDB episode logs one Information line naming the kind
+  and the id. A run that changes nothing (the episodes are already in sync, or not in the chosen Plex libraries)
+  logs one Information line naming the kind, the id, the episode count and the run id. A run that ended cleanly and wrote
+  nothing but has rows (reported only, capped by `MaxWrites`, or skipped) logs one Information line naming the kind,
+  the id, the number of rows per status and the run id. These are there because Shoko's actions report by logging.
 - **Q-6** An action fails its job (throws `InvalidOperationException`, naming the run id) when the run does not end
-  with the worker status `ok`, and throws `OperationCanceledException` when its token is cancelled; Shoko not being
-  ready is reported as a finished job, as for the scheduled actions.
+  with the worker status `ok`, and throws `OperationCanceledException` when its token is cancelled, also for a target with no AniDB episode; Shoko not being
+  ready fails the job with the plain message "Shoko is still starting", as for the scheduled actions.
 
 ## Known limitations
 

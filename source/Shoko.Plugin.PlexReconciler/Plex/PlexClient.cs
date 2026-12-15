@@ -155,6 +155,49 @@ public sealed class PlexClient : IPlexClient
         }
     }
 
+    /// <summary>Most rating keys one <see cref="GetViewCountsAsync"/> request names, which keeps its address short.</summary>
+    public const int MaxKeysPerViewCountRequest = 50;
+
+    private const int MaxRatingKeyDigits = 20;
+
+    public async Task<IReadOnlyDictionary<string, int>> GetViewCountsAsync(IReadOnlyCollection<string> ratingKeys, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(ratingKeys);
+        var keys = ratingKeys.Distinct(StringComparer.Ordinal).ToList();
+        // The keys become part of the request path, so nothing but digits may reach it.
+        if (keys.Exists(key => key is null || key.Length is 0 or > MaxRatingKeyDigits || !key.All(char.IsAsciiDigit)))
+            throw new ArgumentException("A rating key must be 1 to 20 digits.", nameof(ratingKeys));
+
+        const string basePath = "/library/metadata";
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var chunk in keys.Chunk(MaxKeysPerViewCountRequest))
+        {
+            var path = $"{basePath}/{string.Join(',', chunk)}";
+            using var doc = await SendAsync(path, query: null, extraHeaders: null, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
+            try
+            {
+                var container = GetMediaContainer(doc.RootElement);
+                if (!container.TryGetProperty("Metadata", out var metadata) || metadata.ValueKind == JsonValueKind.Null)
+                    continue;
+                if (metadata.ValueKind != JsonValueKind.Array)
+                    throw new InvalidDataException("Metadata is not an array");
+                foreach (var entry in metadata.EnumerateArray())
+                {
+                    if (entry.ValueKind != JsonValueKind.Object)
+                        throw new InvalidDataException("Metadata entry is not an object");
+                    if (!entry.TryGetProperty("ratingKey", out var rkEl) || rkEl.ValueKind == JsonValueKind.Null)
+                        throw new InvalidDataException("Missing ratingKey");
+                    counts[ParseScalarString(rkEl)] = ParseViewCount(entry);
+                }
+            }
+            catch (Exception ex) when (IsMalformedBody(ex))
+            {
+                throw BadBody(basePath, ex);
+            }
+        }
+        return counts;
+    }
+
     public async Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct = default)
     {
         const string path = "/status/sessions/history/all";
