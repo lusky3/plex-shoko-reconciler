@@ -32,7 +32,7 @@ public sealed class PxarSessionTests : IAsyncDisposable
     public PxarSessionTests()
     {
         var settings = new FakeSettings(_h.Config, _h.Rules);
-        _worker = new ReconcileWorker(_h.Runner, settings, NullLogger<ReconcileWorker>.Instance);
+        _worker = new ReconcileWorker(_h.Runner, settings, NullLogger<ReconcileWorker>.Instance, _h.Plex);
         _worker.Update(s => s with { LoopRunning = true });
         _ledger = new LedgerStore(_tmp.File("ledger.sqlite"));
         var reports = new ReportWriter(_tmp.File("reports"));

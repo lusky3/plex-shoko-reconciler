@@ -147,7 +147,6 @@ public sealed class ReconcileRunnerTests : IDisposable
     [Theory]
     [InlineData("anidb_not_anidb_user")]
     [InlineData("anidb_nothing_planned")]
-    [InlineData("anidb_sync_busy")]
     [InlineData("anidb_sync_failed")]
     [InlineData("anidb_generic_queued")]
     public async Task AnAlreadyWatchedManualLinkDoesNotBlockALaterWriteOnTheNextRun(string syncResult)
@@ -167,6 +166,59 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Equal(2, Assert.Single(_h.Shoko.Writes).FileId);
         Assert.Contains(("R2", "skipped", "new_watch", "shoko_already_watched"), Reasons(second));
         Assert.False(second.Counts.ContainsKey("capped"));
+    }
+
+    // Busy means Shoko's own MyList sync holds the lock: nothing was tried, so it uses no budget and is not
+    // remembered. The later write goes through in the same run, and the link is tried again on the next.
+    [Fact]
+    public async Task ABusySyncOfAnAlreadyWatchedManualLinkUsesNoBudgetAndIsTriedAgainNextRun()
+    {
+        AlreadyWatchedManualLink(1);
+        _h.NewWatch(shokoId: 2, fid: 1002, eid: 52, key: "rk2");
+        _h.Config.MaxWrites = 1;
+        _h.Shoko.SyncResult = Domain.Reasons.AnidbSyncBusy;
+
+        var first = await _h.Run();
+        Assert.Equal([1], _h.Shoko.Syncs);
+        Assert.Equal(2, Assert.Single(_h.Shoko.Writes).FileId);
+        Assert.False(first.Counts.ContainsKey("capped"));
+
+        _h.Shoko.SyncResult = Domain.Reasons.AnidbGenericQueued;
+        await _h.Run();
+        Assert.Equal([1, 1], _h.Shoko.Syncs);
+    }
+
+    // While Shoko's MyList sync holds the lock every file would wait and retry in turn (about 4 s each). After the
+    // first busy answer of a run the rest get one look each; waiting comes back once a sync gets through.
+    [Fact]
+    public async Task AfterABusySyncTheRestOfTheRunDoesNotWaitAndRetry()
+    {
+        for (var i = 1; i <= 3; i++)
+        {
+            _h.AddFile(i, 12000 + i, 50 + i, $"/shoko/a/e{i}.mkv");
+            _h.Shoko.Files[i] = _h.Shoko.Files[i] with { AniDBFileId = null, ManualLink = true };
+            _h.AddItem($"rk{i}", $"/plex/a/e{i}.mkv", views: 1, last: "2026-02-10T20:00:00+00:00");
+            _h.AddPlay($"rk{i}", "2026-02-10T20:00:00+00:00");
+        }
+        _h.Shoko.SyncResult = Domain.Reasons.AnidbSyncBusy;
+
+        var result = await _h.Run();
+
+        Assert.Equal(3, result.Count(Status.Applied));
+        Assert.Equal([true, false, false], _h.Shoko.SyncRetries);
+
+        // a later run starts over, and a sync that gets through turns waiting back on
+        _h.Clock.Now += TimeSpan.FromMinutes(1);
+        for (var i = 4; i <= 5; i++)
+        {
+            _h.AddFile(i, 12000 + i, 50 + i, $"/shoko/a/e{i}.mkv");
+            _h.Shoko.Files[i] = _h.Shoko.Files[i] with { AniDBFileId = null, ManualLink = true };
+            _h.AddItem($"rk{i}", $"/plex/a/e{i}.mkv", views: 1, last: "2026-02-10T20:00:00+00:00");
+            _h.AddPlay($"rk{i}", "2026-02-10T20:00:00+00:00");
+        }
+        _h.Shoko.SyncResult = Domain.Reasons.AnidbGenericQueued;
+        await _h.Run();
+        Assert.Equal([true, false, false, true, true], _h.Shoko.SyncRetries);
     }
 
     [Fact]

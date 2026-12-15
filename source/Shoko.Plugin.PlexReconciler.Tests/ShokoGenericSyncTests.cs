@@ -156,6 +156,19 @@ public sealed class ShokoGenericSyncTests
         return await task;
     }
 
+    // The runner asks for this once a sync of the same run was busy: one look, no waiting.
+    [Fact]
+    public async Task SyncToldNotToRetryAsksOnceAndReportsBusyWithoutWaiting()
+    {
+        _mylist.Setup(m => m.SyncAsync(It.IsAny<IEnumerable<IShokoEpisode>>(), It.IsAny<MylistSyncOptions?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((MylistSyncResult?)null);
+
+        var detail = await Sync().SyncAsync(VideoId, _ct, retryWhenBusy: false); // completes without the clock moving
+
+        Assert.Equal(Reasons.AnidbSyncBusy, detail);
+        _mylist.Verify(m => m.SyncAsync(It.IsAny<IEnumerable<IShokoEpisode>>(), It.IsAny<MylistSyncOptions?>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [Fact]
     public async Task SyncRetriesBusyThreeTimesThenReportsBusy()
     {

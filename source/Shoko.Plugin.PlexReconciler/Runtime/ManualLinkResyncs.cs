@@ -4,7 +4,7 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// Which manual links that Shoko already has watched had their AniDB generic entries synced lately. Such a SET
 /// leaves no ledger row, so the planner plans it again on every run until the MyList shows the entries; without
 /// this, the same links would be synced on every run and use the write budget of later writes each time. A file is
-/// synced at most once per <see cref="Interval"/>, whatever the sync answered. Held in memory only: after a restart
+/// synced at most once per <see cref="Interval"/>, whatever the sync answered, unless Shoko was busy and nothing was tried. Held in memory only: after a restart
 /// each file may be synced once more. Safe to use from any thread.
 /// </summary>
 internal sealed class ManualLinkResyncs(TimeProvider time)
@@ -25,5 +25,12 @@ internal sealed class ManualLinkResyncs(TimeProvider time)
                 _triedAt.Remove(expired);
             return _triedAt.TryAdd(fileId, now);
         }
+    }
+
+    /// <summary>Takes back a recorded attempt that tried nothing (Shoko was busy), so the next run may try again.</summary>
+    public void Forget(int fileId)
+    {
+        lock (_gate)
+            _triedAt.Remove(fileId);
     }
 }

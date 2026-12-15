@@ -39,7 +39,7 @@ public sealed class ShokoGenericSync(
         DeleteType = MylistDeleteType.DeleteLocalOnly,
     };
 
-    public async Task<string> SyncAsync(int videoId, CancellationToken cancellationToken)
+    public async Task<string> SyncAsync(int videoId, CancellationToken cancellationToken, bool retryWhenBusy = true)
     {
         try
         {
@@ -55,7 +55,8 @@ public sealed class ShokoGenericSync(
             if (episodes.Count == 0 || anidbEpisodeIds.Count == 0)
                 return Reasons.AnidbNothingPlanned;
 
-            for (var attempt = 1; attempt <= Attempts; attempt++)
+            var attempts = retryWhenBusy ? Attempts : 1;
+            for (var attempt = 1; attempt <= attempts; attempt++)
             {
                 if (attempt > 1)
                     await Task.Delay(RetryDelay, time, cancellationToken).ConfigureAwait(false);

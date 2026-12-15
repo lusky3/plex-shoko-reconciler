@@ -28,7 +28,7 @@ public sealed class ReconcileScheduledActionTests : IDisposable
         _h.Config.PlexUrl = "http://plex:32400";
         _h.Rules.PlexSections = [4];
         _settings = new FakeSettings(_h.Config, _h.Rules);
-        _worker = new ReconcileWorker(_h.Runner, _settings, NullLogger<ReconcileWorker>.Instance);
+        _worker = new ReconcileWorker(_h.Runner, _settings, NullLogger<ReconcileWorker>.Instance, _h.Plex);
     }
 
     public void Dispose() => _h.Dispose();

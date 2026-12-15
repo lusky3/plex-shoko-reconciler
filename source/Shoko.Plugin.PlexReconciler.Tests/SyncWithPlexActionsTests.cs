@@ -48,7 +48,7 @@ public sealed class SyncWithPlexActionsTests : IDisposable
         _h.Config.PlexUrl = "http://plex:32400";
         _h.Rules.PlexSections = [4];
         _settings = new FakeSettings(_h.Config, _h.Rules);
-        _worker = new ReconcileWorker(_h.Runner, _settings, _workerLog);
+        _worker = new ReconcileWorker(_h.Runner, _settings, _workerLog, _h.Plex);
     }
 
     public void Dispose() => _h.Dispose();

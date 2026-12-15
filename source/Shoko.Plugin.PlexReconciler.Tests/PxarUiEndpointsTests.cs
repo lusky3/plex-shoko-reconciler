@@ -109,7 +109,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _config.WebhookToken = WebhookSecret;
         _config.PlexUrl = "http://plex:32400";
         var settings = _settings = new FakeSettings(_config, _rules);
-        _worker = new ReconcileWorker(_h.Runner, settings, NullLogger<ReconcileWorker>.Instance);
+        _worker = new ReconcileWorker(_h.Runner, settings, NullLogger<ReconcileWorker>.Instance, _h.Plex);
         // The worker is never started here; the pages are shown as they look while its loop runs.
         _worker.Update(s => s with { LoopRunning = true });
         // The same store the worker's runner writes to, so a run's reports are the ones the pages and the scans read.

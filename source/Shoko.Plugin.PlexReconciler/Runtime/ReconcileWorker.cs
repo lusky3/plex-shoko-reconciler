@@ -32,9 +32,9 @@ public sealed class ReconcileWorker(
     ReconcileRunner runner,
     IReconcileSettings settings,
     ILogger<ReconcileWorker> logger,
+    IPlexClient plex,
     TimeProvider? clock = null,
-    ISystemService? shoko = null,
-    IPlexClient? plex = null) : BackgroundService
+    ISystemService? shoko = null) : BackgroundService
 {
     /// <summary>Most scoped requests that wait at once. Webhook callers feed the queue, so it must not grow without limit.</summary>
     public const int MaxQueuedScopedRequests = TriggerQueue.MaxScopedRequests;
@@ -214,12 +214,9 @@ public sealed class ReconcileWorker(
     /// has played, one Plex did not return, and every key on its last re-check, which is never probed so that its
     /// <c>recheck_gave_up</c> row is still reported. A probe that fails changes nothing: every due key gets its run.
     /// An item with a history play but a view count of 0 looks unplayed here; the last, full re-check sees it.
-    /// Without a Plex client nothing is probed.
     /// </summary>
     internal async Task<IReadOnlyList<string>> ProbeDueAsync(IReadOnlyList<string> due, CancellationToken ct)
     {
-        if (plex is null)
-            return due;
         var probed = due.Where(key => Rechecks.Attempt(key) is { } attempt && attempt < RecheckSchedule.Delays.Count).ToList();
         if (probed.Count == 0)
             return due;

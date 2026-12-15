@@ -104,7 +104,13 @@ public sealed class ReconcileWorkerTests : IDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private ReconcileWorker Worker() => new(_runner, _settings, _log, _time);
+    /// <summary>
+    /// A worker whose Plex probe is unavailable, so every due re-check gets its full run: what the tests of the
+    /// schedule itself count. <see cref="ProbingWorker"/> is the one with a working probe.
+    /// </summary>
+    private ReconcileWorker Worker() => new(_runner, _settings, _log, Unprobed(), _time);
+
+    private ControlledPlex Unprobed() => new(_h.Plex) { ThrowOnProbe = new PlexException("no probe in this test") };
 
     /// <summary>A Shoko whose start-up finishes when <paramref name="startup"/> does; <c>IsStarted</c> follows it.</summary>
     private static ISystemService ShokoStarting(TaskCompletionSource startup)
@@ -115,7 +121,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         return shoko.Object;
     }
 
-    private ReconcileWorker WorkerWaitingFor(TaskCompletionSource startup) => new(_runner, _settings, _log, _time, ShokoStarting(startup));
+    private ReconcileWorker WorkerWaitingFor(TaskCompletionSource startup) => new(_runner, _settings, _log, Unprobed(), _time, ShokoStarting(startup));
 
     private static TaskCompletionSource NewStartup() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -383,7 +389,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         var shoko = new Mock<ISystemService>();
         shoko.Setup(x => x.IsStarted).Returns(false);
         shoko.Setup(x => x.WaitForStartupAsync()).Throws(new InvalidOperationException("boom"));
-        return new ReconcileWorker(_runner, _settings, _log, _time, shoko.Object);
+        return new ReconcileWorker(_runner, _settings, _log, Unprobed(), _time, shoko.Object);
     }
 
     private async Task AssertUnexpectedStartupFailureIsOneFailedRun(ReconcileWorker worker)
@@ -601,7 +607,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         }
     }
 
-    private ReconcileWorker WorkerOn(TimeProvider clock) => new(_runner, _settings, _log, clock);
+    private ReconcileWorker WorkerOn(TimeProvider clock) => new(_runner, _settings, _log, Unprobed(), clock);
 
     [Fact]
     public async Task NotReadyRunIsRetriedWithBackOff()
@@ -1423,7 +1429,7 @@ public sealed class ReconcileWorkerTests : IDisposable
 
     // ---- the probe before a re-check (P-2 to P-5) ----
 
-    private ReconcileWorker ProbingWorker(TimeProvider? clock = null) => new(_runner, _settings, _log, clock ?? _time, plex: _plex);
+    private ReconcileWorker ProbingWorker(TimeProvider? clock = null) => new(_runner, _settings, _log, _plex, clock ?? _time);
 
     /// <summary>Defers the keys and takes them for their <paramref name="attempt"/>th re-check, as the loop would.</summary>
     private IReadOnlyList<string> TakenFor(ReconcileWorker worker, int attempt, params string[] keys)
@@ -1522,12 +1528,13 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Fact]
-    public async Task AWorkerWithoutAPlexClientProbesNothing()
+    public async Task AWorkerWhoseProbeIsUnavailableSendsEveryDueKeyToTheRun()
     {
         var worker = Worker();
         var due = TakenFor(worker, 1, "100");
 
         Assert.Equal(["100"], await worker.ProbeDueAsync(due, Ct));
+        Assert.Equal(1, worker.Rechecks.Attempt("100")); // still taken: its run reports back
     }
 
     // End to end: the trigger run, two probes that cost no run, and the last re-check in full with its gave-up row.
