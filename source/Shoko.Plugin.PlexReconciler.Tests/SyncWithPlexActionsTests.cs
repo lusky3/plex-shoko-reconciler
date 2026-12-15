@@ -399,10 +399,46 @@ public sealed class SyncWithPlexActionsTests : IDisposable
         var entry = Assert.Single(_log.Entries, e => e.Message.Contains("Sync with Plex"));
         Assert.Equal(LogLevel.Information, entry.Level);
         Assert.Contains("episode 9:", entry.Message);
-        Assert.Contains("1 row(s) were reported", entry.Message);
+        Assert.Contains("nothing was written (1 reported)", entry.Message);
         Assert.Contains(meta.RunId, entry.Message);
         Assert.DoesNotContain("/", entry.Message);
         Assert.DoesNotContain("token", entry.Message);
+    }
+
+    // MaxWrites 0 is a supported setting: the planned write becomes a capped row and nothing is written. The line
+    // must name the target and say what the rows were, not that the episode is in sync.
+    [Fact]
+    public async Task ARunWhoseOnlyRowsAreCapped_LogsOneLineWithWhatTheRowsWere()
+    {
+        _h.Config.MaxWrites = 0;
+        TwoWatches();
+
+        await ForEpisode(50, localId: 9).Execute(Ct);
+
+        Assert.Empty(_h.Shoko.Writes);
+        var meta = ReportWriter_Meta(Assert.Single(Directory.GetFiles(_h.ReportsPath, "*.json")));
+        var entry = Assert.Single(_log.Entries, e => e.Message.Contains("Sync with Plex"));
+        Assert.Equal(LogLevel.Information, entry.Level);
+        Assert.Contains("episode 9:", entry.Message);
+        Assert.Contains("nothing was written (1 capped)", entry.Message);
+        Assert.DoesNotContain("already in sync", entry.Message);
+        Assert.Contains(meta.RunId, entry.Message);
+        Assert.DoesNotContain("/", entry.Message);
+    }
+
+    // Shoko's contract for a cancelled action is an OperationCanceledException, also when there is nothing to run.
+    [Fact]
+    public async Task AnEmptyTargetWithACancelledToken_IsCancelledNotFinished()
+    {
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ForSeries(7, []).Execute(cancelled.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ForVideo(33).Execute(cancelled.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ForEpisode(0).Execute(cancelled.Token));
+
+        AssertNoRun();
+        Assert.Empty(_log.Entries);
     }
 
     [Fact]

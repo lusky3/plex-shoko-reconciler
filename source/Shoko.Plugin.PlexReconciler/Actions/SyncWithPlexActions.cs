@@ -18,7 +18,7 @@ internal static class SyncWithPlex
 
     /// <summary>
     /// Runs the scope. A target with no AniDB episode (a series with no episodes, a file linked to none) is a normal
-    /// finish: one log line and no run.
+    /// finish: one log line and no run. A cancelled token is a cancelled action even then.
     /// </summary>
     public static async Task RunAsync(
         ReconcileWorker worker, ILogger logger, string kind, int id, IEnumerable<IShokoEpisode> episodes, CancellationToken token)
@@ -27,6 +27,7 @@ internal static class SyncWithPlex
         var eids = episodes.Select(e => e.AnidbEpisodeID).Where(eid => eid > 0).ToHashSet();
         if (eids.Count == 0)
         {
+            token.ThrowIfCancellationRequested();
             logger.LogInformation("Sync with Plex: {Kind} {Id} has no AniDB episodes, so there is nothing to sync", kind, id);
             return;
         }
@@ -41,12 +42,16 @@ internal static class SyncWithPlex
                 "Sync with Plex: {Kind} {Id}: nothing to change for its {Episodes} AniDB episode(s); they are already in sync or not in the chosen Plex libraries. Run {RunId} changed nothing",
                 kind, id, eids.Count, result.RunId);
         }
-        else if (result.Count(Status.Applied) == 0 && result.Count(Status.Failed) == 0 && result.Count(Status.Reported) > 0)
+        else if (result.Count(Status.Applied) == 0)
         {
-            // For example a snapshot incomplete file: nothing was written, and the report is where to look.
+            // Rows, but no write: reported only (a snapshot incomplete file), capped (MaxWrites), or skipped. The
+            // line says which, by the status names the report uses, and the report is where to look.
+            var rows = string.Join(
+                ", ",
+                result.Counts.Where(c => c.Value > 0).OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{c.Value} {c.Key}"));
             logger.LogInformation(
-                "Sync with Plex: {Kind} {Id}: nothing was written; {Reported} row(s) were reported only (see the run report). Run {RunId}",
-                kind, id, result.Count(Status.Reported), result.RunId);
+                "Sync with Plex: {Kind} {Id}: nothing was written ({Rows}); see the run report. Run {RunId}",
+                kind, id, rows, result.RunId);
         }
     }
 }

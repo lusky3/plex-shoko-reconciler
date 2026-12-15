@@ -59,7 +59,7 @@ Shoko can list an action on a series, an episode and a file. The plugin adds one
 - It appears wherever Shoko lists actions for those entities. This has not been confirmed in Shoko's web UI yet; if you don't see it there, please report it.
 - Planning covers every Plex item whatever the scope, so a quick action costs about as much as one normal run. Only what is listed and written is narrowed.
 - The run is recorded on the Runs page with the source `quick_action`, and a quick action waits its turn behind a run in progress like any other run.
-- When it has nothing to change (the episodes are already in sync, or they are not in the chosen Plex libraries), it logs one Information line in Shoko's log that names the kind, the id and the run id. A series, episode or file with no AniDB episode logs one line too and starts no run. A run that ends not cleanly (a failed write, an unreadable ledger row, an unavailable MyList) fails the job in Shoko's queue with the run id in its message; other failures, such as a Plex read error, surface the underlying error without a run id.
+- When it has nothing to change (the episodes are already in sync, or they are not in the chosen Plex libraries), it logs one Information line in Shoko's log that names the kind, the id and the run id. A series, episode or file with no AniDB episode logs one line too and starts no run. A run that wrote nothing but has rows (reported only, capped by `MaxWrites`, or skipped) logs one line with the number of rows per status. A run that ends not cleanly (a failed write, an unreadable ledger row, an unavailable MyList) fails the job in Shoko's queue with the run id in its message; other failures, such as a Plex read error, surface the underlying error without a run id.
 
 ## Settings
 

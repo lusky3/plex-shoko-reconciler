@@ -118,11 +118,11 @@ deferral only when its source is `trigger_token` or `plex_webhook`. A re-check r
   `Eid`, a file to the `Eids` of its linked episodes; a target with no Shoko files, or whose files are in no Plex
   library, finishes the job and never throws. A target with no AniDB episode logs one Information line naming the kind
   and the id. A run that changes nothing (the episodes are already in sync, or not in the chosen Plex libraries)
-  logs one Information line naming the kind, the id, the episode count and the run id. A run that applied and failed
-  nothing but only reported rows logs one Information line naming the kind, the id, the number of reported rows and
-  the run id. Both are there because Shoko's actions report by logging.
+  logs one Information line naming the kind, the id, the episode count and the run id. A run that ended cleanly and wrote
+  nothing but has rows (reported only, capped by `MaxWrites`, or skipped) logs one Information line naming the kind,
+  the id, the number of rows per status and the run id. These are there because Shoko's actions report by logging.
 - **Q-6** An action fails its job (throws `InvalidOperationException`, naming the run id) when the run does not end
-  with the worker status `ok`, and throws `OperationCanceledException` when its token is cancelled; Shoko not being
+  with the worker status `ok`, and throws `OperationCanceledException` when its token is cancelled, also for a target with no AniDB episode; Shoko not being
   ready fails the job with the plain message "Shoko is still starting", as for the scheduled actions.
 
 ## Known limitations
