@@ -43,6 +43,7 @@ public sealed class ReconcileRunner(
     IPlexClient plex,
     IShokoSnapshotReader snapshots,
     IShokoWatchWriter watches,
+    IShokoGenericSync genericSync,
     LedgerStore ledger,
     ReportWriter reports,
     IReconcileSettings settings,
@@ -51,6 +52,7 @@ public sealed class ReconcileRunner(
     PxarLedgerDropIn? pxarDropIn = null)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly ManualLinkResyncs _resyncs = new(time);
 
     /// <param name="source">What started the run (a <see cref="RunSources"/> value); kept in the run's meta file.</param>
     public async Task<RunResult> RunAsync(
@@ -93,8 +95,8 @@ public sealed class ReconcileRunner(
 
         var (actions, unplayed, titles) = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
         var executor = new Executor(
-            plex, snapshots, watches, ledger, runId, apply, WriteBudget(config, limit), snapshot.Index.FileState, ct,
-            HoldBackReason(written), plexServerChanged);
+            plex, snapshots, watches, genericSync, _resyncs, ledger, logger, runId, apply, WriteBudget(config, limit),
+            snapshot.Index.FileState, ct, HoldBackReason(written), plexServerChanged);
         var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
         outcomes.AddRange(DeferralRows(RecheckSchedule.RoleOf(apply, scope, source), scope, unplayed, titles));
         var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
@@ -384,7 +386,10 @@ public sealed class ReconcileRunner(
         IPlexClient plex,
         IShokoSnapshotReader snapshots,
         IShokoWatchWriter watches,
+        IShokoGenericSync genericSync,
+        ManualLinkResyncs resyncs,
         LedgerStore ledger,
+        ILogger logger,
         string runId,
         bool apply,
         int budget,
@@ -521,7 +526,22 @@ public sealed class ReconcileRunner(
                     return new Outcome(action, Status.Skipped, Reasons.Shutdown);
                 stats = watches.ReadStats(fileId);
                 if (stats.Watched)
-                    return new Outcome(action, Status.Skipped, Reasons.ShokoAlreadyWatched); // never overwrite
+                {
+                    // Never overwrite; but a manual link's AniDB generic entries may still be missing. Each such
+                    // sync uses one unit of the write budget, so a backlog of them is spread over several runs.
+                    // (The budget was checked before this action started, so it is positive here.) This action
+                    // leaves no ledger row and is planned again on the next run, so a file is synced at most once
+                    // a day: otherwise a sync that changes nothing would use the budget of later writes every run.
+                    if (action.ManualLink && resyncs.TryBegin(fileId))
+                    {
+                        budget--;
+                        logger.LogInformation(
+                            "Manual link {FileId} already watched in Shoko; AniDB generic sync: {Result}",
+                            fileId,
+                            await RunGenericSyncAsync(fileId).ConfigureAwait(false));
+                    }
+                    return new Outcome(action, Status.Skipped, Reasons.ShokoAlreadyWatched);
+                }
                 if (stop.IsCancellationRequested)
                     return new Outcome(action, Status.Skipped, Reasons.Shutdown);
                 await watches.WriteWatchedAsync(fileId, when, CancellationToken.None).ConfigureAwait(false);
@@ -539,17 +559,35 @@ public sealed class ReconcileRunner(
             {
                 ["shoko_last_watched_at"] = IsoTime.Utc(ShokoWatchWriter.TruncateToSeconds(when)),
             };
-            return new Outcome(action, Status.Applied, "", ShokoAudit(stats), written);
+            var detail = action.ManualLink ? await RunGenericSyncAsync(fileId).ConfigureAwait(false) : "";
+            return new Outcome(action, Status.Applied, detail, ShokoAudit(stats), written);
         }
 
         /// <summary>
-        /// Shoko may have re-linked or replaced the file since planning: only write if it still links the same fid
-        /// and episodes, not manually, and still sits at the exact path the Plex item matched.
+        /// The port never throws and answers <c>anidb_sync_failed</c> when the stop token cancels it; this keeps even a
+        /// broken one from changing the action's status.
+        /// </summary>
+        private async Task<string> RunGenericSyncAsync(int fileId)
+        {
+            try
+            {
+                return await genericSync.SyncAsync(fileId, stop).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "AniDB generic sync for manual link {FileId} threw", fileId);
+                return Reasons.AnidbSyncFailed;
+            }
+        }
+
+        /// <summary>
+        /// Shoko may have re-linked or replaced the file since planning: only write if it still has the same
+        /// manual-link flag, the same fid (recognised files only), the same episodes, and the exact path the Plex
+        /// item matched.
         /// </summary>
         private static bool ShokoChangedSince(ReconcileAction action, ShokoVideoEntry current) =>
-            current.AniDBFileId is null
-            || current.AniDBFileId != action.Fid
-            || current.ManualLink
+            current.ManualLink != action.ManualLink
+            || (!action.ManualLink && (current.AniDBFileId is null || current.AniDBFileId != action.Fid))
             || !current.EpisodeIds.Order().SequenceEqual(action.Eids.Order())
             || action.MatchedPath is null
             || !current.AbsolutePaths.Contains(action.MatchedPath);

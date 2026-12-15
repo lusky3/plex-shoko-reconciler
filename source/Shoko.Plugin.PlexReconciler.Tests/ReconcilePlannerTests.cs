@@ -202,7 +202,10 @@ public class ReconcilePlannerTests
 
     private static Scenario SNoDate() => Simple(items: [Item("a", "/p/x.mkv", last: null)]);
 
-    private static Scenario SManualLink() => Simple(files: [Shoko(1, 12345, [50], "/p/x.mkv", manual: true)]);
+    private static Scenario SManualLink() => Simple(
+        files: [Shoko(1, null, [50], "/p/x.mkv", manual: true)],
+        history: History(("a", [T2])),
+        noSnapshotRow: true);
 
     private static Scenario SUnrecognised() => Simple(files: [Shoko(1, null, [50], "/p/x.mkv")]);
 
@@ -379,8 +382,75 @@ public class ReconcilePlannerTests
     [Fact]
     public void ManualLinkAndUnrecognisedReportOnly()
     {
-        Assert.Equal([(ActionKind.Report, Rule.R4, "manual_link")], SManualLink().Run().Select(a => (a.Kind, a.Rule, a.Reason)));
+        var set = Assert.Single(SManualLink().Run());
+        Assert.Equal((ActionKind.SetFileWatched, Rule.R2, (int?)null, true, "new_watch"), (set.Kind, set.Rule, set.Fid, set.ManualLink, set.Reason));
         Assert.Equal([(ActionKind.Report, Rule.R4, "unrecognised")], SUnrecognised().Run().Select(a => (a.Kind, a.Rule, a.Reason)));
+    }
+
+    private static Scenario ManualLinkScenario(
+        int[]? eids = null, int views = 1, Dictionary<string, IReadOnlyList<DateTimeOffset>>? history = null,
+        List<MyListSnapshotEntry>? entries = null, DateTimeOffset? last = null) =>
+        Simple(
+            items: [Item("a", "/p/x.mkv", views: views, last: last ?? T2)],
+            files: [Shoko(1, null, eids ?? [50], "/p/x.mkv", manual: true)],
+            entries: entries,
+            history: history ?? History(("a", [T2])),
+            noSnapshotRow: true);
+
+    [Fact]
+    public void ManualLinkPlayedWithNoWatchedEpisodePlansR2()
+    {
+        var set = Assert.Single(ManualLinkScenario().Run());
+        Assert.Equal((ActionKind.SetFileWatched, Rule.R2, (int?)null, true, "new_watch"), (set.Kind, set.Rule, set.Fid, set.ManualLink, set.Reason));
+    }
+
+    [Fact]
+    public void ManualLinkNeverPlayedWithAllGenericEntriesWatchedPlansR1()
+    {
+        var acts = ManualLinkScenario(eids: [50, 51], views: 0, history: History(),
+            entries: [Entry(null, 50, T1), Entry(null, 51, T1)]).Run();
+        var mark = Assert.Single(acts);
+        Assert.Equal(ActionKind.MarkPlexPlayed, mark.Kind);
+    }
+
+    [Fact]
+    public void ManualLinkPlayedAndAllEpisodesWatchedPlansNothing() =>
+        Assert.Empty(ManualLinkScenario(entries: [Entry(null, 50, T1)]).Run());
+
+    [Fact]
+    public void ManualLinkPartiallyWatchedReportsPartialEpisode()
+    {
+        var acts = ManualLinkScenario(eids: [50, 51], entries: [Entry(null, 50, T1)]).Run();
+        Assert.Equal([(Rule.R4, "partial_episode")], Reports(acts));
+        Assert.Empty(Sets(acts));
+    }
+
+    [Fact]
+    public void ManualLinkNeverPlansR3()
+    {
+        var acts = ManualLinkScenario(history: History(("a", [T3])), entries: [Entry(null, 50, T1)]).Run();
+        Assert.Empty(Sets(acts));
+    }
+
+    [Fact]
+    public void ManualLinkPendingLedgerSetCountsAsWatched()
+    {
+        var acts = ManualLinkScenario().Run(pending: [new PendingWatch(1, null, new[] { 50 }, T2)]);
+        Assert.Empty(Sets(acts));
+    }
+
+    [Fact]
+    public void ManualLinkBesideRecognisedFileReportsMultiVersion()
+    {
+        var sc = Simple(
+            items: [Item("a", ["/p/x.mkv", "/p/x2.mkv"])],
+            files: [Shoko(1, null, [50], "/p/x.mkv", manual: true), Shoko(2, 777, [50], "/p/x2.mkv")],
+            entries: [Entry(777, 50, null)],
+            history: History(("a", [T2])),
+            noSnapshotRow: true);
+        var acts = sc.Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R4, "multi_version"), (Rule.R4, "multi_version")], Reports(acts));
     }
 
     [Fact]
@@ -650,6 +720,35 @@ public class ReconcilePlannerTests
         Assert.Empty(Sets(acts));
         Assert.Equal([(Rule.R4, "eid_mismatch")], Reports(acts));
         Assert.Equal(((int?)1, (int?)12345), (acts[0].FileId, acts[0].Fid));
+    }
+
+    // A manual link's AniDB file id is ignored, so what the MyList holds for that id cannot make it a mismatch
+    // or an incomplete snapshot.
+    [Fact]
+    public void AManualLinkWithAFileIdIsNeverAnEidMismatch()
+    {
+        var acts = Simple(
+            items: [Item("a", "/p/x.mkv", views: 1, last: T2)],
+            files: [Shoko(1, 12345, [50], "/p/x.mkv", manual: true)],
+            entries: [Entry(12345, 51, null)],
+            history: History(("a", [T2])),
+            noSnapshotRow: true).Run();
+        Assert.Empty(Reports(acts));
+        var set = Assert.Single(Sets(acts));
+        Assert.Equal((Rule.R2, true), (set.Rule, set.ManualLink));
+    }
+
+    [Fact]
+    public void AManualLinkWithAFileIdIsNeverSnapshotIncomplete()
+    {
+        var acts = Simple(
+            items: [Item("a", "/p/x.mkv", views: 1, last: T2)],
+            files: [Shoko(1, 12345, [50, 51], "/p/x.mkv", manual: true)],
+            entries: [Entry(12345, 51, null)],
+            history: History(("a", [T2])),
+            noSnapshotRow: true).Run();
+        Assert.Empty(Reports(acts));
+        Assert.Equal(Rule.R2, Assert.Single(Sets(acts)).Rule);
     }
 
     [Fact]

@@ -205,6 +205,7 @@ public sealed class ShokoAdapterTests
             h.Plex,
             Reader(Mylist(), videos),
             h.Shoko,
+            h.Shoko,
             ledger,
             new Storage.ReportWriter(h.ReportsPath),
             h.Settings,

@@ -255,7 +255,8 @@ public static class ReconcilePlanner
             MatchedPath: matchedPath,
             AnimeId: file.AnimeId,
             ReleaseGroup: file.ReleaseGroup,
-            PlexViewCount: plexViewCount);
+            PlexViewCount: plexViewCount,
+            ManualLink: file.ManualLink);
 
     private static Resolution Reports(params ReconcileAction[] reports) => new([], reports);
 
@@ -276,10 +277,8 @@ public static class ReconcilePlanner
             return Reports(fallback.Select(f => Report(Rule.R4, Reasons.FallbackMatch, ratingKey, f)).ToArray());
         }
         var files = matches.Select(m => m.File).ToList();
-        if (files.Count == 0 || files.Any(f => f.AniDBFileId is null))
+        if (files.Count == 0 || files.Any(f => f.AniDBFileId is null && !f.ManualLink))
             return Reports(Report(Rule.R4, Reasons.Unrecognised, ratingKey));
-        if (files.Any(f => f.ManualLink))
-            return Reports(Report(Rule.R4, Reasons.ManualLink, ratingKey));
         if (files.Any(f => f.EpisodeIds.Count == 0))
             return Reports(Report(Rule.R4, Reasons.NoEpisodes, ratingKey));
         return new Resolution(matches, []);
@@ -290,7 +289,8 @@ public static class ReconcilePlanner
     /// row per MyList id, so a file covering several episodes loses rows in cached reads until the next full fetch.
     /// </summary>
     private static bool SnapshotIncomplete(ShokoVideoEntry file, MyListIndex snapshot) =>
-        file.EpisodeIds.Count > 1
+        !file.ManualLink // its AniDB file id is ignored; it is judged by episode
+        && file.EpisodeIds.Count > 1
         && snapshot.EidsForFid(file.AniDBFileId) is { Count: > 0 } anidbEids
         && anidbEids.IsProperSubsetOf(file.EpisodeIds);
 
@@ -317,7 +317,8 @@ public static class ReconcilePlanner
     /// not a disagreement (see <see cref="SnapshotIncomplete"/>); one that holds more than Shoko's is.
     /// </summary>
     private static bool EidMismatch(ShokoVideoEntry file, MyListIndex snapshot) =>
-        snapshot.EidsForFid(file.AniDBFileId) is { Count: > 0 } anidbEids
+        !file.ManualLink // its AniDB file id is ignored; it is judged by episode
+        && snapshot.EidsForFid(file.AniDBFileId) is { Count: > 0 } anidbEids
         && !anidbEids.SetEquals(file.EpisodeIds)
         && !SnapshotIncomplete(file, snapshot);
 
@@ -406,11 +407,20 @@ public static class ReconcilePlanner
     {
         var ratingKey = item.RatingKey;
         var state = ctx.WatchStateWithPlanned;
-        if (state.FidWatched(file.AniDBFileId))
-            return null;
-        if (!ctx.Snapshot.HasFid(file.AniDBFileId))
-            return Report(Rule.R4, Reasons.NotInSnapshot, ratingKey, file);
         var watched = state.WatchedEids();
+        if (file.ManualLink)
+        {
+            // no AniDB file id to look up: the generic episode entries and pending SETs are the only evidence
+            if (file.EpisodeIds.All(watched.Contains))
+                return null;
+        }
+        else
+        {
+            if (state.FidWatched(file.AniDBFileId))
+                return null;
+            if (!ctx.Snapshot.HasFid(file.AniDBFileId))
+                return Report(Rule.R4, Reasons.NotInSnapshot, ratingKey, file);
+        }
         var watchedOfFile = file.EpisodeIds.Count(watched.Contains);
         var playsAll = ctx.History.GetValueOrDefault(ratingKey) ?? [];
         if (watchedOfFile == 0)
