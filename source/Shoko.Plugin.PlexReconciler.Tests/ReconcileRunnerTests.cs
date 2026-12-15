@@ -135,8 +135,53 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Empty(_h.Shoko.Writes);
         Assert.Contains(("R2", "skipped", "new_watch", "shoko_already_watched"), Reasons(result));
         Assert.Equal([1], _h.Shoko.Syncs);
-        await _h.Run(); // no ledger row, so the same state plans and syncs again
+        await _h.Run(); // no ledger row, so the same state plans again, but the sync is not repeated within a day
+        Assert.Equal([1], _h.Shoko.Syncs);
+        _h.Clock.Now += TimeSpan.FromHours(24);
+        await _h.Run();
         Assert.Equal([1, 1], _h.Shoko.Syncs);
+    }
+
+    // A sync that changes nothing on AniDB (not the AniDB user, nothing planned, busy, failed) leaves the same SET to
+    // be planned again. It must not take the only write slot run after run.
+    [Theory]
+    [InlineData("anidb_not_anidb_user")]
+    [InlineData("anidb_nothing_planned")]
+    [InlineData("anidb_sync_busy")]
+    [InlineData("anidb_sync_failed")]
+    [InlineData("anidb_generic_queued")]
+    public async Task AnAlreadyWatchedManualLinkDoesNotBlockALaterWriteOnTheNextRun(string syncResult)
+    {
+        AlreadyWatchedManualLink(1);
+        _h.NewWatch(shokoId: 2, fid: 1002, eid: 52, key: "rk2");
+        _h.Config.MaxWrites = 1;
+        _h.Shoko.SyncResult = syncResult;
+
+        var first = await _h.Run();
+        Assert.Equal([1], _h.Shoko.Syncs);
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Equal(1, first.Counts["capped"]);
+
+        var second = await _h.Run();
+        Assert.Equal([1], _h.Shoko.Syncs); // not synced again, and no budget used
+        Assert.Equal(2, Assert.Single(_h.Shoko.Writes).FileId);
+        Assert.Contains(("R2", "skipped", "new_watch", "shoko_already_watched"), Reasons(second));
+        Assert.False(second.Counts.ContainsKey("capped"));
+    }
+
+    [Fact]
+    public async Task ABacklogOfAlreadyWatchedManualLinksIsWorkedThroughAcrossRuns()
+    {
+        for (var i = 1; i <= 3; i++)
+            AlreadyWatchedManualLink(i);
+        _h.Config.MaxWrites = 2;
+
+        await _h.Run();
+        Assert.Equal([1, 2], _h.Shoko.Syncs);
+        await _h.Run();
+        Assert.Equal([1, 2, 3], _h.Shoko.Syncs);
+        await _h.Run();
+        Assert.Equal([1, 2, 3], _h.Shoko.Syncs);
     }
 
     /// <summary>A manual link for Shoko file <paramref name="id"/> (one episode each) that Shoko already has watched.</summary>

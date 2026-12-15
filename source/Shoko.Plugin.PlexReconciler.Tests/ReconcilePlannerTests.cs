@@ -722,6 +722,35 @@ public class ReconcilePlannerTests
         Assert.Equal(((int?)1, (int?)12345), (acts[0].FileId, acts[0].Fid));
     }
 
+    // A manual link's AniDB file id is ignored, so what the MyList holds for that id cannot make it a mismatch
+    // or an incomplete snapshot.
+    [Fact]
+    public void AManualLinkWithAFileIdIsNeverAnEidMismatch()
+    {
+        var acts = Simple(
+            items: [Item("a", "/p/x.mkv", views: 1, last: T2)],
+            files: [Shoko(1, 12345, [50], "/p/x.mkv", manual: true)],
+            entries: [Entry(12345, 51, null)],
+            history: History(("a", [T2])),
+            noSnapshotRow: true).Run();
+        Assert.Empty(Reports(acts));
+        var set = Assert.Single(Sets(acts));
+        Assert.Equal((Rule.R2, true), (set.Rule, set.ManualLink));
+    }
+
+    [Fact]
+    public void AManualLinkWithAFileIdIsNeverSnapshotIncomplete()
+    {
+        var acts = Simple(
+            items: [Item("a", "/p/x.mkv", views: 1, last: T2)],
+            files: [Shoko(1, 12345, [50, 51], "/p/x.mkv", manual: true)],
+            entries: [Entry(12345, 51, null)],
+            history: History(("a", [T2])),
+            noSnapshotRow: true).Run();
+        Assert.Empty(Reports(acts));
+        Assert.Equal(Rule.R2, Assert.Single(Sets(acts)).Rule);
+    }
+
     [Fact]
     public void EidMismatchBlocksR3()
     {

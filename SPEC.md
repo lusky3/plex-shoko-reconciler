@@ -248,7 +248,7 @@ Per Plex item, the first check that applies decides:
 4. No file path at all, or any file without a `fid` that is not a manual link: R4 `unrecognised`.
 5. (Retired.) Manually linked files are no longer reported here; they are planned by episode like any other file. The `manual_link` reason stays defined and labelled so older reports still read, but the planner doesn't emit it.
 6. Any file without episodes: R4 `no_episodes`.
-7. Any file whose episodes in the MyList differ from Shoko's: R4 `eid_mismatch`, one row per such file. A file the MyList links to no episode is not a mismatch. This blocks everything for the item, R1 included.
+7. Any file whose episodes in the MyList differ from Shoko's: R4 `eid_mismatch`, one row per such file. A file the MyList links to no episode is not a mismatch, and neither is a manual link, whose `fid` is ignored (the same holds for `snapshot_incomplete_multi_episode`). This blocks everything for the item, R1 included.
 
 Then the item is either never played or played.
 
@@ -328,7 +328,7 @@ R1 write:
 R2 and R3 write:
 
 1. Re-read the video. If Shoko no longer has it, its manual-link flag differs from the planned one, its episodes or matched path changed, or (recognised files only) its `fid` changed: `failed`, detail `shoko_changed`.
-2. Read the user's data for the file. If it has a last-played date or a play count above 0: `skipped`, detail `shoko_already_watched`. No ledger row. For a manual link, the generic-entry sync below still runs and its result is logged; it uses one unit of the write budget.
+2. Read the user's data for the file. If it has a last-played date or a play count above 0: `skipped`, detail `shoko_already_watched`. No ledger row. For a manual link, the generic-entry sync below still runs and its result is logged; it uses one unit of the write budget. Because this action leaves no ledger row and is planned again on every run, a file is synced on this path at most once per 24 hours (`ManualLinkResyncs`, in memory, so once more after a restart), whatever the sync answered; within that time there is no sync and no unit is used.
 3. `IUserDataService.SaveVideoUserData` with `PlaybackCount = 1` and `LastPlayedAt` set to the date in UTC, truncated to whole seconds.
 4. Record `applied` or `failed` in the ledger.
 5. For a manual link whose write was applied, run the generic-entry sync below. The result goes in the action's `detail`. It never changes the status.

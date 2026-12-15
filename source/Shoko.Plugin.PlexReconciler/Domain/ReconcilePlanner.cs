@@ -289,7 +289,8 @@ public static class ReconcilePlanner
     /// row per MyList id, so a file covering several episodes loses rows in cached reads until the next full fetch.
     /// </summary>
     private static bool SnapshotIncomplete(ShokoVideoEntry file, MyListIndex snapshot) =>
-        file.EpisodeIds.Count > 1
+        !file.ManualLink // its AniDB file id is ignored; it is judged by episode
+        && file.EpisodeIds.Count > 1
         && snapshot.EidsForFid(file.AniDBFileId) is { Count: > 0 } anidbEids
         && anidbEids.IsProperSubsetOf(file.EpisodeIds);
 
@@ -316,7 +317,8 @@ public static class ReconcilePlanner
     /// not a disagreement (see <see cref="SnapshotIncomplete"/>); one that holds more than Shoko's is.
     /// </summary>
     private static bool EidMismatch(ShokoVideoEntry file, MyListIndex snapshot) =>
-        snapshot.EidsForFid(file.AniDBFileId) is { Count: > 0 } anidbEids
+        !file.ManualLink // its AniDB file id is ignored; it is judged by episode
+        && snapshot.EidsForFid(file.AniDBFileId) is { Count: > 0 } anidbEids
         && !anidbEids.SetEquals(file.EpisodeIds)
         && !SnapshotIncomplete(file, snapshot);
 

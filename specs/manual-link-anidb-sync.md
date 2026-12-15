@@ -29,7 +29,7 @@ A file is a manual link when `ShokoVideoEntry.ManualLink` is true. Its `AniDBFil
 
 1. Step 4 (`unrecognised`) applies only to files with no fid that are not manual links.
 2. Step 5 no longer reports. The `manual_link` reason stays defined and labelled so older reports still read, but the planner no longer emits it.
-3. Steps 6 (`no_episodes`) and 7 (`eid_mismatch`) apply unchanged. `eid_mismatch` never fires for a file without a fid.
+3. Step 6 (`no_episodes`) applies unchanged. Step 7 (`eid_mismatch`) and the `snapshot_incomplete_multi_episode` check skip manual links, also one that still carries a fid: what the MyList holds for an ignored fid says nothing about the file.
 4. R1 is unchanged: it is already judged by episode.
 5. A played item with one manually linked file:
    - every episode of the file watched (snapshot, ledger, or planned): no action;
@@ -44,7 +44,7 @@ A file is a manual link when `ShokoVideoEntry.ManualLink` is true. Its `AniDBFil
 2. Write to Shoko exactly as today.
 3. For a manual link, after the Shoko write succeeds, sync the file's generic entries (below). Also sync when the write is skipped as `shoko_already_watched`, since that is the case where Shoko is watched but AniDB may not be.
 4. The sync never changes the action's status. An applied write stays `applied`; its CSV `detail` holds the sync result. A skipped `shoko_already_watched` keeps that detail and logs the sync result. An applied write is never synced again, because its ledger row is `applied`: a busy or failed sync is not retried by the plugin, and Shoko's next MyList sync (with `AddFiles` on) or its Sync MyList action can add the entry.
-5. Dry runs, the cap, hold-backs and the ledger work as for any SET. The ledger already accepts a null fid. Each sync on the `shoko_already_watched` path uses one unit of the "Max writes per run" budget, so a backlog of them cannot make unbounded Shoko and AniDB calls in one run; when the budget is spent the action is `capped` and waits for a later run.
+5. Dry runs, the cap, hold-backs and the ledger work as for any SET. The ledger already accepts a null fid. Each sync on the `shoko_already_watched` path uses one unit of the "Max writes per run" budget, so a backlog of them cannot make unbounded Shoko and AniDB calls in one run; when the budget is spent the action is `capped` and waits for a later run. This action leaves no ledger row, so the planner plans it again on every run until the MyList shows the entries. To keep a sync that changes nothing (`anidb_not_anidb_user`, `anidb_nothing_planned`, busy, failed) from using the budget of later writes on every run, a file is synced on this path at most once per 24 hours, whatever the sync answered; within that time the action is `skipped` as `shoko_already_watched` with no sync and no budget used. The memory of it is not stored, so after a restart each file may be synced once more.
 
 ### Generic-entry sync
 
@@ -75,3 +75,5 @@ Shoko queues the AniDB calls as jobs, so `anidb_generic_queued` means queued, no
 10. Null from Shoko is retried 3 times, then `anidb_sync_busy`; an exception gives `anidb_sync_failed`; neither changes the action status.
 11. A non-AniDB user gives `anidb_not_anidb_user` and calls neither Shoko method.
 12. The new detail values have labels on the plugin pages, and README and SPEC describe the new behaviour.
+13. A `shoko_already_watched` manual link is synced at most once per 24 hours; a second run within that time makes no sync call and uses no budget, so with `MaxWrites = 1` a later recognised file is written on the second run, whatever the sync answered.
+14. A manual link that still carries a fid is never `eid_mismatch` and never `snapshot_incomplete_multi_episode`.

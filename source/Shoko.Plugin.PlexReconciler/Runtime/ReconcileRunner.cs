@@ -52,6 +52,7 @@ public sealed class ReconcileRunner(
     PxarLedgerDropIn? pxarDropIn = null)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly ManualLinkResyncs _resyncs = new(time);
 
     /// <param name="source">What started the run (a <see cref="RunSources"/> value); kept in the run's meta file.</param>
     public async Task<RunResult> RunAsync(
@@ -94,7 +95,7 @@ public sealed class ReconcileRunner(
 
         var (actions, unplayed, titles) = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
         var executor = new Executor(
-            plex, snapshots, watches, genericSync, ledger, logger, runId, apply, WriteBudget(config, limit),
+            plex, snapshots, watches, genericSync, _resyncs, ledger, logger, runId, apply, WriteBudget(config, limit),
             snapshot.Index.FileState, ct, HoldBackReason(written), plexServerChanged);
         var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
         outcomes.AddRange(DeferralRows(RecheckSchedule.RoleOf(apply, scope, source), scope, unplayed, titles));
@@ -386,6 +387,7 @@ public sealed class ReconcileRunner(
         IShokoSnapshotReader snapshots,
         IShokoWatchWriter watches,
         IShokoGenericSync genericSync,
+        ManualLinkResyncs resyncs,
         LedgerStore ledger,
         ILogger logger,
         string runId,
@@ -527,8 +529,10 @@ public sealed class ReconcileRunner(
                 {
                     // Never overwrite; but a manual link's AniDB generic entries may still be missing. Each such
                     // sync uses one unit of the write budget, so a backlog of them is spread over several runs.
-                    // (The budget was checked before this action started, so it is positive here.)
-                    if (action.ManualLink)
+                    // (The budget was checked before this action started, so it is positive here.) This action
+                    // leaves no ledger row and is planned again on the next run, so a file is synced at most once
+                    // a day: otherwise a sync that changes nothing would use the budget of later writes every run.
+                    if (action.ManualLink && resyncs.TryBegin(fileId))
                     {
                         budget--;
                         logger.LogInformation(
