@@ -4,6 +4,7 @@ namespace Shoko.Plugin.PlexReconciler.Domain;
 
 /// <summary>One AniDB MyList entry as Shoko's MyList cache holds it.</summary>
 /// <param name="Fid">AniDB file id; <c>null</c> for a generic entry (AniDB FileID 0, no file).</param>
+/// <param name="MylistId">AniDB MyList id; <c>null</c> when unknown. Shoko's cache keeps one row per id.</param>
 /// <param name="State">Informational only (reports): never used for decisions.</param>
 public sealed record MyListSnapshotEntry(
     int? Fid,
@@ -11,7 +12,8 @@ public sealed record MyListSnapshotEntry(
     int? AnimeId,
     DateTimeOffset? ViewedAt,
     string State,
-    bool IsViewed = false);
+    bool IsViewed = false,
+    ulong? MylistId = null);
 
 /// <summary>What the MyList snapshot says about one AniDB file (report columns only, never decisions).</summary>
 /// <param name="ViewedAt">Latest ViewedAt over the file's entries.</param>
@@ -246,6 +248,11 @@ public sealed record Outcome(
 /// What started the run, as the caller named it: one of the <see cref="RunSources"/> values for a run the plugin
 /// started itself. Null when the caller did not say, and for runs recorded before the field existed.
 /// </param>
+/// <param name="MylistRows">How many MyList rows the run read; null when not recorded.</param>
+/// <param name="MylistIds">
+/// How many distinct MyList ids those rows had. More rows than ids means a full AniDB read (one row per episode of a
+/// file); equal means Shoko's cache (one row per id). Null when not recorded.
+/// </param>
 public sealed record RunMeta(
     string RunId,
     string Mode,
@@ -253,7 +260,9 @@ public sealed record RunMeta(
     string Snapshot,
     EquatableArray<string>? Rules = null,
     int? FileId = null,
-    string? Source = null);
+    string? Source = null,
+    int? MylistRows = null,
+    int? MylistIds = null);
 
 /// <summary>
 /// What can ask for a run. The values are stored in run meta files and returned by the run API, so they never change.

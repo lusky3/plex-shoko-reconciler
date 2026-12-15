@@ -169,6 +169,44 @@ public sealed class PxarLedgerImportTests : IDisposable
     }
 
     [Fact]
+    public void RowsOfAnotherKindOrStatusAreCountedAsSkippedEvenWhenTheKindOrStatusIsMissing()
+    {
+        // The import selects rows by kind and status in SQL and counts the others with a second query. A NULL kind
+        // or status compares as unknown in SQL, so such rows are the ones a count could lose.
+        var ledger = Open(_tmp.File("ledger.sqlite"));
+        var pxar = PxarFile(R1Row + """
+            INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+            VALUES ('r', 'R2', 'set_file_watched', 'rk2', 7, 12345, '50', '2026-01-01T00:00:00+00:00', 'applied', '', 'x');
+            INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+            VALUES ('r', 'R1', NULL, 'a', NULL, NULL, '50', NULL, 'applied', '', 'x');
+            INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+            VALUES ('r', 'R1', 'mark_plex_played', 'b', NULL, NULL, '50', NULL, NULL, '', 'x');
+            INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+            VALUES ('r', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+            INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+            VALUES ('r', 'R1', 'mark_plex_played', 'c', NULL, NULL, '50', NULL, 'dry_run', '', 'x');
+            INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+            VALUES ('r', 'R1', 'Mark_Plex_Played', 'd', NULL, NULL, '50', NULL, 'applied', '', 'x');
+            INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+            VALUES ('r', 'R2', 'set_file_watched', 'e', 8, 1, '50', '2026-01-01T00:00:00+00:00', 'pending', '', 'x');
+            INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+            VALUES ('r', 'R2', 'set_file_watched', 'f', 9, 1, '50', '2026-01-01T00:00:00+00:00', 'failed', '', 'x');
+            INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+            VALUES ('r', 'R4', 'report', 'g', NULL, NULL, '50', NULL, 'reported', '', 'x');
+            INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+            VALUES ('r', 'R2', 'mark_plex_played', 'h', NULL, NULL, '50', NULL, 'applied', '', 'x');
+            INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at)
+            VALUES ('r', 'R1', 'mark_plex_played', '', NULL, NULL, '50', NULL, 'applied', '', 'x');
+            """);
+
+        var result = ledger.ImportPxar(pxar);
+
+        Assert.Equal(new PxarImportResult(Marks: 1, Watches: 1, Skipped: 10, AlreadyImported: 0), result);
+        Assert.Equal(["22620", "rk2"], ledger.Page(0, 10).Select(row => row.RatingKey).Order(StringComparer.Ordinal));
+        Assert.Equal(new PxarImportResult(Marks: 0, Watches: 0, Skipped: 10, AlreadyImported: 2), ledger.ImportPxar(pxar));
+    }
+
+    [Fact]
     public void AFailedPxarScrobbleStillCountsAsMarked()
     {
         // The plugin treats its own failed R1 the same way: Plex may have applied it before the request failed.

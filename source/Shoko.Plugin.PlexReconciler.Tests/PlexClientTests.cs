@@ -80,6 +80,27 @@ internal sealed class RedirectingServer : IAsyncDisposable
     }
 }
 
+/// <summary>
+/// A response body of <paramref name="length"/> zero bytes that is written in small pieces, so no test holds it in
+/// memory itself. With <paramref name="declareLength"/> it announces its length like a <c>Content-Length</c> header;
+/// without, it is only found to be too long while it is read.
+/// </summary>
+internal sealed class ZeroContent(long length, bool declareLength) : HttpContent
+{
+    protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+    {
+        var chunk = new byte[64 * 1024];
+        for (var left = length; left > 0; left -= chunk.Length)
+            await stream.WriteAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, left)));
+    }
+
+    protected override bool TryComputeLength(out long computed)
+    {
+        computed = declareLength ? length : 0;
+        return declareLength;
+    }
+}
+
 public sealed class PlexClientTests
 {
     private const string BaseUrl = "http://plex:32400";
@@ -777,6 +798,92 @@ public sealed class PlexClientTests
         }
     }
 
+    // Header values are added without validation, so anything but printable ASCII is refused here.
+    [Theory]
+    [InlineData("tok en")]
+    [InlineData("to ken")]
+    [InlineData("tok\ten")]
+    [InlineData("tokén")]
+    [InlineData("token\u007f")]
+    [InlineData("tok\u0000en")]
+    [InlineData("tok\ren")]
+    public async Task ATokenWithACharacterOutsidePrintableAsciiIsRefusedBeforeAnyRequest(string token)
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        var client = MakeClient(handler, () => new PlexConnection(BaseUrl, token, ClientId));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            client.GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /library/sections failed: missing or invalid Plex token", ex.Message);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("client id")]
+    [InlineData("cliënt")]
+    [InlineData("client\u007f")]
+    [InlineData("client\u0001id")]
+    public async Task AClientIdentifierWithACharacterOutsidePrintableAsciiIsRefusedBeforeAnyRequest(string clientId)
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        var client = MakeClient(handler, () => new PlexConnection(BaseUrl, Token, clientId));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            client.GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /library/sections failed: invalid Plex client identifier", ex.Message);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task EveryPrintableAsciiCharacterIsAllowedInTheTokenAndTheClientIdentifier()
+    {
+        var printable = string.Concat(Enumerable.Range(0x21, 0x7E - 0x21 + 1).Select(c => (char)c));
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        var client = MakeClient(handler, () => new PlexConnection(BaseUrl, printable, printable));
+
+        await client.MarkPlayedAsync("5", TestContext.Current.CancellationToken);
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(printable, Header(request, "X-Plex-Token"));
+        Assert.Equal(printable, Header(request, "X-Plex-Client-Identifier"));
+    }
+
+    // The request path and query are appended to the base URL, so a query or fragment there would swallow them, and
+    // user info would send credentials nobody asked to store.
+    [Theory]
+    [InlineData("http://plex:32400?x=1")]
+    [InlineData("http://plex:32400/?X-Plex-Token=other")]
+    [InlineData("http://plex:32400?")]
+    [InlineData("http://plex:32400#part")]
+    [InlineData("http://plex:32400/#")]
+    [InlineData("http://user:password@plex:32400")]
+    [InlineData("http://user@plex:32400")]
+    [InlineData("http://@plex:32400")]
+    public async Task ABaseUrlWithAQueryAFragmentOrUserInfoIsRefusedBeforeAnyRequest(string url)
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        var client = MakeClient(handler, () => new PlexConnection(url, Token, ClientId));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            client.GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /library/sections failed: invalid Plex URL", ex.Message);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ABaseUrlWithAPathIsStillUsed()
+    {
+        var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
+        var client = MakeClient(handler, () => new PlexConnection("https://example.test/plex@home/", Token, ClientId));
+
+        await client.MarkPlayedAsync("5", TestContext.Current.CancellationToken);
+
+        Assert.Equal("https://example.test/plex@home/:/scrobble", Assert.Single(handler.Requests).Uri.GetLeftPart(UriPartial.Path));
+    }
+
     [Fact]
     public void PlexConnectionToStringRedactsToken()
     {
@@ -966,6 +1073,42 @@ public sealed class PlexClientTests
     }
 
     [Fact]
+    public void TheRegisteredClientBuffersAtMost64MiBOfAResponse()
+    {
+        var services = new ServiceCollection();
+        services.AddPlexClient(_ => DefaultConnection);
+        using var provider = services.BuildServiceProvider();
+
+        var namedClient = provider.GetRequiredService<IHttpClientFactory>().CreateClient(PlexClient.HttpClientName);
+
+        Assert.Equal(64L * 1024 * 1024, PlexClient.MaxResponseBytes);
+        Assert.Equal(PlexClient.MaxResponseBytes, namedClient.MaxResponseContentBufferSize);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AResponseBodyOverTheCapFailsAsAPlexException(bool declaredLength)
+    {
+        var handler = new FakeHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ZeroContent(PlexClient.MaxResponseBytes + 1, declaredLength),
+        });
+        var services = new ServiceCollection();
+        services.AddPlexClient(_ => DefaultConnection)
+            .ConfigurePrimaryHttpMessageHandler(() => handler);
+        using var provider = services.BuildServiceProvider();
+        var plex = provider.GetRequiredService<IPlexClient>();
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            plex.GetSectionsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /library/sections failed: HttpRequestException", ex.Message);
+        Assert.DoesNotContain(Token, ex.ToString());
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
     public async Task AddPlexClientParameterlessOverloadUsesRegisteredConnectionFunc()
     {
         var handler = new FakeHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));
@@ -996,5 +1139,21 @@ public sealed class PlexClientTests
 
         factory.Verify(f => f.CreateClient(PlexClient.HttpClientName), Times.Once);
         Assert.Single(handler.Requests);
+    }
+
+    // A token pasted into the settings with a space or a line break around it worked before the printable-ASCII
+    // rule and must keep working: only what is inside the value is checked.
+    [Theory]
+    [InlineData(" tok-en_1 ")]
+    [InlineData("tok-en_1\n")]
+    [InlineData("\ttok-en_1")]
+    public async Task WhitespaceAroundATokenIsTrimmedNotRefused(string token)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse("""{"MediaContainer": {"size": 0}}"""));
+        var client = MakeClient(handler, () => new PlexConnection(BaseUrl, token, ClientId));
+
+        await client.GetSectionsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal("tok-en_1", Header(Assert.Single(handler.Requests), "X-Plex-Token"));
     }
 }

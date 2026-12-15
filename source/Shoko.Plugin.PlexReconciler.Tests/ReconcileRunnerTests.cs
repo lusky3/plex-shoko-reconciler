@@ -221,6 +221,21 @@ public sealed class ReconcileRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task AScopedRunReportsAnItemTouchingAnUncertainEpisodeAndWritesNothing()
+    {
+        // L-6: the MyList cache holds only eid 52 of file 1 (eids 51 and 52), so eid 51 is uncertain. rk2 plays
+        // file 2 (eid 51 only); without the rule that play is an R2.
+        _h.Shoko.MyList.Add(Ml(1001, 52, "2026-01-01T00:00:00+00:00"));
+        _h.Shoko.Files[1] = new ShokoVideoEntry(
+            1, 1001, new[] { 51, 52 }, false, new[] { "/shoko/a/e1.mkv" }, Ts("2025-01-01T00:00:00+00:00"), 700, "G1001");
+        _h.NewWatch(2, 1002, 51, "rk2");
+        var result = await _h.Run(scope: new RunScope(RatingKeys: new HashSet<string> { "rk2" }));
+        Assert.Empty(_h.Shoko.Writes);
+        var row = Assert.Single(Rows(result));
+        Assert.Equal(("rk2", "R4", "reported", "snapshot_incomplete_multi_episode"), (row["rating_key"], row["rule"], row["status"], row["reason"]));
+    }
+
+    [Fact]
     public async Task RuleAndFileScopesLimitWritesOnly()
     {
         _h.NewWatch(1, 1001, 51, "rk1");
@@ -335,6 +350,18 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Equal(0, _h.Plex.Reads);
         Assert.Empty(Rows(result));
         Assert.Equal("unavailable", Storage.ReportWriter.LoadRunMeta(Path.ChangeExtension(result.ReportPath, ".json"))!.Snapshot);
+    }
+
+    [Fact]
+    public async Task NotReadySnapshotPropagatesAndWritesNoReport()
+    {
+        _h.NewWatch();
+        _h.Shoko.ThrowOnRead = new ShokoNotReadyException("Shoko is still starting", new InvalidOperationException("inner"));
+
+        await Assert.ThrowsAsync<ShokoNotReadyException>(() => _h.Run());
+
+        Assert.Equal(0, _h.Plex.Reads);
+        Assert.False(Directory.Exists(_h.ReportsPath) && Directory.GetFiles(_h.ReportsPath).Length > 0);
     }
 
     // unexpected exceptions -------------------------------------------------------------------------------------
@@ -470,6 +497,98 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.True(_h.Ledger.SeenSuccess(ActionKind.MarkPlexPlayed, applied)); // finished, not pending
     }
 
+    /// <summary>Three episodes AniDB has as watched and Plex does not (three R1 marks), on a linked server.</summary>
+    private void ThreeMarksOnALinkedServer()
+    {
+        _h.Config.PlexUrl = "http://plex-a:32400";
+        _h.Config.PlexToken = "token-a";
+        for (var i = 1; i <= 3; i++)
+        {
+            _h.Shoko.MyList.Add(Ml(2000 + i, 60 + i, "2026-02-01T10:00:00+00:00"));
+            _h.AddFile(i, 2000 + i, 60 + i, $"/shoko/b/e{i}.mkv");
+            _h.AddItem($"rk{i}", $"/plex/b/e{i}.mkv");
+        }
+    }
+
+    [Theory]
+    [InlineData("url")]
+    [InlineData("token")]
+    public async Task APlexServerChangedMidRunSkipsEveryLaterMarkAndKeepsTheWatchDates(string changed)
+    {
+        ThreeMarksOnALinkedServer();
+        _h.NewWatch(shokoId: 4, fid: 3004, eid: 74, key: "rk4"); // an R2 of the same run
+        _h.Plex.OnScrobble = _ =>
+        {
+            // an admin points the plugin at another server while the first mark is in flight
+            if (changed == "url")
+                _h.Config.PlexUrl = "http://plex-b:32400";
+            else
+                _h.Config.PlexToken = "token-b";
+        };
+
+        var result = await _h.Run();
+
+        var marked = Assert.Single(_h.Plex.Scrobbles); // the mark in flight went to the server the run read from
+        var skipped = Rows(result).Where(r => r["detail"] == "plex_server_changed").ToList();
+        Assert.Equal(2, skipped.Count);
+        Assert.All(skipped, r => Assert.Equal(("R1", "skipped"), (r["rule"], r["status"])));
+        Assert.Equal([marked], _h.Ledger.R1MarkedKeys()); // a skipped mark leaves no pending row
+        Assert.Equal([4], _h.Shoko.Writes.Select(w => w.FileId)); // watch dates are not affected
+        Assert.Equal(2, result.Counts["applied"]);
+        Assert.Equal(2, result.Counts["skipped"]);
+    }
+
+    [Fact]
+    public async Task APlexServerChangedBeforeTheFirstMarkMakesNoCallAtAll()
+    {
+        ThreeMarksOnALinkedServer();
+        _h.Plex.OnList = () => _h.Config.PlexUrl = "http://plex-b:32400"; // after the run read its settings
+
+        var result = await _h.Run();
+
+        Assert.Empty(_h.Plex.Scrobbles);
+        Assert.Equal(3, result.Counts["skipped"]);
+        Assert.Empty(_h.Ledger.R1MarkedKeys());
+    }
+
+    [Fact]
+    public async Task APlexServerChangedAndChangedBackStillSkipsTheLaterMarks()
+    {
+        ThreeMarksOnALinkedServer();
+        var readsSinceTheChange = -1;
+        _h.Plex.OnScrobble = _ =>
+        {
+            _h.Config.PlexToken = "token-b";
+            readsSinceTheChange = 0;
+        };
+        // The check before the second mark sees the other server; from the next read on the first one is back.
+        _h.Settings.OnRead = () =>
+        {
+            if (readsSinceTheChange >= 0 && readsSinceTheChange++ >= 1)
+                _h.Config.PlexToken = "token-a";
+        };
+
+        var result = await _h.Run();
+
+        Assert.Single(_h.Plex.Scrobbles);
+        Assert.Equal(2, Rows(result).Count(r => r["status"] == "skipped" && r["detail"] == "plex_server_changed"));
+    }
+
+    [Fact]
+    public async Task TheNextRunMarksWhatAServerChangeHeldBack()
+    {
+        ThreeMarksOnALinkedServer();
+        _h.Plex.OnScrobble = _ => _h.Config.PlexToken = "token-b";
+        await _h.Run();
+        Assert.Single(_h.Plex.Scrobbles);
+
+        _h.Plex.OnScrobble = null;
+        var next = await _h.Run(); // reads the new server at its start, so its marks go there
+
+        Assert.Equal(3, _h.Plex.Scrobbles.Count);
+        Assert.Equal(2, next.Counts["applied"]);
+    }
+
     [Fact]
     public async Task CancellationWhileReadingPlexWritesNothing()
     {
@@ -494,6 +613,32 @@ public sealed class ReconcileRunnerTests : IDisposable
         var result = await _h.Run(apply: false, source: source);
 
         Assert.Equal(stored, RunnerHarness.Meta(result)?.Source);
+    }
+
+    [Fact]
+    public async Task TheRunMetaRecordsHowManyMyListRowsAndListsTheRunRead()
+    {
+        // One MyList id covering two episodes comes back as two rows: a full read has more rows than lists.
+        _h.Shoko.MyList.Add(new MyListSnapshotEntry(1001, 51, 1, null, "HDD", MylistId: 900));
+        _h.Shoko.MyList.Add(new MyListSnapshotEntry(1001, 52, 1, null, "HDD", MylistId: 900));
+        _h.Shoko.MyList.Add(new MyListSnapshotEntry(1002, 53, 1, null, "HDD", MylistId: 901));
+
+        var result = await _h.Run(apply: false);
+
+        var meta = RunnerHarness.Meta(result);
+        Assert.Equal(3, meta?.MylistRows);
+        Assert.Equal(2, meta?.MylistIds);
+    }
+
+    [Fact]
+    public async Task ARunWithoutASnapshotRecordsNoMyListCounts()
+    {
+        _h.Shoko.Unavailable = true;
+
+        var result = await _h.Run();
+
+        Assert.Null(RunnerHarness.Meta(result)?.MylistRows);
+        Assert.Null(RunnerHarness.Meta(result)?.MylistIds);
     }
 
     [Fact]

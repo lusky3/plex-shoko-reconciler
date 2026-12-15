@@ -10,6 +10,8 @@ foreign and dated (reported on v0.1.0-rc.3 after the iframe sign-in worked).
 Restyle and lightly restructure the server-rendered pages so they read as part of Shoko's web UI, following the Web
 Interface Guidelines. Nothing about what the pages do changes: same routes, same forms, same wording except where a
 rule below says otherwise. Still no script on the admin pages and no change to the CSP.
+(Changed later: the one answer that shows a new webhook token has a Copy button, a small inline script that its CSP
+allows by hash, see `specs/startup-wait-and-webhook-token.md`.)
 
 Out of scope: loading Shoko's Sora font (the CSP allows no font source and the font files have hashed names; the
 stylesheet asks for Sora and falls back to the system UI font), a light theme (Shoko's web UI has none), icons.

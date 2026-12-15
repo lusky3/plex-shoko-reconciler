@@ -9,7 +9,8 @@ public static class PlexServiceCollectionExtensions
     /// Registers the named <see cref="HttpClient"/> (<see cref="PlexClient.HttpClientName"/>) with an infinite client
     /// timeout so <see cref="PlexClient"/> enforces its own per-request timeouts
     /// (<see cref="PlexClient.DefaultReadTimeout"/> and <see cref="PlexClient.DefaultWriteTimeout"/>), and registers
-    /// <see cref="IPlexClient"/> backed by <see cref="IHttpClientFactory"/>.
+    /// <see cref="IPlexClient"/> backed by <see cref="IHttpClientFactory"/>. A response body over
+    /// <see cref="PlexClient.MaxResponseBytes"/> fails the request as a <see cref="PlexException"/>.
     /// </summary>
     public static IHttpClientBuilder AddPlexClient(this IServiceCollection services)
     {
@@ -17,6 +18,8 @@ public static class PlexServiceCollectionExtensions
         var builder = services.AddHttpClient(PlexClient.HttpClientName, client =>
         {
             client.Timeout = Timeout.InfiniteTimeSpan;
+            // Without a cap a server could answer with a body that fills memory (the default is 2 GB).
+            client.MaxResponseContentBufferSize = PlexClient.MaxResponseBytes;
         }).ConfigurePrimaryHttpMessageHandler(CreatePrimaryHandler);
         services.TryAddSingleton<IPlexClient>(sp => new PlexClient(
             sp.GetRequiredService<IHttpClientFactory>(),
@@ -38,7 +41,10 @@ public static class PlexServiceCollectionExtensions
         return services.AddPlexClient();
     }
 
-    /// <summary>Registers <see cref="IPlexOAuthClient"/> as a typed <see cref="HttpClient"/> for <c>https://plex.tv/</c>.</summary>
+    /// <summary>
+    /// Registers <see cref="IPlexOAuthClient"/> as a typed <see cref="HttpClient"/> for <c>https://plex.tv/</c> that
+    /// buffers at most <see cref="PlexOAuthClient.MaxResponseBytes"/> of a response.
+    /// </summary>
     public static IHttpClientBuilder AddPlexOAuthClient(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -46,6 +52,7 @@ public static class PlexServiceCollectionExtensions
         {
             client.BaseAddress = PlexOAuthClient.BaseAddress;
             client.Timeout = PlexOAuthClient.DefaultTimeout;
+            client.MaxResponseContentBufferSize = PlexOAuthClient.MaxResponseBytes;
         }).ConfigurePrimaryHttpMessageHandler(CreatePrimaryHandler);
     }
 

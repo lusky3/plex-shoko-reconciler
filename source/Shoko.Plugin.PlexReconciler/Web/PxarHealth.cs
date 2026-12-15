@@ -30,6 +30,9 @@ public static class PxarHealth
     /// <summary>Consecutive failed runs after which the service reports unhealthy.</summary>
     public const int MaxFailedRuns = 3;
 
+    /// <summary>Why healthz is unhealthy after Shoko failed to start: no run can start until Shoko is restarted.</summary>
+    public const string StartupFailedReason = "Shoko failed to start; the plugin does not run";
+
     /// <param name="pollMinutes">The poll interval the loop runs with (<see cref="WorkerStatus.EffectivePollMinutes"/>).</param>
     public static HealthReport Evaluate(WorkerStatus s, int pollMinutes, DateTimeOffset now)
     {
@@ -37,9 +40,11 @@ public static class PxarHealth
             && (s.RunStartedAt is { } started
                 ? now - started <= TimeSpan.FromMinutes(RunStaleMinutes)
                 : now - beat <= TimeSpan.FromMinutes(2.0 * Math.Max(pollMinutes, 0) + 5));
-        var unhealthy = s.ConsecutiveFailures >= MaxFailedRuns
-            ? $"{s.ConsecutiveFailures} consecutive failed runs (last: {s.LastStatus})"
-            : null;
+        var unhealthy = s.StartupFailed
+            ? StartupFailedReason
+            : s.ConsecutiveFailures >= MaxFailedRuns
+                ? $"{s.ConsecutiveFailures} consecutive failed runs (last: {s.LastStatus})"
+                : null;
         var last = s.LastRun is null && s.LastRunAt is null
             ? null
             : new HealthLastRun(s.LastRun?.RunId, s.LastRunAt);

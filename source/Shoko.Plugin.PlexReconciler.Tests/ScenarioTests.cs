@@ -266,7 +266,11 @@ public sealed class ScenarioTests : IDisposable
     [Fact]
     public void S13NeverUnwatchStatic()
     {
-        Assert.Empty(SourceLines().Where(l => Unwatch.IsMatch(l.Line)).Select(l => l.Where));
+        // The one HTTP DELETE in the plugin is the plex.tv sign-out of a removed account token (G-X1): an account
+        // call to plex.tv, not watch state. Any other match, or a DELETE to another path, still fails here.
+        var signOut = Assert.Single(SourceLines().Where(l => Unwatch.IsMatch(l.Line)).Select(l => l.Where));
+        Assert.StartsWith("PlexOAuthClient.cs:", signOut, StringComparison.Ordinal);
+        Assert.Contains("HttpMethod.Delete, \"api/v2/users/signout\",", signOut);
         // only writes: Shoko SaveVideoUserData and Plex /:/scrobble (comments and doc comments aside)
         var writes = SourceLines()
             .Where(l => Write.IsMatch(l.Line) && !l.Line.TrimStart().StartsWith("//", StringComparison.Ordinal) && !l.Line.Contains("///"))

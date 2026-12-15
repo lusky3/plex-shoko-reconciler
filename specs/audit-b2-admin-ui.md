@@ -15,6 +15,9 @@ Out of scope: the planner, the runner, storage, the Plex server client, the sett
 ## Constraints
 
 - No JavaScript. Pages are forms, links and server rendering.
+  (Changed later: two pages carry a script. The sign-in page `/pxar/session` loads `/pxar/session.js`, see
+  `specs/embedded-admin-session.md`, and the answer that shows a new webhook token has a Copy button, see
+  `specs/startup-wait-and-webhook-token.md`.)
 - Every value that is not a literal is HTML-encoded where it is written, attributes and URLs included.
 - Only a same-origin POST changes state. No GET changes state.
 - Nothing is ever marked unwatched, and a dry run never writes.
@@ -41,6 +44,11 @@ Out of scope: the planner, the runner, storage, the Plex server client, the sett
 | POST | `/pxar/link/unlink` | yes (removes the token) |
 
 `GET /pxar/link/check` is removed.
+
+(Changed later: the unlink POST also removes the saved server address and signs the token out at plex.tv, see G-P1
+and G-X1 in `specs/audit-g-review-fixes.md`. Later routes: `/pxar/session` in `specs/embedded-admin-session.md`,
+`POST /pxar/rules` in `specs/native-shoko-integration.md` and `/pxar/webhook-token` in
+`specs/startup-wait-and-webhook-token.md`.)
 
 ## Acceptance criteria
 
@@ -72,6 +80,8 @@ Out of scope: the planner, the runner, storage, the Plex server client, the sett
 
 - **B2-9** The pages use `PlexLinkService` and `SameOrigin`. `POST /pxar/link/check` takes no parameters and acts on
   the pending PIN only. The PIN code is not printed as text.
+  (Changed later: the check form carries the PIN id, and a check for another PIN than the pending one answers 409,
+  see F-8 in `specs/audit-f-review-fixes.md`.)
 - **B2-10** `PollPinAsync` throws `PlexPinExpiredException` (a `PlexException`) for a 404. `StartPinAsync` returns the
   PIN's `expiresAt` and `expiresIn` when plex.tv sends them. `PlexLinkService.CompleteAsync` returns `Expired` for a
   PIN plex.tv no longer knows and for the PIN that aged out here, and forgets it. `GET /pxar/auth/plex/poll` answers
@@ -81,13 +91,19 @@ Out of scope: the planner, the runner, storage, the Plex server client, the sett
 - **B2-11** The server picker marks the current address "(current)", names the last column "Action" and has
   "Cancel". Saving first calls the Plex server at the chosen address; when that fails the answer is 502 "Shoko could
   not reach {uri}." and nothing is saved. An address plex.tv did not return is still refused.
+  (Changed later: a plain `http` address that is not local gets no button and is refused with a 400, see G-P2 in
+  `specs/audit-g-review-fixes.md`.)
 - **B2-12** `GET /pxar/link/unlink` asks "Remove the stored Plex token? Server and library choices are kept." and
   removes nothing. After the POST the status page says the choices are kept for linking again.
+  (Changed later: unlinking removes the server address too and keeps only the library choices, and the token is
+  signed out at plex.tv. The page asks "Remove the stored Plex token and server address? Library choices are kept.",
+  see G-P1 and G-X1 in `specs/audit-g-review-fixes.md`.)
 
 ### Reading results
 
 - **B2-13** Run rows lead with the title and path, then a sentence for the action; ids follow.
-- **B2-14** The run detail and Reported pages have a legend for R1, R2, R2b and R4. Statuses and reasons have a label
+- **B2-14** The run detail and Reported pages have a legend for R1, R2, R2b and R4. (Changed later: rule R2b is
+  called R3 from `0.1.0-rc.6`, see `specs/rule-r3-rename.md`.) Statuses and reasons have a label
   and a one-line description, with the wire value in a `title` attribute or in small text. `no_shoko_match` names the
   Path map setting; `capped` names the Max writes setting. Column headers are words.
 - **B2-15** The runs list has "Started (UTC)" from the run id and "Trigger" from the run meta. The worker passes the
@@ -107,8 +123,11 @@ Out of scope: the planner, the runner, storage, the Plex server client, the sett
 ### Accessibility, layout, naming
 
 - **B2-21** `:root{color-scheme:light dark}`; every text colour reaches 4.5:1 on its background in both schemes.
+  (Changed later: the pages are dark only and do not follow `prefers-color-scheme`, see `specs/admin-ui-theme.md`.)
 - **B2-22** `<nav aria-label>`; the current page has `aria-current="page"`, a page under it `aria-current="true"`;
   both are styled. Message pages name their section.
+  (Changed later: the pages have no top navigation; Shoko's sidebar lists each page, see
+  `specs/native-shoko-integration.md`.)
 - **B2-23** `<th scope="col">`, `<th scope="row">` for key/value tables, no empty header cell, a `<main>` landmark,
   the library checkboxes in `<fieldset><legend>`, visible focus.
 - **B2-24** Wide tables sit in a scrolling region with `tabindex="0"` and an accessible name.

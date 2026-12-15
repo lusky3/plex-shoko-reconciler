@@ -3,6 +3,7 @@ using Shoko.Abstractions.ScheduledActions;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Runtime;
+using Shoko.Plugin.PlexReconciler.Shoko;
 
 namespace Shoko.Plugin.PlexReconciler.Actions;
 
@@ -62,13 +63,32 @@ public abstract class ReconcileScheduledAction(ReconcileWorker worker, IReconcil
     public async Task Execute(IProgress<decimal> progress, CancellationToken token)
     {
         progress.Report(0);
-        var result = await worker.RunAndRecordAsync(apply, RunScope.Full, RunSources.ScheduledAction, token);
+        RunResult result;
+        try
+        {
+            result = await worker.RunAndRecordAsync(apply, RunScope.Full, RunSources.ScheduledAction, token);
+        }
+        catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
+        {
+            throw new InvalidOperationException("Shoko is still starting; the action was not run.");
+        }
+
+        // A stop lets the run finish the write in flight and return, but Shoko's contract for a cancelled action is
+        // an OperationCanceledException. The worker has already recorded the run as it ended.
+        token.ThrowIfCancellationRequested();
+
         if (result.Snapshot == SnapshotState.Unavailable)
         {
             // The run returned normally but did nothing; throwing makes Shoko's queue show the job as failed.
             throw new InvalidOperationException(
                 $"Run {result.RunId} could not read Shoko's data and changed nothing: {result.Detail}");
         }
+
+        // The same reading of the run that the worker put on the Status page: failed writes, or watch dates held
+        // back because of unreadable ledger rows.
+        var (status, why) = ReconcileWorker.Classify(result);
+        if (status != WorkerStatus.Ok)
+            throw new InvalidOperationException($"Run {result.RunId} did not end cleanly ({status}): {why}");
 
         progress.Report(100);
     }

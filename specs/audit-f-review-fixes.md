@@ -24,7 +24,8 @@ Two guarantees are unchanged: nothing is ever marked unwatched, and a dry run ne
   A request that finds the settings unreadable ends with status `error:<Type>`, a `LastError` that says the plugin
   settings could not be loaded, and counts as a failed run. The next request runs normally once the settings load.
 - **F-3** An applied `set_file_watched` ledger row whose file id, AniDB file id, episode ids or time cannot be read
-  (missing counts as unreadable) blocks every R2 and R2b write of that run. Those actions are listed as `skipped` with
+  (missing counts as unreadable) blocks every R2 and R2b write of that run. (Changed later: rule R2b is called R3
+  from `0.1.0-rc.6`, see `specs/rule-r3-rename.md`.) Those actions are listed as `skipped` with
   the reason `ledger_row_unreadable`, in a dry run too. R1 marks still run: a missing ledger watch can only make the
   planner plan fewer of them. The run's result carries the row ids, the worker's status is `ledger_unreadable`, its
   `LastError` names the first row id, and the run counts as failed.
@@ -53,6 +54,8 @@ Two guarantees are unchanged: nothing is ever marked unwatched, and a dry run ne
 - **F-11** Tests enumerate the real endpoint table: every endpoint except `/pxar/webhook/plex`, `/pxar/trigger` and
   `/pxar/healthz` carries the Admin policy; every POST refuses a cross-origin request; the set of GET routes is fixed
   and none of them changes state.
+  (Changed later: the policy on those endpoints is `PxarAdmin`, Shoko's Admin policy or the plugin's session cookie,
+  and the `/pxar/session` routes are anonymous as well, see `specs/embedded-admin-session.md`.)
 - **F-12** With the worker loop stopped, the status page says so, shows the last error, keeps the run controls hidden
   only while that is true, and does not reload itself.
 - **F-13** The run source constants live in `Domain.RunSources` and every producer uses them. The run API returns

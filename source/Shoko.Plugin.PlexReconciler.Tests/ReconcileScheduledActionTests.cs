@@ -189,6 +189,25 @@ public sealed class ReconcileScheduledActionTests : IDisposable
     }
 
     [Fact]
+    public async Task NotReadyFailsTheActionWithPlainMessage()
+    {
+        _h.NewWatch();
+        var attempts = 0;
+        _h.Plex.OnList = () =>
+        {
+            attempts++;
+            throw new global::Shoko.Abstractions.Core.Exceptions.DatabaseNotReadyException("not ready");
+        };
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => Apply().Execute(new Reports(), Ct));
+
+        Assert.Contains("Shoko is still starting", failure.Message);
+        Assert.Equal(WorkerStatus.Waiting, _worker.Status.LastStatus);
+        Assert.Equal(0, _worker.ConsecutiveFailures);
+        Assert.Equal(_h.Rules.PlexSections!.Count, attempts);
+    }
+
+    [Fact]
     public async Task Execute_FailsWhenShokoCouldNotBeRead()
     {
         _h.Shoko.Unavailable = true;
@@ -199,6 +218,68 @@ public sealed class ReconcileScheduledActionTests : IDisposable
         var meta = OnlyRunMeta();
         Assert.Contains(meta.RunId, failure.Message);
         Assert.Contains("MyList unavailable", failure.Message);
+        Assert.DoesNotContain(100m, reports.Values);
+    }
+
+    // Shoko's queue shows a job as failed only when Execute throws, so a run with failed writes must not end quietly.
+    [Fact]
+    public async Task Execute_FailsWhenAWriteFailed()
+    {
+        _h.NewWatch();
+        _h.Shoko.ThrowOnWrite[1] = new Shoko.ShokoException("save failed");
+        var reports = new Reports();
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => Apply().Execute(reports, Ct));
+
+        Assert.Equal(WorkerStatus.Failed, _worker.Status.LastStatus);
+        Assert.Contains(OnlyRunMeta().RunId, failure.Message);
+        Assert.Contains("1 write(s) failed", failure.Message);
+        Assert.DoesNotContain(100m, reports.Values);
+    }
+
+    [Fact]
+    public async Task Execute_FailsWhenWatchDatesWereHeldBackByAnUnreadableLedgerRow()
+    {
+        _h.NewWatch();
+        await _h.Run();
+        _h.ExecLedger("UPDATE actions SET eids = '50,x' WHERE id = 1");
+        var reports = new Reports();
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => Preview().Execute(reports, Ct));
+
+        var status = _worker.Status;
+        Assert.Equal(WorkerStatus.LedgerUnreadable, status.LastStatus);
+        Assert.Contains(status.LastRun!.RunId, failure.Message);
+        Assert.Contains("Ledger row 1 cannot be read", failure.Message);
+        Assert.Contains("no watch date", failure.Message);
+        Assert.DoesNotContain(100m, reports.Values);
+    }
+
+    // The action and the Status page must not disagree about a run: both use the worker's reading of it.
+    [Fact]
+    public async Task Execute_FailsWithTheReasonTheWorkerRecorded()
+    {
+        _h.NewWatch();
+        _h.Shoko.ThrowOnWrite[1] = new Shoko.ShokoException("save failed");
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => Apply().Execute(new Reports(), Ct));
+
+        Assert.EndsWith(_worker.Status.LastError!, failure.Message);
+    }
+
+    // Shoko's IScheduledAction.Execute contract: a cancelled action throws, even when its run came back.
+    [Fact]
+    public async Task Execute_ThrowsWhenCancelledByTheTimeTheRunReturns()
+    {
+        _h.NewWatch();
+        using var cts = new CancellationTokenSource();
+        _h.Shoko.OnWrite = _ => cts.Cancel(); // the write in flight completes and the run returns normally
+        var reports = new Reports();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Apply().Execute(reports, cts.Token));
+
+        Assert.Single(_h.Shoko.Writes);
+        Assert.Equal(WorkerStatus.Ok, _worker.Status.LastStatus); // the run itself is recorded as it ended
         Assert.DoesNotContain(100m, reports.Values);
     }
 

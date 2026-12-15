@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
@@ -201,6 +202,16 @@ public static class PxarHtmlRenderer
     public static string Message(string title, Markup message, NavPage section, params Markup[] actions) =>
         Layout(title, Card($"<h1>{E(title)}</h1><p>{message.Html}</p>" + Actions(actions.Length == 0 ? [BackToStatus] : actions)), section);
 
+    /// <summary>
+    /// The answer to a form a browser sent without a valid sign-in. Every such caller gets the same page, so it does
+    /// not tell whether there ever was a session.
+    /// </summary>
+    public static string SessionExpired() => Message(
+        "Session expired",
+        "Your session has expired, so nothing was saved. Sign in again, then repeat the change.",
+        NavPage.Status,
+        Link(PxarSessionEndpoints.PagePath, "Sign in again"));
+
     public static string PlexTvUnavailable(Markup retry) => Message(
         "plex.tv did not respond",
         "plex.tv did not respond. Check that the Shoko server has internet access, then try again.",
@@ -279,8 +290,7 @@ public static class PxarHtmlRenderer
                 : Span("warn", "none selected: runs will scan nothing")
                   + (canPickLibraries ? Raw(" ") + Link("/pxar/link/sections", "Choose libraries") : Raw(""))),
             ("Path map", Plural(v.PathMapEntries, "entry", "entries")),
-            ("Shoko user", v.ShokoUserId is { } user ? "id " + user.ToString(CultureInfo.InvariantCulture) : "the first admin user"),
-            ("Webhook token", v.WebhookTokenSet ? "set" : Span("warn", "not set: the Plex webhook is disabled"))));
+            ("Shoko user", v.ShokoUserId is { } user ? "id " + user.ToString(CultureInfo.InvariantCulture) : "the first admin user")));
         plex.Append(v.PlexTokenStored
             ? Actions(
                 Link("/pxar/link/servers", "Choose server"),
@@ -288,15 +298,8 @@ public static class PxarHtmlRenderer
                 Link("/pxar/link/unlink", "Unlink Plex…"))
             : Actions(PostButton(ButtonKind.Primary, "/pxar/link/start", "Link with Plex")));
 
-        plex.Append("<h3>Addresses for Plex and Tautulli</h3>");
-        plex.Append($"<p>Plex webhook: <code>{E(v.BaseUrl + "/pxar/webhook/plex?token=" + TokenPlaceholder)}</code></p>");
-        plex.Append($"<p>Tautulli trigger: <code>{E(v.BaseUrl + "/pxar/trigger?token=" + TokenPlaceholder)}</code></p>");
-        plex.Append($"<p class=\"note\">Replace {TokenPlaceholder} with the Webhook token from the plugin settings. "
-            + "Use the address Plex and Tautulli reach Shoko on if it differs from this one.</p>");
-        if (!v.WebhookTokenSet)
-            plex.Append("<p class=\"warn\">The webhook token is empty: the Plex webhook is disabled and the trigger accepts only a Shoko admin API key.</p>");
-
         sb.Append(Panel("Plex", plex.ToString()));
+        sb.Append(Panel("Webhook token", WebhookPanel(v)));
         sb.Append(Panel("Rules", RulesForm(v.Rules)));
         sb.Append(Panel("AniDB MyList", MyList(v)));
 
@@ -316,7 +319,8 @@ public static class PxarHtmlRenderer
             ("Last run counts", LastCounts(v.Last))));
         // Without the loop nothing drains the queue: a reload would never show a change, and a new request would only wait.
         // A refused Rules form is not reloaded either: that would throw away what was typed and the reason.
-        var refresh = v.Busy && v.LoopRunning && v.Rules.Error is null;
+        // The answer that shows a new webhook token is not reloaded either: the token is shown once and a reload would lose it.
+        var refresh = v.Busy && v.LoopRunning && v.Rules.Error is null && v.NewWebhookToken is null;
         if (v.LoopRunning)
         {
             runs.Append(!v.Busy
@@ -331,6 +335,107 @@ public static class PxarHtmlRenderer
         sb.Append($"<footer><p class=\"note\">PXAR in these addresses is the short name of {ProductName}.</p></footer>");
         return Layout("Status", sb.ToString(), NavPage.Status, isSectionPage: true, refresh: refresh);
     }
+
+    /// <summary>
+    /// Whether a webhook token is set, the one just generated (only in the answer to generating it), and the settings
+    /// to paste into Tautulli and Plex. The stored token is never shown: the examples carry the new token when there
+    /// is one and <see cref="TokenPlaceholder"/> otherwise.
+    /// </summary>
+    private static string WebhookPanel(StatusView v)
+    {
+        var sb = new StringBuilder();
+        if (v.WebhookTokenSet)
+            sb.Append(KeyValues(("Webhook token", "set")));
+        else
+            sb.Append("<p class=\"warn\">Webhook disabled. <code>/pxar/trigger</code> accepts only a Shoko admin API key.</p>");
+        if (!string.IsNullOrEmpty(v.NewWebhookToken))
+        {
+            sb.Append($"<p>New token: <code id=\"new-token\" class=\"token\">{E(v.NewWebhookToken)}</code> "
+                + "<button type=\"button\" data-copy=\"new-token\" hidden>Copy</button> "
+                + "<span id=\"new-token-status\" role=\"status\" aria-live=\"polite\"></span></p>");
+            sb.Append($"<script>{CopyScript}</script>");
+        }
+        sb.Append(Actions(Link("/pxar/webhook-token", "Generate new token")));
+
+        var token = string.IsNullOrEmpty(v.NewWebhookToken) ? TokenPlaceholder : v.NewWebhookToken;
+        sb.Append("<h3>Tautulli</h3>");
+        sb.Append("<p>Webhook agent, trigger on Watched:</p>");
+        sb.Append($"<p>URL: <code>{E(v.BaseUrl + "/pxar/trigger")}</code>, method POST</p>");
+        sb.Append($"<p>JSON Headers: <code>{E("{\"X-Pxar-Token\": \"" + token + "\"}")}</code></p>");
+        sb.Append($"<p>JSON Data: <code>{E("{\"rating_key\": \"{rating_key}\"}")}</code></p>");
+        sb.Append("<p class=\"note\">Test Notifications sends the header and data fields of the dialog itself, not the saved ones, "
+            + "so fill the header in there too. A test with empty data queues a full apply run.</p>");
+        sb.Append("<h3>Plex</h3>");
+        sb.Append($"<p>Webhook URL: <code>{E(v.BaseUrl + "/pxar/webhook/plex?token=" + token)}</code></p>");
+        sb.Append($"<p class=\"note\">{(string.IsNullOrEmpty(v.NewWebhookToken) ? "Replace " + TokenPlaceholder + " with your webhook token; it is not shown here after it is generated. " : "")}"
+            + "Use the address Plex and Tautulli reach Shoko on if it differs from this one.</p>");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Reveals each <c>button[data-copy]</c> and copies the text of the element it names. The clipboard API needs HTTPS
+    /// or localhost; on plain HTTP the script selects the text and asks the browser to copy it. It holds no secret: it
+    /// reads the token from the page. Only the answer that shows a new token runs it, allowed by
+    /// <see cref="CopyScriptSource"/> in that answer's policy.
+    /// </summary>
+    private const string CopyScriptText = """
+        (function () {
+          document.querySelectorAll('button[data-copy]').forEach(function (button) {
+            var source = document.getElementById(button.dataset.copy);
+            var status = document.getElementById(button.dataset.copy + '-status');
+            if (!source) { return; }
+            function say(text) { if (status) { status.textContent = text; } }
+            function selectAndCopy() {
+              var range = document.createRange();
+              range.selectNodeContents(source);
+              var selection = window.getSelection();
+              selection.removeAllRanges();
+              selection.addRange(range);
+              var copied = false;
+              try { copied = document.execCommand('copy'); } catch (e) { copied = false; }
+              say(copied ? 'Copied.' : 'Selected. Press Ctrl+C to copy.');
+            }
+            button.hidden = false;
+            button.addEventListener('click', function () {
+              if (navigator.clipboard && window.isSecureContext) {
+                navigator.clipboard.writeText(source.textContent).then(function () { say('Copied.'); }, selectAndCopy);
+              } else {
+                selectAndCopy();
+              }
+            });
+          });
+        })();
+        """;
+
+    /// <summary>
+    /// <paramref name="text"/> with every line ending as a single LF. The line breaks of a raw string literal are
+    /// the ones of the source file, which depend on how it was checked out.
+    /// </summary>
+    internal static string LfOnly(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+
+    /// <summary>
+    /// The copy script as it is served and as it is hashed for <see cref="CopyScriptSource"/>: one LF-only text for
+    /// both, so the hash in the policy always matches the script in the page.
+    /// </summary>
+    public static readonly string CopyScript = LfOnly(CopyScriptText);
+
+    /// <summary>The <c>script-src</c> source that allows <see cref="CopyScript"/> and no other script.</summary>
+    public static readonly string CopyScriptSource =
+        "'sha256-" + Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(CopyScript))) + "'";
+
+    /// <summary>Asks before replacing the webhook token, since the old one stops working at once.</summary>
+    public static string WebhookTokenConfirm() => Message(
+        "Generate a new webhook token?",
+        "The current webhook token stops working at once. Tautulli and Plex must be updated with the new one, which is shown once.",
+        NavPage.Status,
+        PostButton(ButtonKind.Danger, "/pxar/webhook-token", "Generate new token"),
+        Cancel);
+
+    /// <summary>The new token alone, for when the Status page around it cannot be drawn.</summary>
+    public static string WebhookTokenOnly(string token, string notice) => Message(
+        "Webhook token",
+        Raw($"{E(notice)} <code>{E(token)}</code>"),
+        NavPage.Status);
 
     /// <summary>
     /// The only editor of the path map and the re-watch rule, which Shoko's settings form cannot draw. Plain form
@@ -422,8 +527,9 @@ public static class PxarHtmlRenderer
     {
         if (v.PlexTokenStored)
             return "token stored";
-        var kept = v.PlexUrl.Length > 0 || v.PlexLibraries.Count > 0;
-        return Span("bad", "not linked") + (kept ? ". The server and libraries below are kept for linking again." : "");
+        // Unlinking removes the server address with the token, so only the libraries can be left over.
+        var kept = v.PlexLibraries.Count > 0;
+        return Span("bad", "not linked") + (kept ? ". The libraries below are kept for linking again." : "");
     }
 
     private static string MyList(StatusView v)
@@ -484,6 +590,7 @@ public static class PxarHtmlRenderer
         WorkerStatus.SnapshotUnavailable => Span("bad", "MyList unavailable"),
         WorkerStatus.LedgerUnreadable => Span("bad", "Watch dates held back"),
         WorkerStatus.NotConfigured => Span("warn", "Did not start"),
+        WorkerStatus.Waiting => Span("warn", "Waiting for Shoko to start"),
         _ => Span("bad", "Failed"),
     };
 
@@ -594,10 +701,22 @@ public static class PxarHtmlRenderer
 
     public static string Unlink() => Layout(
         "Unlink Plex",
-        Card("<h1>Unlink Plex</h1><p>Remove the stored Plex token? Server and library choices are kept.</p>"
+        Card("<h1>Unlink Plex</h1><p>Remove the stored Plex token and server address? Library choices are kept.</p>"
+            + "<p>The token is also signed out at plex.tv, so a copy of it stops working. A token typed in by hand, "
+            + "for example one copied from a browser, is signed out as well: that browser has to sign in to Plex again.</p>"
             + "<p class=\"note\">Runs cannot start until Plex is linked again.</p>"
             + Actions(PostButton(ButtonKind.Danger, "/pxar/link/unlink", "Remove the token"), Cancel)),
         NavPage.Status);
+
+    /// <summary>Where an address the pages do not offer can still be set, in the words every page about it uses.</summary>
+    private const string TypeItInSettings = "If this address is really wanted, type it into Plex URL in the Shoko settings.";
+
+    /// <summary>The answer to picking a plain <c>http</c> address that is not on the local network.</summary>
+    public static string AddressNotEncrypted(string uri) => Message(
+        "Address not encrypted",
+        $"{uri} is not encrypted and not on the local network, so the Plex token is not sent to it and the address was not saved. {TypeItInSettings}",
+        NavPage.Status,
+        Link("/pxar/link/servers", "Pick a different address"), BackToStatus);
 
     /// <param name="currentUrl">The saved server address, marked in the list.</param>
     public static string Servers(IReadOnlyList<PlexServer> servers, string currentUrl)
@@ -606,9 +725,11 @@ public static class PxarHtmlRenderer
         {
             s.Name,
             c.Uri == currentUrl ? Markup.Text(c.Uri) + Raw(" <strong>(current)</strong>") : c.Uri,
-            c.Local ? "local network" : "remote",
-            Raw($"<form method=\"post\" action=\"/pxar/link/server\"><input type=\"hidden\" name=\"uri\" value=\"{E(c.Uri)}\">"
-                + "<button type=\"submit\" class=\"primary\">Use this address</button></form>"),
+            Markup.Text(c.Local ? "local network" : "remote") + (c.PlainHttp ? Raw(", ") + Span("warn", "not encrypted") : Raw("")),
+            c.CanBePicked
+                ? Raw($"<form method=\"post\" action=\"/pxar/link/server\"><input type=\"hidden\" name=\"uri\" value=\"{E(c.Uri)}\">"
+                    + "<button type=\"submit\" class=\"primary\">Use this address</button></form>")
+                : $"Not offered: the Plex token would be sent unencrypted outside the local network. {TypeItInSettings}",
         }));
         var body = "<h1>Choose a Plex server</h1>"
             + "<p class=\"note\">Shoko checks that the server answers at the address before saving it.</p>"
@@ -727,7 +848,10 @@ public static class PxarHtmlRenderer
         var path = "/pxar/runs/" + run.RunId;
         var started = RunStarted(run.RunId) is { } at ? "Started " + Time(at).Html + ". " : "";
         var trigger = run.Meta.Source is { } source ? $"Trigger: {E(PxarLabels.ForSource(source))}. " : "";
-        var facts = $"<p class=\"note\">{started}{trigger}Scope: {E(ScopeLabel(run))}. MyList: {E(run.Meta.Snapshot)}.</p>";
+        var facts = $"<p class=\"note\">{started}{trigger}Scope: {E(ScopeLabel(run))}. MyList: {E(run.Meta.Snapshot)}.</p>"
+            + (run.Meta is { MylistRows: { } readRows, MylistIds: { } readLists }
+                ? $"<p class=\"note\">MyList read: {E(readRows)} rows, {E(readLists)} lists</p>"
+                : "");
         var form = $"<form method=\"get\" action=\"{E(path)}\">"
             + Select("rule", "Rule", PxarLabels.Rules.Select(r => (r.Rule, r.Rule)), Wire.CurrentRuleName(f.Rule))
             + Select("status", "Result", PxarLabels.Statuses.Select(s => (s.Wire, $"{s.Label.Name} ({s.Wire})")), f.Status)

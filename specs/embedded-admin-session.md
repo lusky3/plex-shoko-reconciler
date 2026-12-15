@@ -22,7 +22,9 @@ authentication, a login form, ending a session when the admin signs out of Shoko
 
 ## Behaviour
 
-1. The plugin page's URL is `/pxar/session`.
+1. The plugin page's URL is `/pxar/session`. (Changed later: there are four plugin pages, each at
+   `/pxar/session?to=<key>`, and the redirect after sign-in goes to the named page, see
+   `specs/native-shoko-integration.md`.)
 2. `GET /pxar/session` is anonymous. With a valid session cookie it answers 303 to `/pxar`. Without one it answers 200
    with a small HTML page that loads `/pxar/session.js`. `GET /pxar/session.js` is anonymous static JavaScript.
 3. The script looks for the API key in `sessionStorage` (`state`, `apiSession.apikey`), then `localStorage`
@@ -32,11 +34,12 @@ authentication, a login form, ending a session when the admin signs out of Shoko
    own scheme, then the Admin policy): no authenticated caller is 401, a caller who is not an admin is 403, an admin is
    204 with `Set-Cookie`. A request that `Sec-Fetch-Site` or `Origin` marks as cross-site is 403.
 5. The cookie is `pxar_session`: an unguessable random value, `HttpOnly`, `SameSite=Strict`, `Path=/pxar`, `Secure`
-   when the request is HTTPS, living at most 12 hours. The server keeps the sessions in memory and forgets one after
+   when the request is HTTPS (Changed later: also when the request's `Origin` header has the scheme `https`, see G-P10
+   in `specs/audit-g-review-fixes.md`.), living at most 12 hours. The server keeps the sessions in memory and forgets one after
    60 minutes without a request, or after 12 hours. At most 64 sessions exist; the oldest go first. A restart ends them
    all and the bootstrap signs in again.
 6. The admin pages, `/pxar/auth/plex/*` and `/pxar/api/*` require the `PxarAdmin` policy: Shoko's Admin policy, or a
-   valid session cookie. The answers for no login (401) and a non-admin (403) are unchanged. State changes keep the
+   valid session cookie. The answers for no login (401) and a non-admin (403) are unchanged. (Since audit batch G this holds for callers that do not ask for `text/html`; a browser gets the sign-in redirect or the expired-session page, see G-X2 in `specs/audit-g-review-fixes.md`.) State changes keep the
    same cross-site check. `/pxar/trigger` and `/pxar/webhook/plex` do not accept the cookie.
 7. An unknown, forged or expired cookie is the same as no cookie.
 8. The bootstrap page and `session.js` carry `Cache-Control: no-store` and `nosniff`. Only the bootstrap page's CSP

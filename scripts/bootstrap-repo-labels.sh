@@ -11,7 +11,7 @@ if [[ -n "$REPO" ]]; then
   REPO_ARGS=(--repo "$REPO")
 fi
 
-gh label create "agent:spec" --color "1D76DB" --description "Trigger agent to draft SPEC.md and acceptance tests" --force "${REPO_ARGS[@]}"
+gh label create "agent:spec" --color "1D76DB" --description "Trigger agent to draft a spec under specs/ and acceptance tests" --force "${REPO_ARGS[@]}"
 gh label create "agent:build" --color "0E8A16" --description "Trigger agent to implement approved spec until tests pass" --force "${REPO_ARGS[@]}"
 gh label create "agent:fix" --color "D93F0B" --description "Trigger agent to reproduce bug with a test and fix it" --force "${REPO_ARGS[@]}"
 gh label create "needs-human" --color "B60205" --description "Automated attempts exhausted or blocked; requires human review" --force "${REPO_ARGS[@]}"

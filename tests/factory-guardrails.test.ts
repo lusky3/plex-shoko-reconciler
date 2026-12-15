@@ -444,8 +444,84 @@ describe("analyzeDiffForViolations", () => {
     );
     expect(res.violations).toEqual([
       `Dependency Microsoft.Data.Sqlite in ${csproj} downgraded from 10.0.15 to 10.0.9`,
-      `Dependency xunit.v3 in ${csproj} downgraded from 4.0.3 to 4.0.3-pre.1`
+      `Dependency xunit.v3 in ${csproj} downgraded from 4.0.3 to 4.0.3-pre.1`,
+      `Dependency Ranged in ${csproj} is not pinned to an exact version: [0.5,2.0)`
     ]);
+  });
+
+  it.each([
+    ["a floating patch", "6.*"],
+    ["a floating everything", "*"],
+    ["an open range", "[6.0,)"],
+    ["an exclusive range", "(1.0,2.0)"],
+    ["a floating pre-release", "1.0.0-*"]
+  ])("blocks a NuGet version that is %s", (_name, version) => {
+    const csproj = "source/Shoko.Plugin.PlexReconciler/Shoko.Plugin.PlexReconciler.csproj";
+    const res = analyzeDiffForViolations(
+      fileDiff(csproj, [`+        <PackageReference Include="Shoko.Abstractions" Version="${version}" />`])
+    );
+    expect(res.violations).toEqual([
+      `Dependency Shoko.Abstractions in ${csproj} is not pinned to an exact version: ${version}`
+    ]);
+  });
+
+  it("allows exact NuGet versions, pre-releases and a version taken from a property", () => {
+    const res = analyzeDiffForViolations(
+      fileDiff("Directory.Packages.props", [
+        '+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.12" />',
+        '+    <PackageVersion Include="Some.Tool" Version="1.0.0-rc.1" />',
+        '+    <GlobalPackageReference Include="Other.Tool" Version="$(OtherToolVersion)" />'
+      ])
+    );
+    expect(res.violations).toEqual([]);
+  });
+
+  it.each([
+    ["nullable disable", "+#nullable disable"],
+    ["indented nullable disable with a target", "+    # nullable disable warnings"]
+  ])("blocks the C# %s directive", (_name, line) => {
+    const res = analyzeDiffForViolations(fileDiff("source/Shoko.Plugin.PlexReconciler/Thing.cs", [line]));
+    expect(res.violations).toHaveLength(1);
+    expect(res.violations[0]).toContain("Nullable context disabled");
+  });
+
+  it("allows the nullable directives that turn checking on", () => {
+    const res = analyzeDiffForViolations(
+      fileDiff("source/Shoko.Plugin.PlexReconciler/Thing.cs", [
+        "+#nullable enable",
+        "+#nullable restore",
+        "+        var nullable = disable ? 1 : 2;"
+      ])
+    );
+    expect(res.violations).toEqual([]);
+  });
+
+  it.each([
+    ["Nullable set to disable", "+        <Nullable>disable</Nullable>"],
+    ["Nullable set to annotations", "+    <Nullable>annotations</Nullable>"],
+    ["a conditional Nullable that is not enable", "+    <Nullable Condition=\"'$(CI)' == 'true'\">warnings</Nullable>"],
+    ["an empty Nullable", "+    <Nullable></Nullable>"],
+    ["RunAnalyzers turned off", "+    <RunAnalyzers>false</RunAnalyzers>"],
+    ["RunAnalyzersDuringBuild turned off", "+    <RunAnalyzersDuringBuild>False</RunAnalyzersDuringBuild>"],
+    ["EnableNETAnalyzers turned off", "+    <EnableNETAnalyzers>false</EnableNETAnalyzers>"],
+    ["a WarningLevel", "+    <WarningLevel>0</WarningLevel>"]
+  ])("blocks %s in an MSBuild file", (_name, line) => {
+    const res = analyzeDiffForViolations(fileDiff("source/Shoko.Plugin.PlexReconciler/Build.props", [line]));
+    expect(res.ok).toBe(false);
+    expect(res.violations).toHaveLength(1);
+  });
+
+  it("allows MSBuild settings that keep nullable checking and the analyzers on", () => {
+    const res = analyzeDiffForViolations(
+      fileDiff("source/Shoko.Plugin.PlexReconciler/Shoko.Plugin.PlexReconciler.csproj", [
+        "+        <Nullable>enable</Nullable>",
+        "+        <Nullable> Enable </Nullable>",
+        "+        <RunAnalyzers>true</RunAnalyzers>",
+        "+        <EnableNETAnalyzers>true</EnableNETAnalyzers>",
+        "+        <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>"
+      ])
+    );
+    expect(res.violations).toEqual([]);
   });
 
   it("blocks agent branches from modifying or deleting protected workflow or guardrail files", () => {
@@ -471,6 +547,14 @@ describe("analyzeDiffForViolations", () => {
     ".config/dotnet-tools.json",
     "Directory.Build.props",
     "source/Shoko.Plugin.PlexReconciler/Directory.Build.props",
+    "source/Shoko.Plugin.PlexReconciler/directory.build.props",
+    "Directory.Build.targets",
+    "Directory.Packages.props",
+    ".editorconfig",
+    "source/Shoko.Plugin.PlexReconciler.Tests/.editorconfig",
+    ".globalconfig",
+    "nuget.config",
+    "NuGet.Config",
     "AGENTS.md",
     "mise.toml"
   ])("blocks agent branches from modifying %s", (path) => {
