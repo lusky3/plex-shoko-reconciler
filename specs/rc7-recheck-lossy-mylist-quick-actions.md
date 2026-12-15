@@ -91,7 +91,8 @@ deferral only when its source is `trigger_token` or `plex_webhook`. A re-check r
 - **D-5** The pending set is held in memory only and holds at most 200 keys; a key arriving while 200 are pending is
   dropped with one log line and left to a later run, and nothing is persisted, so after a restart a later run (the
   poll, if `PollMinutes` is on) is the safety net. The limit equals the most rating keys one queued request may name,
-  so every key due at once fits one re-check request.
+  so every key due at once fits one re-check request. A due re-check the queue refuses (every scoped place taken)
+  counts as a miss: its keys keep their later checks, or are given up after the last.
 - **D-6** A key that is already pending is not added again: a burst of triggers for the same rating key yields one
   pending check and, over time, at most three re-check runs. Stopping the worker cancels every pending timer and no
   re-check run starts afterwards.
