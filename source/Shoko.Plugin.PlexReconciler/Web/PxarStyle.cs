@@ -40,6 +40,8 @@ public static partial class PxarStyle
         small{color:var(--muted);font-size:.78em}
         code,pre{font-family:var(--mono)}
         code{background:var(--input);border:1px solid var(--border);border-radius:.3rem;padding:.1rem .4rem;font-size:.85em;overflow-wrap:anywhere}
+        code.token{user-select:all}
+        [hidden]{display:none!important}
         pre{margin:0;white-space:pre-wrap;max-width:28rem;font-size:.8rem}
         :focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:.25rem}
 

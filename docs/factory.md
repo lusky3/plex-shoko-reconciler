@@ -21,7 +21,7 @@ The plugin lives in `source/` and is built and tested with .NET. The Node side (
 
 ### `factory-dispatch.yml`
 
-Runs when one of the three `agent:` labels is added to an issue or pull request. Before any agent starts it does two checks:
+Runs when one of the three `agent:` labels is added to an issue or pull request. A labelled pull request from a fork is skipped. Before any agent starts it does two checks:
 
 - The person who added the label must have write, maintain or admin permission on the repository.
 - The title and body must be the same as when the label was added, and nobody outside the repository's collaborators may have commented since. If either fails, the job stops. The agent is given the text as it was at label time, not whatever the issue says later.
@@ -57,8 +57,8 @@ Runs when the CI workflow fails for a pull request whose branch name starts with
 
 Four jobs:
 
-- Guardrails (pull requests only): runs the guardrail script against the pull request's diff. It installs nothing and runs no code from the pull request. The script it runs is the base branch's copy, so a pull request can't loosen the check it is judged by. If the base branch has no copy, it falls back to the pull request's own and says so in a warning. This job also decides whether the `human:allow-test-removal` label counts (see the label table) and whether the pull request is treated as written by an agent.
-- Verify: `pnpm install --frozen-lockfile`, then lint (`oxlint`), typecheck (`tsc --noEmit`) and tests with coverage (`vitest`).
+- Guardrails (pull requests only): runs the guardrail script against the pull request's diff. It sets up Node, installs no dependencies and runs no code from the pull request. The script it runs is the base branch's copy, so a pull request can't loosen the check it is judged by. If the base branch has no copy, it falls back to the pull request's own and says so in a warning. This job also decides whether the `human:allow-test-removal` label counts (see the label table) and whether the pull request is treated as written by an agent.
+- Verify: `pnpm install --frozen-lockfile`, then lint (`oxlint`), typecheck (`tsc --noEmit`) and tests with coverage (`vitest`). The coverage thresholds in `vitest.config.ts` are 90 percent for lines, functions and statements and 85 percent for branches.
 - .NET: checks that the `id` in `manifest.json` matches `Plugin.PluginId`, then builds the solution in Release with warnings as errors and runs the tests.
 - CI result: fails unless the other jobs passed. This is the one to require in branch protection.
 
@@ -66,18 +66,18 @@ Four jobs:
 
 Builds and packages the plugin for a tag with `dotnet shoko-build`. Before building it checks that the tag is a version number (a suffixed tag must be a pre-release), that the tagged commit is on `main`, that the manifest id matches the plugin id, and that the tag matches the project's `<Version>`. It builds with warnings as errors and runs the tests before packaging, and writes SHA-256 sums of the zip files.
 
-On a published GitHub release, a second job checks the zip files against those sums, uploads them and `SHA256SUMS.txt` to the release, and commits the updated `manifest.json` to the `metadata` branch. A GitHub pre-release goes to the `Dev` channel and everything else to `Stable`. Run by hand, the workflow only builds and uploads a workflow artifact.
+On a published GitHub release, a second job checks the zip files against those sums, uploads them and `SHA256SUMS.txt` to the release, and commits the updated `manifest.json` to the `metadata` branch. A GitHub pre-release goes to the `Dev` channel and everything else to `Stable`. A release waits for earlier release runs to finish, and the second job fails instead of overwriting when the `metadata` branch moved after the build read it. Run by hand, the workflow only builds and uploads a workflow artifact.
 
 ## Guardrails (`scripts/factory-guardrails.mjs`)
 
 The script reads the diff between the base branch and the pull request. `AGENTS.md` section 2 has the exact list of what it blocks; in short, it fails when:
 
 - more test cases were removed than added, unless test removal was allowed by a maintainer's label. It counts xUnit `[Fact]` and `[Theory]` attributes in the test project and vitest `it(` and `test(` cases.
-- an added line skips or focuses a test, or suppresses a warning or a lint rule. This covers C# (`Skip =`, `#pragma warning disable`, `SuppressMessage` and others), MSBuild files (`NoWarn`, changes to `TreatWarningsAsErrors`) and TypeScript (`.skip(`, `.only(`, `@ts-ignore` and others).
-- a dependency version goes down, or a `package.json` version stops being an exact pin.
-- a pull request written by an agent changes a protected path: the workflows, the guardrail script, `renovate.json`, and the gate configuration files listed in `AGENTS.md`. A pull request counts as written by an agent when any commit has a bot author, committer or co-author, or when its branch name starts with `claude/`, `renovate/` or `dependabot/`. Renovate's own digest and tool version bumps are exempt.
+- an added line skips or focuses a test, or suppresses a warning or a lint rule. This covers C# (`Skip =`, `#pragma warning disable`, `SuppressMessage` and others), MSBuild files (`NoWarn`, `WarningLevel`, a `Nullable` other than `enable`, analyzers turned off, changes to `TreatWarningsAsErrors`) and TypeScript (`.skip(`, `.only(`, `@ts-ignore` and others).
+- a dependency version goes down, a `package.json` version stops being an exact pin, or a NuGet version floats or is a range.
+- a pull request written by an agent changes a protected path: the workflows, the guardrail script, `renovate.json`, and the gate configuration files listed in `AGENTS.md`. A pull request counts as written by an agent when any commit has a bot author, committer or co-author, or, in CI, when its branch name starts with `claude/`, `renovate/` or `dependabot/` or a bot account opened it. Renovate's own digest and tool version bumps are exempt.
 
-Locally, `pnpm run check` runs the script against `origin/main`. Set `BASE_REF` to compare with another ref. The script fails if the ref can't be found, so fetch it first.
+Locally, `pnpm run check` runs lint, typecheck, the vitest tests and then the script against `origin/main`. `pnpm run check:dotnet` runs the .NET build and tests, and `pnpm run check:all` runs both. Set `BASE_REF` to compare with another ref. The script fails if the ref can't be found, so fetch it first.
 
 One limit to know: the script checks diff lines, so it can't tell that a test body was gutted to a trivial assertion. A reviewer has to read changed tests.
 

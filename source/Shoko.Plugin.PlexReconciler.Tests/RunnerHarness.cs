@@ -49,7 +49,15 @@ internal sealed class FakeSettings(PlexReconcilerConfig config, ReconcileRules? 
         }
     }
 
-    public void Update(Action<PlexReconcilerConfig> change) => change(config);
+    /// <summary>When set, saving the plugin settings fails the way a refused save does.</summary>
+    public Exception? UpdateThrow { get; set; }
+
+    public void Update(Action<PlexReconcilerConfig> change)
+    {
+        if (UpdateThrow is { } failure)
+            throw failure;
+        change(config);
+    }
 
     /// <summary>When set, saving the rules fails the way a refused save does.</summary>
     public Exception? UpdateRulesThrow { get; set; }
@@ -126,6 +134,9 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShok
     public List<MyListSnapshotEntry> MyList { get; set; } = [];
     public bool Fresh { get; set; } = true;
     public bool Unavailable { get; set; }
+
+    /// <summary>When set, the snapshot read throws it.</summary>
+    public Exception? ThrowOnRead { get; set; }
     public Dictionary<int, ShokoUserStats> Stats { get; } = [];
     public List<(int FileId, DateTimeOffset When)> Writes { get; } = [];
     public Action<int>? OnWrite { get; set; }
@@ -158,6 +169,8 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShok
 
     public Task<ShokoSnapshot> ReadAsync(CancellationToken ct)
     {
+        if (ThrowOnRead is { } failure)
+            throw failure;
         if (Unavailable)
             throw new ShokoException("MyList unavailable");
         return Task.FromResult(new ShokoSnapshot([.. Files.Values], new MyListIndex(MyList), DateTimeOffset.UtcNow, Fresh));
@@ -204,11 +217,15 @@ internal sealed class RunnerHarness : IDisposable
         };
         LedgerPath = _tmp.File("ledger.sqlite");
         ReportsPath = _tmp.File("reports");
+        Settings = new FakeSettings(Config, Rules);
         (Ledger, Runner) = Open();
     }
 
     public PlexReconcilerConfig Config { get; }
     public ReconcileRules Rules { get; }
+
+    /// <summary>The settings the runner reads: <see cref="Config"/> and <see cref="Rules"/>, with the double's hooks.</summary>
+    public FakeSettings Settings { get; }
     public FakePlex Plex { get; } = new();
     public FakeShoko Shoko { get; } = new();
     public ManualTime Clock { get; } = new(Now);
@@ -227,7 +244,7 @@ internal sealed class RunnerHarness : IDisposable
             Shoko,
             ledger,
             new ReportWriter(ReportsPath),
-            new FakeSettings(Config, Rules),
+            Settings,
             Clock,
             NullLogger<ReconcileRunner>.Instance);
         return (ledger, runner);
@@ -276,11 +293,11 @@ internal sealed class RunnerHarness : IDisposable
     public void AddFile(int shokoId, int fid, int eid, string path, string created = "2025-01-01T00:00:00+00:00") =>
         Shoko.Files[shokoId] = new ShokoVideoEntry(shokoId, fid, new[] { eid }, false, new[] { path }, Ts(created), 700, $"G{fid}");
 
-    public void AddItem(string ratingKey, string path, int views = 0, string? last = null) =>
-        AddItem(ratingKey, [path], views, last);
+    public void AddItem(string ratingKey, string path, int views = 0, string? last = null, string? title = null) =>
+        AddItem(ratingKey, [path], views, last, title);
 
-    public void AddItem(string ratingKey, string[] paths, int views = 0, string? last = null) =>
-        Plex.Items.Add(new PlexItem(ratingKey, 4, paths, views, last is null ? null : Ts(last)));
+    public void AddItem(string ratingKey, string[] paths, int views = 0, string? last = null, string? title = null) =>
+        Plex.Items.Add(new PlexItem(ratingKey, 4, paths, views, last is null ? null : Ts(last), title));
 
     public void AddPlay(string ratingKey, string when)
     {

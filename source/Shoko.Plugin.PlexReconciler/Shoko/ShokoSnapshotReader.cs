@@ -31,6 +31,10 @@ public sealed class ShokoSnapshotReader(
         {
             entries = await mylist.GetEntriesAsync(MylistFetchMode.Auto, ct).ConfigureAwait(false);
         }
+        catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
+        {
+            throw new ShokoNotReadyException("Shoko is still starting", ex);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             throw new ShokoException($"MyList unavailable ({ex.GetType().Name})", ex);
@@ -41,7 +45,21 @@ public sealed class ShokoSnapshotReader(
         // as fetched now. SnapshotMaxAgeHours (1 or more) therefore changes nothing until Shoko exposes that time.
         DateTimeOffset? fetchedAt = entries.Count == 0 ? null : now;
         var fresh = fetchedAt is { } at && SnapshotFreshness.IsFresh(now - at, MaxAge(settings.Current.SnapshotMaxAgeHours));
-        var files = videos.GetAllVideos().Select(ToEntry).ToList();
+        List<ShokoVideoEntry> files;
+        try
+        {
+            files = videos.GetAllVideos().Select(ToEntry).ToList();
+        }
+        catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
+        {
+            throw new ShokoNotReadyException("Shoko is still starting", ex);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Reported like a failed MyList read, so the run ends with a report. Only the type is named: Shoko's
+            // own message may hold a path.
+            throw new ShokoException($"Shoko's videos could not be listed ({ex.GetType().Name})", ex);
+        }
         return new ShokoSnapshot(files, new MyListIndex(entries.Select(ToSnapshotEntry)), fetchedAt, fresh);
     }
 
@@ -58,7 +76,8 @@ public sealed class ShokoSnapshotReader(
         entry.AnimeID == 0 ? null : entry.AnimeID,
         entry.ViewedAt is { } viewed ? ShokoTime.Utc(viewed) : null,
         entry.State.ToString(),
-        entry.IsViewed);
+        entry.IsViewed,
+        entry.MylistID == 0 ? null : entry.MylistID);
 
     internal static ShokoVideoEntry ToEntry(IVideo video)
     {

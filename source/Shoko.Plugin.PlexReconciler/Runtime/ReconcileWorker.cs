@@ -1,5 +1,7 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Shoko.Abstractions.Core.Exceptions;
+using Shoko.Abstractions.Core.Services;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
@@ -30,28 +32,33 @@ public sealed class ReconcileWorker(
     ReconcileRunner runner,
     IReconcileSettings settings,
     ILogger<ReconcileWorker> logger,
-    TimeProvider? clock = null) : BackgroundService
+    TimeProvider? clock = null,
+    ISystemService? shoko = null) : BackgroundService
 {
     /// <summary>Most scoped requests that wait at once. Webhook callers feed the queue, so it must not grow without limit.</summary>
-    public const int MaxQueuedScopedRequests = 32;
+    public const int MaxQueuedScopedRequests = TriggerQueue.MaxScopedRequests;
 
     /// <summary>Most rating keys one request, or one merged waiting request, may name.</summary>
-    public const int MaxRatingKeysPerRequest = 200;
+    public const int MaxRatingKeysPerRequest = TriggerQueue.MaxRatingKeysPerRequest;
 
     /// <summary>How often the idle loop beats, so a live loop always has a recent heartbeat.</summary>
     internal static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMinutes(1);
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
-    private readonly Lock _gate = new();
-    private readonly List<TriggerRequest> _pending = [];
-    private readonly SemaphoreSlim _signal = new(0);
-    private bool _completed;
+    /// <summary>The waiting requests. Every change of its length reaches the status through <see cref="PublishQueueLength"/>.</summary>
+    private readonly TriggerQueue _queue = new();
+
+    /// <summary>How many runs have found Shoko's database not ready; the start-up wait reads it to keep their status.</summary>
+    private int _runWaits;
 
     /// <summary>Held for the whole of <see cref="RunAndRecordAsync"/>, so the active-run fields describe one run.</summary>
     private readonly SemaphoreSlim _runTurn = new(1, 1);
 
     private WorkerStatus _status = WorkerStatus.Initial;
+
+    /// <summary>Completes when Shoko has finished starting, or faults with <see cref="StartupFailedException"/>. Shared by the loop and scheduled runs.</summary>
+    private readonly Lazy<Task> _startup = new(() => shoko is null || shoko.IsStarted ? Task.CompletedTask : shoko.WaitForStartupAsync());
 
     /// <summary>One consistent snapshot of the health fields; safe to read from any thread.</summary>
     public WorkerStatus Status => Volatile.Read(ref _status);
@@ -79,111 +86,71 @@ public sealed class ReconcileWorker(
     public EnqueueOutcome TryEnqueue(TriggerRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        lock (_gate)
-        {
-            if (_completed)
-                return EnqueueOutcome.Rejected;
-            var outcome = Place(request);
-            if (outcome == EnqueueOutcome.Queued)
-            {
-                PublishQueueLength();
-                _signal.Release();
-            }
-            return outcome;
-        }
+        return _queue.TryEnqueue(request, PublishQueueLength);
     }
 
-    private static bool IsFullRun(TriggerRequest request) => request.RatingKeys is not { Count: > 0 };
-
-    private EnqueueOutcome Place(TriggerRequest request)
-    {
-        if (IsFullRun(request))
-        {
-            if (_pending.Exists(p => IsFullRun(p) && p.Apply == request.Apply))
-                return EnqueueOutcome.Coalesced;
-            _pending.Add(request);
-            return EnqueueOutcome.Queued;
-        }
-
-        var keys = request.RatingKeys!.Distinct(StringComparer.Ordinal).ToList();
-        if (keys.Count > MaxRatingKeysPerRequest)
-            return EnqueueOutcome.Rejected;
-        for (var i = 0; i < _pending.Count; i++)
-        {
-            var waiting = _pending[i];
-            if (IsFullRun(waiting) || waiting.Apply != request.Apply)
-                continue;
-            var merged = waiting.RatingKeys!.Union(keys, StringComparer.Ordinal).ToList();
-            if (merged.Count > MaxRatingKeysPerRequest)
-                continue;
-            _pending[i] = waiting with { RatingKeys = merged };
-            return EnqueueOutcome.Coalesced;
-        }
-        if (_pending.Count(p => !IsFullRun(p)) >= MaxQueuedScopedRequests)
-            return EnqueueOutcome.Rejected;
-        _pending.Add(request with { RatingKeys = keys });
-        return EnqueueOutcome.Queued;
-    }
-
-    /// <summary>Call with <see cref="_gate"/> held, so the published lengths keep the order of the changes.</summary>
-    private void PublishQueueLength()
-    {
-        var count = _pending.Count;
-        Update(s => s with { QueuedRequests = count });
-    }
+    /// <summary>The queue calls this with its lock held, so the published lengths keep the order of the changes.</summary>
+    private void PublishQueueLength(int count) => Update(s => s with { QueuedRequests = count });
 
     /// <summary>Ends the consumer loop once the waiting requests have run, and refuses new ones (test seam).</summary>
-    internal void CompleteQueue()
+    internal void CompleteQueue() => _queue.Close(discardWaiting: false, PublishQueueLength);
+
+    /// <summary>
+    /// Keys a webhook or token trigger named that Plex had not played yet, waiting for a re-check. In memory only:
+    /// after a restart the poll is the safety net.
+    /// </summary>
+    internal RecheckSchedule Rechecks { get; } = new(clock ?? TimeProvider.System);
+
+    /// <summary>Completed (and replaced) whenever <see cref="Rechecks"/> may have an earlier due time.</summary>
+    private TaskCompletionSource _recheckWake = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>1 once a refused key was logged, until a key is added again: a full schedule logs one line, not one per key.</summary>
+    private int _refusalLogged;
+
+    /// <summary>
+    /// The scope a queued request runs with. A re-check carries the attempt number of each of its keys that still
+    /// waits; every other request carries none.
+    /// </summary>
+    internal RunScope ScopeFor(TriggerRequest request)
     {
-        lock (_gate)
-            _completed = true;
-        _signal.Release();
+        if (TriggerQueue.IsFullRun(request))
+            return RunScope.Full;
+        var keys = new HashSet<string>(request.RatingKeys!, StringComparer.Ordinal);
+        if (request.Source != RunSources.Recheck)
+            return new RunScope(RatingKeys: keys);
+        var attempts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var key in keys)
+        {
+            if (Rechecks.Attempt(key) is { } attempt and > 0)
+                attempts[key] = attempt;
+        }
+        return new RunScope(RatingKeys: keys, RecheckAttempts: attempts);
     }
 
     /// <summary>Takes the next queued request without running it (test seam for an unstarted worker).</summary>
-    internal bool TryDequeue(out TriggerRequest? request)
-    {
-        lock (_gate)
-        {
-            if (_pending.Count == 0)
-            {
-                request = null;
-                return false;
-            }
-            request = _pending[0];
-            _pending.RemoveAt(0);
-            PublishQueueLength();
-            return true;
-        }
-    }
-
-    /// <summary>The next request, or <c>null</c> once the queue is completed and empty.</summary>
-    private async Task<TriggerRequest?> NextAsync(CancellationToken ct)
-    {
-        while (true)
-        {
-            await _signal.WaitAsync(ct).ConfigureAwait(false);
-            if (TryDequeue(out var request))
-                return request;
-            lock (_gate)
-            {
-                if (_completed)
-                    return null;
-            }
-        }
-    }
+    internal bool TryDequeue(out TriggerRequest? request) => _queue.TryDequeue(out request, PublishQueueLength);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var poll = StartupPollMinutes();
         using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        // Both timers exist before the loop reports itself as running.
         var beat = BeatAsync(loopCts.Token);
-        var timer = poll > 0 ? PollAsync(TimeSpan.FromMinutes(poll), loopCts.Token) : Task.CompletedTask;
-        Update(s => s with { LoopRunning = true, Heartbeat = _clock.GetUtcNow(), EffectivePollMinutes = poll });
+        var timer = Task.CompletedTask;
+        var rechecks = Task.CompletedTask;
+        Update(s => s with { LoopRunning = true, Heartbeat = _clock.GetUtcNow() });
         try
         {
-            while (await NextAsync(stoppingToken).ConfigureAwait(false) is { } request)
+            if (!await WaitForShokoAsync(stoppingToken).ConfigureAwait(false))
+            {
+                // Shoko failed to start: nothing may run, so idle until shutdown.
+                await Task.Delay(Timeout.Infinite, stoppingToken).ConfigureAwait(false);
+                return;
+            }
+
+            var poll = StartupPollMinutes();
+            timer = poll > 0 ? PollAsync(TimeSpan.FromMinutes(poll), loopCts.Token) : Task.CompletedTask;
+            rechecks = RecheckAsync(loopCts.Token);
+            Update(s => s with { EffectivePollMinutes = poll });
+            while (await _queue.NextAsync(PublishQueueLength, stoppingToken).ConfigureAwait(false) is { } request)
                 await RunOneAsync(request, stoppingToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -194,9 +161,209 @@ public sealed class ReconcileWorker(
         {
             Update(s => s with { LoopRunning = false });
             await loopCts.CancelAsync().ConfigureAwait(false);
-            await Task.WhenAll(timer, beat).ConfigureAwait(false);
+            await Task.WhenAll(timer, beat, rechecks).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// Waits until the earliest re-check is due, then queues one apply run with the source
+    /// <see cref="RunSources.Recheck"/> for every key due by then. It takes its turn in the normal queue and writes
+    /// through the same path as any run. Cancelling <paramref name="ct"/> ends the wait without an exception.
+    /// </summary>
+    private async Task RecheckAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                // Read before the schedule: a change after this point completes it, so no wake-up is missed.
+                var wake = Volatile.Read(ref _recheckWake).Task;
+                if (Rechecks.TakeDue() is { Count: > 0 } due)
+                    EnqueueRecheck(due);
+                if (Rechecks.NextDueAt is not { } next)
+                {
+                    await wake.WaitAsync(ct).ConfigureAwait(false);
+                    continue;
+                }
+                var now = _clock.GetUtcNow();
+                var wait = next - now;
+                if (wait <= TimeSpan.Zero)
+                    continue;
+                using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var delay = Task.Delay(wait, _clock, delayCts.Token);
+                // A timer counts from when it is set up. If the clock jumped meanwhile (a host resumed from sleep,
+                // a test clock), it would fire late, so it is set up again from the new time.
+                if (_clock.GetUtcNow() - now < ClockJump)
+                    await Task.WhenAny(delay, wake).ConfigureAwait(false);
+                await delayCts.CancelAsync().ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // graceful shutdown
+        }
+    }
+
+    /// <summary>How far the clock may move while the re-check timer is set up before the timer is set up again.</summary>
+    private static readonly TimeSpan ClockJump = TimeSpan.FromSeconds(1);
+
+    private void WakeRechecks() =>
+        Interlocked.Exchange(ref _recheckWake, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+
+    /// <summary>Queues the due keys' re-check. When the queue refuses it, the keys are left to the poll.</summary>
+    private void EnqueueRecheck(IReadOnlyList<string> due)
+    {
+        if (TryEnqueue(new TriggerRequest(due, true, RunSources.Recheck)) != EnqueueOutcome.Rejected)
+            return;
+        foreach (var key in due)
+            Rechecks.Resolve(key);
+        logger.LogWarning("the queue refused the re-check of {Count} item(s); they are left to the next poll", due.Count);
+    }
+
+    /// <summary>
+    /// Feeds a finished apply run into <see cref="Rechecks"/>; <paramref name="result"/> is <c>null</c> when the run
+    /// threw. A requested key the run found played, or with an action, no longer waits. An unplayed key from a
+    /// <c>trigger_token</c> or <c>plex_webhook</c> trigger starts waiting; one from a re-check continues its attempts.
+    /// A full run passes the waiting keys and resolves those it found played. A dry run changes nothing: its
+    /// re-check would write.
+    /// </summary>
+    private void TrackRechecks(bool apply, RunScope scope, string? source, RunResult? result)
+    {
+        if (!apply)
+            return;
+        var role = RecheckSchedule.RoleOf(apply, scope, source);
+        var recheck = role == RecheckRole.Recheck;
+        if (result is null || result.Snapshot == SnapshotState.Unavailable)
+        {
+            // The run saw nothing: a re-check used one of its attempts, a first trigger starts nothing.
+            if (recheck && scope.RatingKeys is { } taken)
+            {
+                foreach (var key in taken)
+                    Missed(key);
+                WakeRechecks();
+            }
+            return;
+        }
+
+        if ((scope.RatingKeys ?? scope.PendingRechecks) is not { } requested)
+            return;
+        var first = role == RecheckRole.First;
+        var unplayed = result.UnplayedRequested.ToHashSet(StringComparer.Ordinal);
+        foreach (var key in requested)
+        {
+            if (!unplayed.Contains(key))
+                Rechecks.Resolve(key);
+            else if (recheck)
+                Missed(key);
+            else if (first)
+                Deferred(key);
+        }
+        WakeRechecks();
+    }
+
+    /// <summary>
+    /// A re-check that was skipped before it started (settings missing or unreadable) uses one attempt, like one that
+    /// saw nothing. Without this its taken keys would have no due time and wait until a restart. A not-ready Shoko
+    /// needs nothing here: the queue retries that same request until it runs.
+    /// </summary>
+    private void SkippedRecheck(TriggerRequest request)
+    {
+        if (request.Source != RunSources.Recheck || request.RatingKeys is not { Count: > 0 } keys)
+            return;
+        foreach (var key in keys)
+            Missed(key);
+        WakeRechecks();
+    }
+
+    private void Deferred(string key)
+    {
+        switch (Rechecks.Defer(key))
+        {
+            case RecheckOutcome.Pending:
+                Interlocked.Exchange(ref _refusalLogged, 0);
+                logger.LogDebug(
+                    "deferred: item {RatingKey} not played in Plex yet (attempt 1/{Max}); checked again in {Seconds} s",
+                    key,
+                    RecheckSchedule.Delays.Count,
+                    (int)RecheckSchedule.Delays[0].TotalSeconds);
+                break;
+            case RecheckOutcome.Refused when Interlocked.Exchange(ref _refusalLogged, 1) == 0:
+                logger.LogWarning(
+                    "{Max} items already wait for a re-check, so rating key {RatingKey} and any further one is left to the next poll until fewer wait",
+                    RecheckSchedule.MaxPending,
+                    key);
+                break;
+        }
+    }
+
+    private void Missed(string key)
+    {
+        var outcome = Rechecks.Miss(key);
+        if (outcome == RecheckOutcome.GaveUp)
+        {
+            logger.LogInformation(
+                "gave up: item {RatingKey} still not played after {Attempts} checks; the next poll picks up a later play",
+                key,
+                RecheckSchedule.Delays.Count);
+        }
+        else if (outcome == RecheckOutcome.Pending && Rechecks.Attempt(key) is { } done)
+        {
+            logger.LogDebug(
+                "deferred: item {RatingKey} not played in Plex yet (attempt {Attempt}/{Max})",
+                key,
+                done + 1,
+                RecheckSchedule.Delays.Count);
+        }
+    }
+
+    /// <summary>Records that the worker is waiting for Shoko; the last error is cleared, a failure streak and the last run are kept.</summary>
+    internal void MarkWaiting() => Update(s => s with { LastStatus = WorkerStatus.Waiting, LastError = null });
+
+    /// <summary>
+    /// Waits until Shoko has started. False when Shoko failed to start or its wait failed in any other way (recorded
+    /// as one failed attempt, and the queue stops taking requests); a shutdown during the wait throws
+    /// <see cref="OperationCanceledException"/>.
+    /// </summary>
+    private async Task<bool> WaitForShokoAsync(CancellationToken ct)
+    {
+        var runWaitsBefore = Volatile.Read(ref _runWaits);
+        try
+        {
+            var startup = _startup.Value;
+            if (!startup.IsCompletedSuccessfully)
+                MarkWaiting();
+            await startup.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (StartupFailedException ex)
+        {
+            logger.LogError(ex, "Shoko failed to start; the reconcile worker will not run");
+            StopAfterStartupFailure(nameof(StartupFailedException), StartupFailed);
+            return false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // Not a shutdown: Shoko's own wait threw. The loop must not fault, or the host could stop with it.
+            logger.LogError(ex, "waiting for Shoko to start failed; the reconcile worker will not run");
+            var type = ex.GetType().Name;
+            StopAfterStartupFailure(type, $"Waiting for Shoko to start failed ({type}), so the plugin does not run. Shoko's log has the details.");
+            return false;
+        }
+        // Clear only this wait's own status: a run that found Shoko not ready meanwhile keeps its "waiting".
+        Update(s => s.LastStatus == WorkerStatus.Waiting && Volatile.Read(ref _runWaits) == runWaitsBefore ? s with { LastStatus = null } : s);
+        return true;
+    }
+
+    /// <summary>Records the failed start-up as one failed attempt and refuses further requests, which could never run.</summary>
+    private void StopAfterStartupFailure(string exceptionType, string error)
+    {
+        // Close first: whoever sees the error status can then rely on the queue already refusing requests.
+        _queue.Close(discardWaiting: true, PublishQueueLength);
+        Finish(null, WorkerStatus.ErrorPrefix + exceptionType, error, failed: true, endsRun: false);
+        Update(s => s with { StartupFailed = true });
+    }
+
+    /// <summary>How <see cref="WorkerStatus.LastError"/> reads when Shoko failed to start.</summary>
+    public const string StartupFailed = "Shoko failed to start, so the plugin does not run. Shoko's log has the details.";
 
     /// <summary>
     /// The poll interval the loop runs with. Unloadable settings must not end the loop (the host could stop with
@@ -300,41 +467,68 @@ public sealed class ReconcileWorker(
     /// </summary>
     internal async Task RunOneAsync(TriggerRequest request, CancellationToken ct)
     {
+        for (var attempt = 0; !await TryRunOnceAsync(request, ct).ConfigureAwait(false); attempt++)
+        {
+            var delay = NotReadyBackOff(attempt);
+            logger.LogInformation(
+                "Shoko is still starting; the run from {Source} will be tried again in {Seconds} s", request.Source, (int)delay.TotalSeconds);
+            await Task.Delay(delay, _clock, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>How long to wait before retrying a run that found Shoko's database not ready: 15 s, 30 s, then 60 s.</summary>
+    internal static TimeSpan NotReadyBackOff(int attempt) =>
+        attempt switch { 0 => TimeSpan.FromSeconds(15), 1 => TimeSpan.FromSeconds(30), _ => TimeSpan.FromSeconds(60) };
+
+    /// <summary>One attempt at <see cref="RunOneAsync"/>'s request. False when Shoko's database was not ready, so it should be retried.</summary>
+    private async Task<bool> TryRunOnceAsync(TriggerRequest request, CancellationToken ct)
+    {
         IReadOnlyList<string> missing;
         try
         {
             missing = MissingSettings(settings.Current, settings.Rules);
         }
+        catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
+        {
+            MarkWaiting();
+            return false;
+        }
         catch (Exception ex)
         {
             var type = ex.GetType().Name;
-            Finish(null, WorkerStatus.ErrorPrefix + type, SettingsUnreadable(type), failed: true, endsRun: false);
+            // Log before the status is published: whoever sees the new status can then already find its log line.
             logger.LogError(ex, "run from {Source} not started: the plugin settings could not be loaded", request.Source);
-            return;
+            SkippedRecheck(request);
+            Finish(null, WorkerStatus.ErrorPrefix + type, SettingsUnreadable(type), failed: true, endsRun: false);
+            return true;
         }
         if (missing.Count > 0)
         {
             var what = "Not configured: missing " + string.Join(", ", missing);
             logger.LogInformation("run from {Source} skipped. {Reason}", request.Source, what);
+            SkippedRecheck(request);
             Finish(null, WorkerStatus.NotConfigured, what, failed: false, endsRun: false);
-            return;
+            return true;
         }
 
-        var scope = IsFullRun(request)
-            ? RunScope.Full
-            : new RunScope(RatingKeys: new HashSet<string>(request.RatingKeys!, StringComparer.Ordinal));
+        var scope = ScopeFor(request);
         try
         {
-            await RunAndRecordAsync(request.Apply, scope, request.Source, ct).ConfigureAwait(false);
+            await RunAndRecordCoreAsync(request.Apply, scope, request.Source, logNotReady: false, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
+        catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
+        {
+            return false;
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "run from {Source} failed", request.Source);
         }
+        return true;
     }
 
     /// <summary>
@@ -343,11 +537,19 @@ public sealed class ReconcileWorker(
     /// and healthz see every run. Runs take turns, so one run's end never clears another's active state. A thrown
     /// exception is recorded and then rethrown.
     /// </summary>
-    public async Task<RunResult> RunAndRecordAsync(bool apply, RunScope scope, string? source, CancellationToken ct)
+    public Task<RunResult> RunAndRecordAsync(bool apply, RunScope scope, string? source, CancellationToken ct) =>
+        RunAndRecordCoreAsync(apply, scope, source, logNotReady: true, ct);
+
+    /// <param name="logNotReady">Whether a not-ready run logs here; the queue's retry loop logs its own line instead.</param>
+    private async Task<RunResult> RunAndRecordCoreAsync(bool apply, RunScope scope, string? source, bool logNotReady, CancellationToken ct)
     {
+        await _startup.Value.WaitAsync(ct).ConfigureAwait(false);
         await _runTurn.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            // An unfiltered full apply run also tells which waiting keys Plex has played meanwhile.
+            if (apply && scope is { RatingKeys: null, Rules: null, FileId: null } && Rechecks.Count > 0)
+                scope = scope with { PendingRechecks = new HashSet<string>(Rechecks.PendingKeys(), StringComparer.Ordinal) };
             Update(s => s with { RunStartedAt = _clock.GetUtcNow(), ActiveApply = apply, ActiveSource = source });
             RunResult result;
             try
@@ -359,30 +561,55 @@ public sealed class ReconcileWorker(
                 Update(s => s with { RunStartedAt = null, ActiveApply = null, ActiveSource = null });
                 throw;
             }
+            catch (Exception ex) when (ShokoReadiness.IsNotReady(ex))
+            {
+                // Not a failure: Shoko is still starting. The caller decides whether to retry.
+                Interlocked.Increment(ref _runWaits);
+                Update(s => s with
+                {
+                    LastStatus = WorkerStatus.Waiting, LastError = null, RunStartedAt = null, ActiveApply = null, ActiveSource = null,
+                });
+                if (logNotReady)
+                    logger.LogInformation("Shoko is still starting; the run from {Source} could not read its data yet", source);
+                throw;
+            }
             catch (Exception ex)
             {
                 var type = ex.GetType().Name;
                 // Only these exception types promise a message without secrets or paths.
                 var safe = ex is PlexException or ShokoException or LedgerUnavailableException;
+                TrackRechecks(apply, scope, source, null);
                 Finish(null, WorkerStatus.ErrorPrefix + type, safe ? ex.Message : type, failed: true, (ex as PlexException)?.Kind);
                 throw;
             }
 
-            var failedWrites = result.Counts.GetValueOrDefault("failed");
-            if (result.Snapshot == SnapshotState.Unavailable)
-                Finish(result, WorkerStatus.SnapshotUnavailable, result.Detail.Length > 0 ? result.Detail : "The MyList snapshot is unavailable", failed: true);
-            else if (result.UnreadableLedgerRows.Count > 0)
-                Finish(result, WorkerStatus.LedgerUnreadable, LedgerUnreadable(result.UnreadableLedgerRows), failed: true);
-            else if (failedWrites > 0)
-                Finish(result, WorkerStatus.Failed, $"{failedWrites} write(s) failed; the run report has the details", failed: true);
-            else
-                Finish(result, WorkerStatus.Ok, null, failed: false);
+            // Before the status is published: whoever sees this run end can rely on its re-checks being recorded.
+            TrackRechecks(apply, scope, source, result);
+            var (status, error) = Classify(result);
+            Finish(result, status, error, failed: status != WorkerStatus.Ok);
             return result;
         }
         finally
         {
             _runTurn.Release();
         }
+    }
+
+    /// <summary>
+    /// How a run that returned is recorded: its <see cref="WorkerStatus.LastStatus"/> and, unless that is
+    /// <see cref="WorkerStatus.Ok"/>, why. A scheduled action reads the same answer, so Shoko's queue and the Status
+    /// page never disagree about a run.
+    /// </summary>
+    internal static (string Status, string? Error) Classify(RunResult result)
+    {
+        if (result.Snapshot == SnapshotState.Unavailable)
+            return (WorkerStatus.SnapshotUnavailable, result.Detail.Length > 0 ? result.Detail : "The MyList snapshot is unavailable");
+        if (result.UnreadableLedgerRows.Count > 0)
+            return (WorkerStatus.LedgerUnreadable, LedgerUnreadable(result.UnreadableLedgerRows));
+        var failedWrites = result.Counts.GetValueOrDefault("failed");
+        return failedWrites > 0
+            ? (WorkerStatus.Failed, $"{failedWrites} write(s) failed; the run report has the details")
+            : (WorkerStatus.Ok, null);
     }
 
     private static string LedgerUnreadable(IReadOnlyList<long> rowIds)
@@ -422,7 +649,7 @@ public sealed class ReconcileWorker(
 /// <param name="LastRunAt">When the last attempt ended, whatever its outcome.</param>
 /// <param name="ConsecutiveFailures">Runs in a row that threw, failed a write or found no snapshot.</param>
 /// <param name="LastStatus">
-/// <c>ok</c>, <c>failed</c>, <c>snapshot_unavailable</c>, <c>ledger_unreadable</c>, <c>not_configured</c> or <c>error:Type</c>.
+/// <c>waiting</c>, <c>ok</c>, <c>failed</c>, <c>snapshot_unavailable</c>, <c>ledger_unreadable</c>, <c>not_configured</c> or <c>error:Type</c>.
 /// </param>
 /// <param name="Heartbeat">Last time the loop was seen alive (start, idle beat or finished run).</param>
 /// <param name="RunStartedAt">Set while a run is active.</param>
@@ -436,6 +663,7 @@ public sealed class ReconcileWorker(
 /// <c>PollMinutes</c> only applies after a restart.
 /// </param>
 /// <param name="LastPlexFailure">The kind of Plex failure that ended the last attempt; <c>null</c> when it ended any other way.</param>
+/// <param name="StartupFailed">Shoko reported that its start-up failed: no run can start until Shoko is restarted, and healthz says so.</param>
 public sealed record WorkerStatus(
     RunResult? LastRun,
     DateTimeOffset? LastRunAt,
@@ -450,10 +678,14 @@ public sealed record WorkerStatus(
     string? ActiveSource = null,
     int QueuedRequests = 0,
     int? EffectivePollMinutes = null,
-    PlexFailureKind? LastPlexFailure = null)
+    PlexFailureKind? LastPlexFailure = null,
+    bool StartupFailed = false)
 {
     /// <summary>The <see cref="LastStatus"/> of an attempt skipped because Plex is not set up yet.</summary>
     public const string NotConfigured = "not_configured";
+
+    /// <summary>The <see cref="LastStatus"/> while the worker waits for Shoko to finish starting.</summary>
+    public const string Waiting = "waiting";
 
     /// <summary>The <see cref="LastStatus"/> of a run that ended without a failed write.</summary>
     public const string Ok = "ok";

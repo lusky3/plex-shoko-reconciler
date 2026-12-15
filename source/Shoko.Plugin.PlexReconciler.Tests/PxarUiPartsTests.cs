@@ -36,6 +36,31 @@ public sealed class PxarUiPartsTests
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    // ---- the copy script -------------------------------------------------------------------------------------
+
+    // The script text comes from a source file, whose line endings depend on how it was checked out. A browser
+    // hashes the bytes it is served, so the text that is hashed for the policy has to be the text in the page.
+    [Theory]
+    [InlineData("a\r\nb\r\n", "a\nb\n")]
+    [InlineData("a\rb\r\rc", "a\nb\n\nc")]
+    [InlineData("a\nb\n", "a\nb\n")]
+    [InlineData("a\r\n\nb\n\r\n", "a\n\nb\n\n")]
+    public void ScriptTextIsNormalisedToLfWhateverLineEndingsTheSourceFileHas(string checkedOut, string expected) =>
+        Assert.Equal(expected, PxarHtmlRenderer.LfOnly(checkedOut));
+
+    [Fact]
+    public void TheCopyScriptIsLfOnlyAndItsPolicySourceIsTheHashOfThatText()
+    {
+        var script = PxarHtmlRenderer.CopyScript;
+
+        Assert.DoesNotContain('\r', script);
+        Assert.Contains('\n', script);
+        Assert.Equal(PxarHtmlRenderer.LfOnly(script), script);
+        var hash = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(script)));
+        Assert.Equal($"'sha256-{hash}'", PxarHtmlRenderer.CopyScriptSource);
+        Assert.EndsWith("; script-src " + PxarHtmlRenderer.CopyScriptSource, PxarUiEndpoints.TokenAnswerContentSecurityPolicy);
+    }
+
     // ---- Markup --------------------------------------------------------------------------------------------
 
     [Fact]
@@ -113,6 +138,18 @@ public sealed class PxarUiPartsTests
 
     // ---- labels --------------------------------------------------------------------------------------------
 
+    [Theory]
+    [InlineData("deferred_not_played_yet")]
+    [InlineData("recheck_gave_up")]
+    public void TheRecheckReasonsHaveAPlainLabelWithoutEmDashes(string reason)
+    {
+        var label = PxarLabels.ForReason(reason);
+        Assert.NotNull(label);
+        Assert.False(string.IsNullOrWhiteSpace(label.Name));
+        Assert.False(string.IsNullOrWhiteSpace(label.Description));
+        Assert.DoesNotContain('\u2014', label.Name + label.Description);
+    }
+
     [Fact]
     public void EveryStatusAndPlannerReasonHasALabel()
     {
@@ -130,6 +167,19 @@ public sealed class PxarUiPartsTests
         Assert.Contains("Path map", PxarLabels.ForReason(Domain.Reasons.NoShokoMatch)!.Description);
         Assert.Contains("Max writes per run", PxarLabels.ForStatus("capped")!.Description);
         Assert.Equal("Needs your attention. Nothing was changed.", PxarLabels.ForStatus("reported")!.Description);
+    }
+
+    [Fact]
+    public void ThePartlyHeldMultiEpisodeFileLabelSaysNothingWasWrittenAndAFreshReadSettlesIt()
+    {
+        var label = PxarLabels.ForReason("snapshot_incomplete_multi_episode");
+        Assert.NotNull(label);
+        Assert.Equal("Snapshot incomplete", label.Name);
+        Assert.Equal(
+            "AniDB's list is missing an episode of a multi-episode file, so nothing is written for it. "
+            + "The next fresh read of the AniDB list should settle it. "
+            + "If it stays after a fresh read, AniDB and Shoko disagree about the file's episodes.",
+            label.Description);
     }
 
     [Fact]

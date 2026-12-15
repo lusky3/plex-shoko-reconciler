@@ -193,8 +193,9 @@ jobs:
             exit 1
           fi
 
+      # Locked mode fails when a restore would resolve anything but what packages.lock.json records.
       - name: Restore
-        run: dotnet restore Shoko.Plugin.PlexReconciler.slnx
+        run: dotnet restore Shoko.Plugin.PlexReconciler.slnx --locked-mode
 
       - name: Build (Release, warnings as errors)
         run: dotnet build Shoko.Plugin.PlexReconciler.slnx -c Release --no-restore -warnaserror

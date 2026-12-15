@@ -15,7 +15,21 @@ public sealed class PlexPinExpiredException(string message, Exception? inner = n
     : PlexException(message, inner, statusCode: 404);
 
 /// <summary>One address a Plex server answers on.</summary>
-public sealed record PlexServerConnection(string Uri, bool Local);
+public sealed record PlexServerConnection(string Uri, bool Local)
+{
+    /// <summary>
+    /// True when the address is plain <c>http</c>: the Plex token sent to it is not encrypted. Read from the scheme
+    /// of <see cref="Uri"/>, so it cannot disagree with the address.
+    /// </summary>
+    public bool PlainHttp =>
+        System.Uri.TryCreate(Uri, UriKind.Absolute, out var parsed) && parsed.Scheme == System.Uri.UriSchemeHttp;
+
+    /// <summary>
+    /// False for a plain <c>http</c> address outside the local network: the admin pages do not offer it and do not
+    /// save it. It can still be typed into Shoko's settings.
+    /// </summary>
+    public bool CanBePicked => Local || !PlainHttp;
+}
 
 /// <summary>A Plex Media Server the linked account can reach.</summary>
 public sealed record PlexServer(string Name, IReadOnlyList<PlexServerConnection> Connections);
@@ -31,4 +45,11 @@ public interface IPlexOAuthClient
 
     /// <summary>The Plex Media Servers the account owns. Servers shared by other accounts are left out.</summary>
     Task<IReadOnlyList<PlexServer>> GetResourcesAsync(string token, string clientId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Signs <paramref name="token"/> out at plex.tv, so it stops working everywhere. A token plex.tv already
+    /// refuses counts as signed out. The token travels in a header, never in the address.
+    /// </summary>
+    /// <exception cref="PlexException">plex.tv could not be reached or refused the call; the token may still work.</exception>
+    Task SignOutAsync(string token, string clientId, CancellationToken ct = default);
 }

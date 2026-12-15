@@ -163,6 +163,93 @@ public class PathMatcherTests
         Assert.Equal(new Match(f, null), new PathMatcher([f], []).Lookup("/plex/season 01/X.mkv"));
     }
 
+    // --- Unicode form and repeated separators: the same path spelled differently on the two systems ---
+
+    private const string Composed = "Pok\u00E9mon"; // form C: one code point for the accented letter
+    private const string Decomposed = "Poke\u0301mon"; // form D: the letter and a combining accent
+
+    [Theory]
+    [InlineData(Composed, Decomposed)]
+    [InlineData(Decomposed, Composed)]
+    public void APathInAnotherUnicodeFormMatchesExactlyAndKeepsShokosSpelling(string shokoName, string plexName)
+    {
+        var shokoPath = $"/shoko/anime/{shokoName}/x.mkv";
+        var f = Sf(1, shokoPath);
+        Assert.Equal(new Match(f, shokoPath), new PathMatcher([f], Map).Lookup($"/plex/anime/{plexName}/x.mkv"));
+    }
+
+    [Theory]
+    [InlineData(Composed, Decomposed)]
+    [InlineData(Decomposed, Composed)]
+    public void AMapPrefixInAnotherUnicodeFormStillMaps(string prefixName, string pathName)
+    {
+        var f = Sf(1, $"/shoko/{pathName}/A/x.mkv");
+        var other = Sf(2, "/elsewhere/A/x.mkv"); // same fallback key: only the exact hit can pick one
+        var m = new PathMatcher([f, other], [new($"/plex/{prefixName}", $"/shoko/{prefixName}")]);
+        Assert.Equal(new Match(f, $"/shoko/{pathName}/A/x.mkv"), m.Lookup($"/plex/{pathName}/A/x.mkv"));
+    }
+
+    [Theory]
+    [InlineData("/plex/anime//A/x.mkv")]
+    [InlineData("/plex///anime/A////x.mkv")]
+    [InlineData(@"\plex\anime\\A\x.mkv")]
+    [InlineData(@"/plex/anime\/A/x.mkv")]
+    public void RepeatedSeparatorsInAPlexPathCountAsOne(string plexPath)
+    {
+        var f = Sf(1, "/shoko/anime/A/x.mkv");
+        var other = Sf(2, "/elsewhere/A/x.mkv");
+        Assert.Equal(new Match(f, "/shoko/anime/A/x.mkv"), new PathMatcher([f, other], Map).Lookup(plexPath));
+    }
+
+    [Fact]
+    public void RepeatedSeparatorsInAShokoPathAndInMapPrefixesCountAsOne()
+    {
+        var f = Sf(1, "/shoko/anime//A/x.mkv");
+        var other = Sf(2, "/elsewhere/A/x.mkv");
+        var m = new PathMatcher([f, other], [new("/plex//anime/", @"/shoko\\anime//")]);
+        Assert.Equal(new Match(f, "/shoko/anime//A/x.mkv"), m.Lookup("/plex/anime/A/x.mkv"));
+    }
+
+    [Theory]
+    [InlineData("//server/share/A/x.mkv")]
+    [InlineData(@"\\server\share\A\x.mkv")]
+    [InlineData("//server//share/A/x.mkv")]
+    public void ALeadingDoubleSeparatorIsKept(string plexPath)
+    {
+        // A network path and a local path are different places, even when the rest is the same.
+        var network = Sf(1, @"\\server\share\A\x.mkv");
+        var local = Sf(2, "/server/share/A/x.mkv");
+        var m = new PathMatcher([network, local], []);
+        Assert.Equal(new Match(network, @"\\server\share\A\x.mkv"), m.Lookup(plexPath));
+        Assert.Equal(new Match(local, "/server/share/A/x.mkv"), m.Lookup("/server/share/A/x.mkv"));
+    }
+
+    [Fact]
+    public void APrefixStillDoesNotMatchALongerDirectoryName()
+    {
+        ShokoVideoEntry literal = Sf(1, "/media/anime2/A/x.mkv"), decoy = Sf(2, "/shoko/anime2/A/x.mkv");
+        var m = new PathMatcher([literal, decoy], [new("/media//anime/", "/shoko/anime")]);
+        Assert.Equal(new Match(literal, "/media/anime2/A/x.mkv"), m.Lookup("/media//anime2/A/x.mkv"));
+    }
+
+    [Fact]
+    public void ExactMatchingStaysCaseSensitiveForAccentedNames()
+    {
+        var f = Sf(1, $"/shoko/anime/{Composed}/X.mkv");
+        Assert.Equal(new Match(f, null), new PathMatcher([f], Map).Lookup($"/plex/anime/{Decomposed}/x.mkv")); // via fallback
+    }
+
+    [Fact]
+    public void APathThatIsNotValidUnicodeIsComparedAsItIs()
+    {
+        // A file name with a lone surrogate cannot be put in form C. It must not stop the run.
+        const string Broken = "/shoko/anime/A\uD800/x.mkv";
+        var f = Sf(1, Broken);
+        var m = new PathMatcher([f], []);
+        Assert.Equal(new Match(f, Broken), m.Lookup(Broken));
+        Assert.Equal(new NoMatch(), m.Lookup("/shoko/anime/B\uD800/y.mkv"));
+    }
+
     [Theory]
     [InlineData(null, "/shoko/anime")]
     [InlineData("", "/shoko/anime")]

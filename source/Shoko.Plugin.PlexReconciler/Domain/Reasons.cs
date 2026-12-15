@@ -15,6 +15,18 @@ public static class Reasons
     public const string ManualLink = "manual_link";
     public const string NoEpisodes = "no_episodes";
     public const string EidMismatch = "eid_mismatch";
+
+    /// <summary>
+    /// The item depends on a multi-episode file the MyList snapshot holds only some episode rows of (Shoko's cache
+    /// keeps one row per MyList id), so its watch state is not known.
+    /// </summary>
+    public const string SnapshotIncompleteMultiEpisode = "snapshot_incomplete_multi_episode";
+
+    /// <summary>A webhook or token trigger named an item Plex has not recorded as played yet; another re-check follows.</summary>
+    public const string DeferredNotPlayedYet = "deferred_not_played_yet";
+
+    /// <summary>The third re-check also found the item unplayed in Plex; no more follow.</summary>
+    public const string RecheckGaveUp = "recheck_gave_up";
     public const string MultiVersion = "multi_version";
     public const string NotInSnapshot = "not_in_snapshot";
     public const string PartialEpisode = "partial_episode";
@@ -38,6 +50,9 @@ public static class Reasons
     public const string PrerequisiteNotApplied = "prerequisite_not_applied";
     public const string Shutdown = "shutdown";
     public const string ShokoAlreadyWatched = "shoko_already_watched";
+
+    /// <summary>The Plex address or token changed during the run, so the R1 mark was not sent to another server.</summary>
+    public const string PlexServerChanged = "plex_server_changed";
 
     /// <summary>An applied ledger row cannot be read, so no watch date is written in the run.</summary>
     public const string LedgerRowUnreadable = "ledger_row_unreadable";

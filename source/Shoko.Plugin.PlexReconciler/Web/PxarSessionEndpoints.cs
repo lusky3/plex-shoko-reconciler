@@ -38,6 +38,26 @@ public static class PxarSessionEndpoints
     private static string NextPath(string? to) =>
         to is not null && Targets.TryGetValue(to, out var path) ? path : "/pxar";
 
+    /// <summary>The <c>to</c> key of the Status page, where every path that is not a sidebar page leads.</summary>
+    private const string StatusKey = "status";
+
+    /// <summary>
+    /// The sign-in address that leads back to the sidebar page <paramref name="requested"/> belongs to, or to the
+    /// Status page. The answer is built from the allow-list alone: the path is only compared, never copied.
+    /// </summary>
+    internal static string SignInAddress(PathString requested)
+    {
+        var path = requested.Value ?? "";
+        foreach (var (key, target) in Targets)
+        {
+            if (key != StatusKey
+                && path.StartsWith(target, StringComparison.OrdinalIgnoreCase)
+                && (path.Length == target.Length || path[target.Length] == '/'))
+                return PagePath + "?to=" + key;
+        }
+        return PagePath + "?to=" + StatusKey;
+    }
+
     private static string Page(string next) =>
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
@@ -124,7 +144,7 @@ public static class PxarSessionEndpoints
                 {
                     HttpOnly = true,
                     SameSite = SameSiteMode.Strict,
-                    Secure = ctx.Request.IsHttps,
+                    Secure = ctx.Request.IsHttps || OriginIsHttps(ctx.Request),
                     Path = "/pxar",
                     MaxAge = PxarSessions.MaxAge,
                     IsEssential = true,
@@ -136,6 +156,13 @@ public static class PxarSessionEndpoints
                 return Refusal(StatusCodes.Status401Unauthorized, "unauthorized", "unauthorized");
         }
     }
+
+    /// <summary>
+    /// Behind a proxy that ends TLS the request arrives over plain HTTP, and the browser's <c>Origin</c> is what
+    /// shows that the page is https. The same-origin check has already matched its host and port.
+    /// </summary>
+    private static bool OriginIsHttps(HttpRequest request) =>
+        Uri.TryCreate(request.Headers.Origin.ToString(), UriKind.Absolute, out var origin) && origin.Scheme == Uri.UriSchemeHttps;
 
     private static IResult Refusal(int status, string code, string error) =>
         Results.Json(new { error, code }, statusCode: status);

@@ -185,7 +185,8 @@ public class ReconcileRules : IPluginConfiguration, IConfigurationWithNewFactory
 
     /// <summary>
     /// Shoko runs this when it loads the stored rules as well as when it saves them, so, as for
-    /// <see cref="PlexReconcilerConfig.Validate"/>, it rejects only what was never accepted.
+    /// <see cref="PlexReconcilerConfig.Validate"/>, it rejects only what was never accepted. A re-watch rule the
+    /// enum does not define is one of those: the planner refuses it, so no run with it ever worked.
     /// </summary>
     public static IReadOnlyDictionary<string, IReadOnlyList<string>> Validate(
         ReconcileRules config, IConfigurationService configurationService, IPluginManager pluginManager)
@@ -193,6 +194,8 @@ public class ReconcileRules : IPluginConfiguration, IConfigurationWithNewFactory
         var errors = new Dictionary<string, IReadOnlyList<string>>();
         if (config.PlexSections is { Count: > 0 } && config.PlexSections.Any(id => id < PlexReconcilerConfig.MinSectionId))
             errors[nameof(PlexSections)] = [$"Every Plex library id must be at least {PlexReconcilerConfig.MinSectionId}."];
+        if (!Enum.IsDefined(config.R2bPolicy))
+            errors[nameof(R2bPolicy)] = [$"The re-watch rule must be one of: {string.Join(", ", Enum.GetNames<R2bPolicy>())}."];
         return errors;
     }
 }

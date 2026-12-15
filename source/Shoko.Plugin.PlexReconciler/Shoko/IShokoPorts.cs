@@ -15,7 +15,14 @@ public sealed record ShokoSnapshot(
     IReadOnlyList<ShokoVideoEntry> Files,
     MyListIndex Index,
     DateTimeOffset? FetchedAt,
-    bool Fresh);
+    bool Fresh)
+{
+    /// <summary>How many MyList rows were read.</summary>
+    public int MylistRows => Index.RowCount;
+
+    /// <summary>How many distinct MyList ids those rows had.</summary>
+    public int MylistIds => Index.MylistIdCount;
+}
 
 /// <summary>Read side of Shoko, behind a seam so the runner is testable without Shoko.</summary>
 public interface IShokoSnapshotReader

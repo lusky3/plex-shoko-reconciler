@@ -198,6 +198,25 @@ public sealed class PxarSessionTests : IAsyncDisposable
         Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
     }
 
+    // Behind a proxy that ends TLS the request arrives over http, and only the browser's Origin shows the page is https.
+    [Theory]
+    [InlineData("http://localhost/pxar/session", null, false)]
+    [InlineData("http://localhost/pxar/session", "http://localhost", false)]
+    [InlineData("http://localhost/pxar/session", "https://localhost", true)]
+    [InlineData("http://localhost/pxar/session", "HTTPS://LOCALHOST", true)]
+    [InlineData("https://localhost/pxar/session", null, true)]
+    [InlineData("https://localhost/pxar/session", "https://localhost", true)]
+    public async Task TheSessionCookieIsSecureWhenTheRequestOrItsOriginIsHttps(string url, string? origin, bool secure)
+    {
+        var response = origin is null
+            ? await Send(HttpMethod.Post, url, auth: "admin")
+            : await Send(HttpMethod.Post, url, auth: "admin", headers: ("Origin", origin));
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var attributes = CookieHeader(response)!.Split(';').Select(a => a.Trim().ToLowerInvariant()).ToList();
+        Assert.Equal(secure, attributes.Contains("secure"));
+    }
+
     [Theory]
     [InlineData(null, HttpStatusCode.Unauthorized)]
     [InlineData("apikey", HttpStatusCode.Forbidden)]

@@ -49,6 +49,12 @@ public static class PxarLabels
         [Reasons.ManualLink] = new("Linked by hand (older reports)", "Older plugin versions reported files linked by hand in Shoko instead of writing for them."),
         [Reasons.NoEpisodes] = new("No episode linked", "Shoko has no episode for this file."),
         [Reasons.EidMismatch] = new("AniDB and Shoko disagree", "AniDB and Shoko link the file to different episodes, so nothing is written for it."),
+        [Reasons.SnapshotIncompleteMultiEpisode] = new("Snapshot incomplete",
+            "AniDB's list is missing an episode of a multi-episode file, so nothing is written for it. The next fresh read of the AniDB list should settle it. If it stays after a fresh read, AniDB and Shoko disagree about the file's episodes."),
+        [Reasons.DeferredNotPlayedYet] = new("Not played in Plex yet",
+            "A webhook named this item but Plex has not recorded a play for it. It is checked again shortly; the detail says which check this was."),
+        [Reasons.RecheckGaveUp] = new("Still not played in Plex",
+            "Plex still had no play for this item after three re-checks, so the plugin stopped checking. The next scheduled poll picks up a later play."),
         [Reasons.MultiVersion] = new("Several files in one Plex item", "The Plex item combines several files, so a play cannot be tied to one of them."),
         [Reasons.NotInSnapshot] = new("Not in the MyList", "The file is not in the AniDB MyList that Shoko holds."),
         [Reasons.PartialEpisode] = new("Part of an episode", "The file covers only part of an episode, so one play does not mean the episode was watched."),
@@ -72,6 +78,8 @@ public static class PxarLabels
         [Reasons.AnidbSyncBusy] = new("AniDB sync busy", "Another MyList sync was running in Shoko. The plugin does not retry a write it already made; Shoko's next MyList sync (with AddFiles on) or its Sync MyList action can add the entry."),
         [Reasons.AnidbSyncFailed] = new("AniDB sync failed", "Shoko's MyList sync failed for this file's episodes. The Shoko log says why. The plugin does not retry a write it already made; Shoko's next MyList sync (with AddFiles on) or its Sync MyList action can add the entry."),
         [Reasons.AnidbNotAnidbUser] = new("Not the AniDB user", "The reconciled Shoko user is not the user Shoko syncs with AniDB, so nothing was queued."),
+        [Reasons.PlexServerChanged] = new("Plex server changed during the run",
+            "The Plex address or token was changed while the run was going, so the item was not marked on another server. The next run makes it."),
         [Reasons.LedgerRowUnreadable] = new("Held back: ledger row unreadable",
             "A row of this plugin's ledger cannot be read, so no watch date was written in this run. The status page names the row."),
         [Reasons.PxarLedgerNotImported] = new("Held back: PXAR ledger not imported",
@@ -98,6 +106,7 @@ public static class PxarLabels
         [RunSources.TriggerApiKey] = "trigger with API key",
         [RunSources.ShokoEvent] = "Shoko watch event",
         [RunSources.ScheduledAction] = "Shoko scheduled action",
+        [RunSources.Recheck] = "re-check of a trigger",
     };
 
     /// <summary>The label of a status wire value; <c>null</c> for one this version does not know.</summary>

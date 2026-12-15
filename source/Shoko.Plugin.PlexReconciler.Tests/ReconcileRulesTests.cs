@@ -236,6 +236,23 @@ public sealed class ReconcileRulesTests : IDisposable
         Assert.Equal(["Every Plex library id must be at least 1."], errors[nameof(ReconcileRules.PlexSections)]);
     }
 
+    // A number the enum does not define can be stored by hand; the planner refuses it, so every run would throw.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(-1)]
+    [InlineData(99)]
+    public void RulesRejectAReWatchRuleThatIsNotDefined(int stored)
+    {
+        var errors = Errors(new ReconcileRules { R2bPolicy = (R2bPolicy)stored });
+
+        var message = Assert.Single(errors[nameof(ReconcileRules.R2bPolicy)]);
+        Assert.Equal("The re-watch rule must be one of: Record, Ignore.", message);
+    }
+
+    [Fact]
+    public void RulesAcceptEveryDefinedReWatchRule() =>
+        Assert.All(Enum.GetValues<R2bPolicy>(), policy => Assert.Empty(Errors(new ReconcileRules { R2bPolicy = policy })));
+
     [Fact]
     public void RulesAcceptPathMapRowsTheMatcherSkips()
     {

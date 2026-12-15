@@ -2,6 +2,8 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
+using Shoko.Abstractions.Core.Exceptions;
+using Shoko.Abstractions.Core.Services;
 using Shoko.Abstractions.User;
 using Shoko.Abstractions.User.Enums;
 using Shoko.Abstractions.User.Events;
@@ -12,6 +14,7 @@ using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
 using Shoko.Plugin.PlexReconciler.Shoko;
 using Shoko.Plugin.PlexReconciler.Storage;
+using Shoko.Plugin.PlexReconciler.Web;
 using static Shoko.Plugin.PlexReconciler.Tests.RunnerHarness;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
@@ -87,6 +90,19 @@ public sealed class ReconcileWorkerTests : IDisposable
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private ReconcileWorker Worker() => new(_runner, _settings, _log, _time);
+
+    /// <summary>A Shoko whose start-up finishes when <paramref name="startup"/> does; <c>IsStarted</c> follows it.</summary>
+    private static ISystemService ShokoStarting(TaskCompletionSource startup)
+    {
+        var shoko = new Mock<ISystemService>();
+        shoko.Setup(x => x.IsStarted).Returns(() => startup.Task.IsCompletedSuccessfully);
+        shoko.Setup(x => x.WaitForStartupAsync()).Returns(() => startup.Task);
+        return shoko.Object;
+    }
+
+    private ReconcileWorker WorkerWaitingFor(TaskCompletionSource startup) => new(_runner, _settings, _log, _time, ShokoStarting(startup));
+
+    private static TaskCompletionSource NewStartup() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Completes as soon as the worker's status satisfies <paramref name="condition"/>; no polling, no sleeping.</summary>
     private static async Task Until(ReconcileWorker worker, Func<WorkerStatus, bool> condition)
@@ -302,6 +318,421 @@ public sealed class ReconcileWorkerTests : IDisposable
         await worker.StopAsync(Ct);
     }
 
+    // ---- waiting for Shoko to start ------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task RunsWaitUntilShokoHasStarted()
+    {
+        _h.Config.PollMinutes = 15;
+        _h.NewWatch(1, 1001, 51, "rk1");
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.True(worker.Status.LoopRunning);
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(["rk1"], true, "plex_webhook")));
+        Assert.Equal(0, _h.Plex.Reads);
+
+        startup.SetResult();
+        var sections = _h.Rules.PlexSections!.Count;
+        await Until(worker, s => s is { QueuedRequests: 0, RunStartedAt: null, LastStatus: "ok" } && _h.Plex.Reads == 2 * sections);
+
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task StartupFailureIsRecordedAndNothingRuns()
+    {
+        _h.Config.PollMinutes = 15;
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        startup.SetException(new StartupFailedException("database is broken", new InvalidOperationException("inner")));
+        await Until(worker, s => s.LastStatus == "error:StartupFailedException");
+
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+        Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error);
+        await worker.StopAsync(Ct);
+        Assert.False(worker.Status.LoopRunning);
+        Assert.Equal(0, _h.Plex.Reads);
+    }
+
+    private ReconcileWorker WorkerWhoseStartupThrowsSynchronously()
+    {
+        var shoko = new Mock<ISystemService>();
+        shoko.Setup(x => x.IsStarted).Returns(false);
+        shoko.Setup(x => x.WaitForStartupAsync()).Throws(new InvalidOperationException("boom"));
+        return new ReconcileWorker(_runner, _settings, _log, _time, shoko.Object);
+    }
+
+    private async Task AssertUnexpectedStartupFailureIsOneFailedRun(ReconcileWorker worker)
+    {
+        _h.Config.PollMinutes = 15;
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == "error:InvalidOperationException");
+
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+        Assert.Contains(_log.Entries, e => e.Level == LogLevel.Error);
+        Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest(null, true, "trigger")));
+        await worker.StopAsync(Ct);
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+        Assert.False(worker.Status.LoopRunning);
+        Assert.Equal("error:InvalidOperationException", worker.Status.LastStatus);
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+    }
+
+    [Fact]
+    public async Task AStartupWaitThatThrowsSynchronouslyIsOneFailedRun() =>
+        await AssertUnexpectedStartupFailureIsOneFailedRun(WorkerWhoseStartupThrowsSynchronously());
+
+    [Fact]
+    public async Task AStartupWaitThatFaultsWithAnyOtherErrorIsOneFailedRun()
+    {
+        var startup = NewStartup();
+        startup.SetException(new InvalidOperationException("boom"));
+        await AssertUnexpectedStartupFailureIsOneFailedRun(WorkerWaitingFor(startup));
+    }
+
+    [Fact]
+    public async Task AStartupFailureRefusesFurtherRequests()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        startup.SetException(new StartupFailedException("database is broken", new InvalidOperationException("inner")));
+        await Until(worker, s => s.LastStatus == "error:StartupFailedException");
+
+        Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest(null, true, "trigger")));
+        await worker.StopAsync(Ct);
+    }
+
+    // Emptying the queue and closing it used to be two steps, and a request that arrived between them stayed queued
+    // for good. The caller here arrives at exactly that point: when the emptied queue is published.
+    [Fact]
+    public async Task AStartupFailureEmptiesAndClosesTheQueueInOneStep()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+        Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(["rk1"], true, "plex_webhook")));
+        var answers = new List<EnqueueOutcome>();
+        worker.StatusChanged += s =>
+        {
+            if (s is { StartupFailed: true, QueuedRequests: 0 } && answers.Count == 0)
+                answers.Add(worker.TryEnqueue(new TriggerRequest(null, true, "trigger")));
+        };
+
+        startup.SetException(new StartupFailedException("database is broken", new InvalidOperationException("inner")));
+        await Until(worker, _ => answers.Count == 1);
+        await worker.StopAsync(Ct);
+
+        Assert.Equal([EnqueueOutcome.Rejected], answers);
+        Assert.Equal(0, worker.Status.QueuedRequests);
+        Assert.False(worker.TryDequeue(out _));
+        Assert.Equal(EnqueueOutcome.Rejected, worker.TryEnqueue(new TriggerRequest(["rk2"], true, "plex_webhook")));
+        Assert.Equal(0, worker.Status.QueuedRequests);
+    }
+
+    [Fact]
+    public async Task AStartupFailureMakesHealthzUnhealthyAtOnce()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        startup.SetException(new StartupFailedException("database is broken", new InvalidOperationException("inner")));
+        await Until(worker, s => s.StartupFailed);
+
+        var health = PxarHealth.Evaluate(worker.Status, 0, worker.Status.Heartbeat!.Value);
+        Assert.Equal(1, health.FailedRuns);
+        Assert.Equal("ok", health.Loop);
+        Assert.False(health.Ok);
+        Assert.Equal("Shoko failed to start; the plugin does not run", health.Unhealthy);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task AScheduledRunThatFindsShokoNotReadyStaysWaitingAfterStartUp()
+    {
+        _h.Config.PollMinutes = 0;
+        // Continuations run inline and in order: the scheduled run resumes and fails before the loop resumes.
+        var startup = new TaskCompletionSource();
+        var worker = WorkerWaitingFor(startup);
+        var run = worker.RunAndRecordAsync(true, RunScope.Full, "scheduled", Ct);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+        _plex.Throw = NotReady();
+
+        startup.SetResult();
+        await Assert.ThrowsAnyAsync<Exception>(() => run);
+        await Until(worker, s => s.EffectivePollMinutes is not null); // the loop is past its start-up wait
+
+        Assert.Equal(WorkerStatus.Waiting, worker.Status.LastStatus);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task AStartupTaskCancelledByShokoWhileRunningIsOneFailedRun()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        startup.SetCanceled(Ct);
+        await Until(worker, s => s.LastStatus == "error:TaskCanceledException");
+
+        Assert.Equal(1, worker.ConsecutiveFailures);
+        await worker.StopAsync(Ct);
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public void WaitingKeepsAnExistingFailureStreak()
+    {
+        var worker = Worker();
+        worker.Update(s => s with { ConsecutiveFailures = 2, LastStatus = "error:PlexException" });
+
+        worker.MarkWaiting();
+
+        Assert.Equal(WorkerStatus.Waiting, worker.Status.LastStatus);
+        Assert.Equal(2, worker.ConsecutiveFailures);
+    }
+
+    [Fact]
+    public async Task AlreadyStartedShokoRunsAtOnce()
+    {
+        _h.Config.PollMinutes = 15;
+        _h.NewWatch();
+        var startup = NewStartup();
+        startup.SetResult();
+        var seen = new List<string?>();
+        var worker = WorkerWaitingFor(startup);
+        worker.StatusChanged += s => { lock (seen) seen.Add(s.LastStatus); };
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s is { LoopRunning: true, LastStatus: "ok" });
+
+        lock (seen)
+            Assert.DoesNotContain(WorkerStatus.Waiting, seen);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task StopWhileWaitingExitsCleanly()
+    {
+        _h.Config.PollMinutes = 15;
+        var worker = WorkerWaitingFor(NewStartup());
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        await worker.StopAsync(Ct);
+
+        Assert.False(worker.Status.LoopRunning);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+    }
+
+    // ---- Shoko's database not ready during a run -----------------------------------------------------------------
+
+    private static Exception NotReady() => new global::Shoko.Abstractions.Core.Exceptions.DatabaseNotReadyException("not ready");
+
+    /// <summary>Wraps a FakeTimeProvider and reports each one-shot timer (a <c>Task.Delay</c>) as it is created.</summary>
+    private sealed class DelayRecordingTime(FakeTimeProvider inner) : TimeProvider
+    {
+        private readonly SemaphoreSlim _created = new(0);
+        private readonly Queue<TimeSpan> _dues = new();
+
+        public FakeTimeProvider Inner => inner;
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override TimeZoneInfo LocalTimeZone => inner.LocalTimeZone;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = inner.CreateTimer(callback, state, dueTime, period);
+            if (period == Timeout.InfiniteTimeSpan)
+            {
+                lock (_dues)
+                    _dues.Enqueue(dueTime);
+                _created.Release();
+            }
+            return timer;
+        }
+
+        /// <summary>Waits for the next delay to be registered and returns how long it is.</summary>
+        public async Task<TimeSpan> NextDelayAsync()
+        {
+            Assert.True(await _created.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+            lock (_dues)
+                return _dues.Dequeue();
+        }
+    }
+
+    private ReconcileWorker WorkerOn(TimeProvider clock) => new(_runner, _settings, _log, clock);
+
+    [Fact]
+    public async Task NotReadyRunIsRetriedWithBackOff()
+    {
+        _h.NewWatch();
+        var attempts = new SemaphoreSlim(0);
+        var count = 0;
+        _h.Plex.OnList = () =>
+        {
+            var n = Interlocked.Increment(ref count);
+            attempts.Release();
+            if (n <= 3)
+                throw NotReady();
+        };
+        Assert.Single(_h.Rules.PlexSections!);
+        var clock = new DelayRecordingTime(_time);
+        var worker = WorkerOn(clock);
+        await worker.StartAsync(Ct);
+        worker.Update(s => s with { LastError = "stale" });
+        worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+
+        foreach (var (attempt, seconds) in new[] { (1, 15), (2, 30), (3, 60) })
+        {
+            Assert.True(await attempts.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+            Assert.Equal(TimeSpan.FromSeconds(seconds), await clock.NextDelayAsync());
+            await Until(worker, s => s.LastStatus == WorkerStatus.Waiting && s.RunStartedAt is null);
+            Assert.Equal(attempt, Volatile.Read(ref count));
+            Assert.Equal(0, worker.ConsecutiveFailures);
+            Assert.Null(worker.Status.LastError);
+            Assert.DoesNotContain(WorkerStatus.ErrorPrefix, worker.Status.LastStatus);
+
+            _time.Advance(TimeSpan.FromSeconds(seconds - 1));
+            Assert.Equal(attempt, Volatile.Read(ref count));
+
+            _time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        await Until(worker, s => s is { LastStatus: "ok", QueuedRequests: 0, RunStartedAt: null });
+        Assert.Equal(4, Volatile.Read(ref count));
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.Single(Directory.GetFiles(_tmp.File("reports"), "*.json"));
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task NotReadyRunLogsOneInformationLinePerWait()
+    {
+        _h.NewWatch();
+        _h.Plex.OnList = () => throw NotReady();
+        var clock = new DelayRecordingTime(_time);
+        var worker = WorkerOn(clock);
+        await worker.StartAsync(Ct);
+        worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+        await clock.NextDelayAsync();
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+
+        Assert.Single(_log.Entries, e => e.Message.Contains("Shoko is still starting"));
+        Assert.All(_log.Entries, e => Assert.Null(e.Exception));
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task ADirectNotReadyRunLogsOnceAndWaits()
+    {
+        _h.NewWatch();
+        _h.Plex.OnList = () => throw NotReady();
+        var worker = Worker();
+        worker.Update(s => s with { LastError = "stale" });
+
+        await Assert.ThrowsAsync<global::Shoko.Abstractions.Core.Exceptions.DatabaseNotReadyException>(
+            () => worker.RunAndRecordAsync(true, RunScope.Full, "scheduled_action", Ct));
+
+        Assert.Single(_log.Entries, e => e is { Level: LogLevel.Information, Exception: null } && e.Message.Contains("Shoko is still starting"));
+        Assert.Equal(WorkerStatus.Waiting, worker.Status.LastStatus);
+        Assert.Null(worker.Status.LastError);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+    }
+
+    [Fact]
+    public async Task NotReadyFromSettingsReadIsWaiting()
+    {
+        _h.NewWatch();
+        var clock = new DelayRecordingTime(_time);
+        var worker = WorkerOn(clock);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.EffectivePollMinutes is not null);
+        var reads = 0;
+        _settings.Throw = NotReady();
+        _settings.OnRead = () =>
+        {
+            if (Interlocked.Increment(ref reads) > 1)
+                _settings.Throw = null;
+        };
+        worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+
+        Assert.Equal(TimeSpan.FromSeconds(15), await clock.NextDelayAsync());
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.Equal(0, _h.Plex.Reads);
+
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await Until(worker, s => s is { LastStatus: "ok", QueuedRequests: 0, RunStartedAt: null });
+
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task StopDuringBackOffExitsCleanly()
+    {
+        _h.NewWatch();
+        _h.Plex.OnList = () => throw NotReady();
+        var clock = new DelayRecordingTime(_time);
+        var worker = WorkerOn(clock);
+        await worker.StartAsync(Ct);
+        worker.TryEnqueue(new TriggerRequest(null, true, "test"));
+        await clock.NextDelayAsync();
+        await Until(worker, s => s.LastStatus == WorkerStatus.Waiting && s.RunStartedAt is null);
+
+        await worker.StopAsync(Ct);
+
+        Assert.False(worker.Status.LoopRunning);
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task ScheduledRunWaitsForStartup()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+
+        var run = worker.RunAndRecordAsync(true, RunScope.Full, "scheduled", Ct);
+        Assert.False(run.IsCompleted);
+        Assert.Equal(0, _h.Plex.Reads);
+
+        startup.SetResult();
+        await run.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.True(_h.Plex.Reads > 0);
+        Assert.Equal(WorkerStatus.Ok, worker.Status.LastStatus);
+    }
+
     [Fact]
     public async Task PollMinutesZeroNeverPolls()
     {
@@ -363,7 +794,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         _settings.Throw = new ConfigurationValidationFailure();
         var worker = Worker();
         await worker.StartAsync(Ct);
-        await Until(worker, s => s.LoopRunning);
+        await Until(worker, s => s is { LoopRunning: true, EffectivePollMinutes: not null });
 
         var status = worker.Status;
         Assert.Equal(0, status.EffectivePollMinutes);
@@ -381,7 +812,8 @@ public sealed class ReconcileWorkerTests : IDisposable
         _h.NewWatch();
         var worker = Worker();
         await worker.StartAsync(Ct);
-        await Until(worker, s => s.LoopRunning);
+        // Past the start-up read of the poll interval: that read would fail too and count a second failure.
+        await Until(worker, s => s.EffectivePollMinutes is not null);
 
         _settings.Throw = new ConfigurationValidationFailure();
         Assert.True(worker.Enqueue(new TriggerRequest(null, true, "web_ui")));
@@ -717,6 +1149,285 @@ public sealed class ReconcileWorkerTests : IDisposable
         _h.Config.EnableR1EventTrigger = true;
         Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.None, true, videoId: 5), worker, _settings, id => id == 5);
         Assert.False(worker.TryDequeue(out _));
+    }
+
+    // ---- re-check of an item Plex has not played yet (D-3 to D-6) ------------------------------------------------
+
+    /// <summary>What asked for each run, in order: the active source as each run starts listing Plex.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string?> _runSources = new();
+
+    /// <summary>A started worker whose loop is past its start-up; every run's source lands in <see cref="_runSources"/>.</summary>
+    private async Task<ReconcileWorker> StartedTracking()
+    {
+        var worker = Worker();
+        _h.Plex.OnList = () => _runSources.Enqueue(worker.Status.ActiveSource);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.EffectivePollMinutes is not null);
+        return worker;
+    }
+
+    /// <summary>Completes once <paramref name="runs"/> runs have started and the last of them has finished.</summary>
+    private Task RunsDone(ReconcileWorker worker, int runs) =>
+        Until(worker, s => s is { RunStartedAt: null, QueuedRequests: 0 } && _runSources.Count == runs);
+
+    /// <summary>A Plex item that was never played, for a Shoko file AniDB does not have watched: no action.</summary>
+    private void Unplayed(int shokoId, string key)
+    {
+        _h.Shoko.MyList.Add(Ml(1000 + shokoId, 50 + shokoId));
+        _h.AddFile(shokoId, 1000 + shokoId, 50 + shokoId, $"/shoko/a/e{shokoId}.mkv");
+        _h.AddItem(key, $"/plex/a/e{shokoId}.mkv");
+    }
+
+    /// <summary>Plex records the play late, the way it does once the viewer passes its own threshold.</summary>
+    private void PlexRecordsThePlay(string key)
+    {
+        const string when = "2026-03-01T11:59:00+00:00";
+        var index = _h.Plex.Items.FindIndex(i => i.RatingKey == key);
+        _h.Plex.Items[index] = _h.Plex.Items[index] with { ViewCount = 1, LastViewedAt = Ts(when) };
+        _h.AddPlay(key, when);
+    }
+
+    [Fact]
+    public async Task AWebhookItemPlexPlaysLaterIsWrittenByItsReCheckWithoutAPoll()
+    {
+        Unplayed(1, "rk1");
+        var worker = await StartedTracking();
+
+        worker.Enqueue(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook));
+        await RunsDone(worker, 1);
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(Start + TimeSpan.FromSeconds(60), worker.Rechecks.NextDueAt);
+        Assert.Empty(_h.Shoko.Writes);
+
+        PlexRecordsThePlay("rk1");
+        _time.Advance(TimeSpan.FromSeconds(60));
+        await RunsDone(worker, 2);
+
+        Assert.Equal([RunSources.PlexWebhook, RunSources.Recheck], _runSources);
+        Assert.Equal(1, Assert.Single(_h.Shoko.Writes).FileId);
+        Assert.Equal(Start + TimeSpan.FromSeconds(60), worker.LastRunAt);
+        Assert.Equal(RunSources.Recheck, Meta(worker.LastRun!)!.Source);
+        Assert.False(worker.Rechecks.IsPending("rk1"));
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task AnItemPlexNeverPlaysIsReCheckedAfter60Then120Then300SecondsAndThenGivenUp()
+    {
+        Unplayed(1, "rk1");
+        var worker = await StartedTracking();
+        worker.Enqueue(new TriggerRequest(["rk1"], true, RunSources.TriggerToken));
+        await RunsDone(worker, 1);
+
+        var at = Start;
+        var delays = RecheckSchedule.Delays;
+        for (var i = 0; i < delays.Count; i++)
+        {
+            at += delays[i];
+            Assert.Equal(at, worker.Rechecks.NextDueAt);
+            _time.Advance(delays[i]);
+            await RunsDone(worker, i + 2);
+            Assert.Equal(at, worker.LastRunAt);
+        }
+
+        Assert.False(worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(0, worker.Rechecks.Count);
+        Assert.Equal([RunSources.TriggerToken, RunSources.Recheck, RunSources.Recheck, RunSources.Recheck], _runSources);
+        Assert.Single(_log.Entries, e => e.Message.Contains("gave up", StringComparison.Ordinal) && e.Message.Contains("rk1", StringComparison.Ordinal));
+        foreach (var n in new[] { 1, 2, 3 })
+            Assert.Single(_log.Entries, e => e.Message.Contains("deferred", StringComparison.Ordinal) && e.Message.Contains($"(attempt {n}/3)", StringComparison.Ordinal));
+        Assert.DoesNotContain(_log.Entries, e => e.Message.Contains("attempt 4/3", StringComparison.Ordinal));
+
+        _time.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(4, _runSources.Count);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task ABurstOfTriggersForOneItemKeepsOnePendingCheckAndAtMostThreeReCheckRuns()
+    {
+        Unplayed(1, "rk1");
+        var worker = await StartedTracking();
+        string[] burst = [RunSources.PlexWebhook, RunSources.PlexWebhook, RunSources.TriggerToken];
+        for (var i = 0; i < burst.Length; i++)
+        {
+            worker.Enqueue(new TriggerRequest(["rk1"], true, burst[i]));
+            await RunsDone(worker, i + 1);
+            _time.Advance(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.Equal(1, worker.Rechecks.Count);
+        Assert.Equal(Start + TimeSpan.FromSeconds(60), worker.Rechecks.NextDueAt); // the first trigger's time is kept
+
+        _time.Advance(TimeSpan.FromSeconds(30));
+        await RunsDone(worker, 4);
+        _time.Advance(RecheckSchedule.Delays[1]);
+        await RunsDone(worker, 5);
+        _time.Advance(RecheckSchedule.Delays[2]);
+        await RunsDone(worker, 6);
+        Assert.Equal(0, worker.Rechecks.Count);
+        Assert.Equal(3, _runSources.Count(s => s == RunSources.Recheck));
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task StoppingTheWorkerCancelsAPendingReCheckWithoutThrowing()
+    {
+        Unplayed(1, "rk1");
+        var worker = await StartedTracking();
+        worker.Enqueue(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook));
+        await RunsDone(worker, 1);
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+
+        await worker.StopAsync(Ct);
+
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Error);
+        _time.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(0, worker.Status.QueuedRequests);
+        Assert.Single(_runSources);
+    }
+
+    [Fact]
+    public async Task AFullRunResolvesEveryPendingKeyItSeesPlayedAndKeepsTheOthers()
+    {
+        Unplayed(1, "rk1");
+        Unplayed(2, "rk2");
+        var worker = await StartedTracking();
+        worker.Enqueue(new TriggerRequest(["rk1", "rk2"], true, RunSources.PlexWebhook));
+        await RunsDone(worker, 1);
+        Assert.Equal(2, worker.Rechecks.Count);
+
+        PlexRecordsThePlay("rk1");
+        worker.Enqueue(new TriggerRequest(null, true, RunSources.Poll));
+        await RunsDone(worker, 2);
+
+        Assert.Equal(1, Assert.Single(_h.Shoko.Writes).FileId);
+        Assert.False(worker.Rechecks.IsPending("rk1"));
+        Assert.True(worker.Rechecks.IsPending("rk2"));
+        Assert.Equal(Start + TimeSpan.FromSeconds(60), worker.Rechecks.NextDueAt);
+        await worker.StopAsync(Ct);
+    }
+
+    [Theory]
+    [InlineData(RunSources.PlexWebhook, true, true)]
+    [InlineData(RunSources.TriggerToken, true, true)]
+    [InlineData(RunSources.PlexWebhook, false, false)] // a dry run never leads to a write
+    [InlineData(RunSources.TriggerToken, false, false)]
+    [InlineData("quick_action", true, false)]
+    [InlineData(RunSources.Poll, true, false)]
+    [InlineData(RunSources.TriggerApiKey, true, false)]
+    [InlineData(RunSources.WebUi, true, false)]
+    [InlineData(RunSources.Recheck, true, false)] // a re-check only continues the keys it took
+    public async Task OnlyAWebhookOrTokenTriggerStartsAReCheck(string source, bool apply, bool deferred)
+    {
+        Unplayed(1, "rk1");
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], apply, source), Ct);
+
+        Assert.Equal(deferred, worker.Rechecks.IsPending("rk1"));
+    }
+
+    [Fact]
+    public async Task AWebhookForAPlayedItemOrOneNotInPlexStartsNoReCheck()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(["rk1", "missing"], true, RunSources.PlexWebhook), Ct);
+
+        Assert.Equal(0, worker.Rechecks.Count);
+        Assert.Single(_h.Shoko.Writes);
+    }
+
+    [Fact]
+    public async Task AWebhookForAPendingItemNowPlayedResolvesIt()
+    {
+        Unplayed(1, "rk1");
+        var worker = Worker();
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+
+        PlexRecordsThePlay("rk1");
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
+
+        Assert.False(worker.Rechecks.IsPending("rk1"));
+        Assert.Single(_h.Shoko.Writes);
+    }
+
+    [Fact]
+    public void AReCheckRunCarriesEachKeysAttemptAndOtherRunsCarryNone()
+    {
+        var worker = Worker();
+        worker.Rechecks.Defer("rk1");
+        _time.Advance(TimeSpan.FromSeconds(60));
+        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
+
+        var recheck = worker.ScopeFor(new TriggerRequest(["rk1"], true, RunSources.Recheck));
+        Assert.Equal(new Dictionary<string, int> { ["rk1"] = 1 }, recheck.RecheckAttempts);
+        Assert.Equal(["rk1"], recheck.RatingKeys);
+
+        Assert.Null(worker.ScopeFor(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook)).RecheckAttempts);
+        var full = worker.ScopeFor(new TriggerRequest(null, true, RunSources.Poll));
+        Assert.Null(full.RatingKeys);
+        Assert.Null(full.RecheckAttempts);
+    }
+
+    [Fact]
+    public async Task AReCheckRunThatFailsCountsAsAMiss()
+    {
+        Unplayed(1, "rk1");
+        var worker = Worker();
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
+        _time.Advance(TimeSpan.FromSeconds(60));
+        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
+
+        _plex.Throw = new PlexException("boom");
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.Recheck), Ct);
+
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("unreadable")]
+    public async Task AReCheckRunSkippedBeforeItStartsCountsAsAMissAndDoesNotStrandItsKey(string why)
+    {
+        var worker = Worker();
+        worker.Rechecks.Defer("rk1");
+        _time.Advance(TimeSpan.FromSeconds(60));
+        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
+        Assert.Null(worker.Rechecks.NextDueAt); // taken: only its run's report-back can move it
+        if (why == "missing")
+            _h.Config.PlexToken = "";
+        else
+            _settings.Throw = new ConfigurationValidationFailure();
+
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.Recheck), Ct);
+
+        Assert.Equal(0, _h.Plex.Reads); // the run was skipped
+        Assert.True(worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt);
+    }
+
+    [Fact]
+    public async Task WithMaxPendingKeysWaitingANewKeyIsDroppedWithOneLogLine()
+    {
+        Unplayed(1, "rk1");
+        Unplayed(2, "rk2");
+        var worker = Worker();
+        for (var i = 0; i < RecheckSchedule.MaxPending; i++)
+            worker.Rechecks.Defer($"k{i}");
+
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
+        await worker.RunOneAsync(new TriggerRequest(["rk2"], true, RunSources.PlexWebhook), Ct);
+
+        Assert.False(worker.Rechecks.IsPending("rk1"));
+        Assert.False(worker.Rechecks.IsPending("rk2"));
+        Assert.Equal(RecheckSchedule.MaxPending, worker.Rechecks.Count);
+        Assert.Single(_log.Entries, e => e.Message.Contains("wait for a re-check", StringComparison.Ordinal));
     }
 
     /// <summary>Record equality compares the key lists by reference; this compares their contents.</summary>

@@ -32,6 +32,12 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// on the wrong file cannot be taken back. The R2 and R3 actions are listed as skipped. R1 marks still run: a watch
 /// the planner does not know of can only make it plan fewer of them.
 /// </para>
+/// <para>
+/// The Plex client takes its address and token from the settings on every request, while a run reads them once. So
+/// before each R1 mark the run compares the two: once either differs from what it started with, that mark and the
+/// later ones are listed as skipped with <c>plex_server_changed</c> and no call is made, because the items were
+/// read from another server. Watch dates go to Shoko and are not affected.
+/// </para>
 /// </summary>
 public sealed class ReconcileRunner(
     IPlexClient plex,
@@ -70,6 +76,8 @@ public sealed class ReconcileRunner(
     private async Task<RunResult> RunLockedAsync(bool apply, int? limit, RunScope scope, string? source, CancellationToken ct)
     {
         var config = settings.Current;
+        // Taken now: the settings object may be the live one, which a save changes in place.
+        var plexServerChanged = PlexServerChangedSince(config.PlexUrl, config.PlexToken);
         var rules = settings.Rules;
         var runId = NewRunId(time.GetUtcNow());
         var written = ReadLedger(runId);
@@ -84,13 +92,18 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var actions = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
+        var (actions, unplayed, titles) = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, genericSync, ledger, logger, runId, apply, WriteBudget(config, limit),
-            snapshot.Index.FileState, ct, HoldBackReason(written));
+            snapshot.Index.FileState, ct, HoldBackReason(written), plexServerChanged);
         var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
+        outcomes.AddRange(DeferralRows(RecheckSchedule.RoleOf(apply, scope, source), scope, unplayed, titles));
         var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
-        var meta = Meta(runId, apply, scope, state, source);
+        var meta = Meta(runId, apply, scope, state, source) with
+        {
+            MylistRows = snapshot.MylistRows,
+            MylistIds = snapshot.MylistIds,
+        };
         try
         {
             await executor.RunAsync(ExecutionOrder(actions, scope), outcomes).ConfigureAwait(false);
@@ -105,7 +118,11 @@ public sealed class ReconcileRunner(
         var reportPath = reports.Publish(meta, outcomes, snapshot.Index.FileState);
         var counts = Tally(outcomes, executor.ShokoChanged);
         LogTally(meta, counts);
-        return new RunResult(runId, counts, reportPath, state) { UnreadableLedgerRows = written.UnreadableRows };
+        return new RunResult(runId, counts, reportPath, state)
+        {
+            UnreadableLedgerRows = written.UnreadableRows,
+            UnplayedRequested = unplayed,
+        };
     }
 
     /// <summary>
@@ -126,6 +143,25 @@ public sealed class ReconcileRunner(
         }
         return null;
     }
+
+    /// <summary>
+    /// Tells whether the Plex address or token in the settings differs from the given ones, which the run started
+    /// with. Settings that cannot be read count as changed: the run then cannot know where a mark would go.
+    /// </summary>
+    private Func<bool> PlexServerChangedSince(string? url, string? token) => () =>
+    {
+        try
+        {
+            var now = settings.Current;
+            return !string.Equals(now.PlexUrl, url, StringComparison.Ordinal)
+                || !string.Equals(now.PlexToken, token, StringComparison.Ordinal);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "the plugin settings could not be read before a Plex mark; the mark is not made");
+            return true;
+        }
+    };
 
     /// <summary>What earlier runs wrote, as the planner needs it.</summary>
     /// <param name="UnreadableRows">Ids of applied watches missing from <paramref name="AppliedSets"/>.</param>
@@ -158,12 +194,15 @@ public sealed class ReconcileRunner(
         }
     }
 
-    /// <summary>Every action a full run would plan, cut down to the ones the scope lists.</summary>
-    private async Task<List<ReconcileAction>> PlanAsync(
+    /// <summary>
+    /// Every action a full run would plan, cut down to the ones the scope lists, and the requested keys Plex has not
+    /// played (<see cref="RunResult.UnplayedRequested"/>).
+    /// </summary>
+    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items)> PlanAsync(
         ReconcileRules rules, ShokoSnapshot snapshot, LedgerState written, RunScope scope, CancellationToken ct)
     {
         var (items, history) = await FetchPlexAsync(rules, ct).ConfigureAwait(false);
-        return ReconcilePlanner.Plan(
+        var listed = ReconcilePlanner.Plan(
             items,
             history,
             new PathMatcher(snapshot.Files, rules.PathMap),
@@ -172,6 +211,83 @@ public sealed class ReconcileRunner(
             snapshot.Fresh,
             written.R1Marked,
             written.AppliedSets).Where(scope.Lists).ToList();
+        var byKey = new Dictionary<string, PlexItem>(StringComparer.Ordinal);
+        foreach (var item in items)
+            byKey.TryAdd(item.RatingKey, item);
+        return (listed, UnplayedRequested(scope.RatingKeys ?? scope.PendingRechecks, items, history, listed), byKey);
+    }
+
+    /// <summary>
+    /// One report-only R4 row per unplayed requested key of a run that takes part in deferral, so a trigger that did
+    /// nothing yet is not an empty report. The attempt is the first run (1/3) or the re-check number plus one; the
+    /// third re-check gives up. A re-check key that no longer waits has no attempt number and gets no row. Never a write.
+    /// </summary>
+    private static IEnumerable<Outcome> DeferralRows(
+        RecheckRole role, RunScope scope, IReadOnlyList<string> unplayed, IReadOnlyDictionary<string, PlexItem> items)
+    {
+        if (role == RecheckRole.None)
+            yield break;
+        foreach (var key in unplayed)
+        {
+            int attempt;
+            if (role == RecheckRole.First)
+                attempt = 1;
+            else if (scope.RecheckAttempts is { } attempts && attempts.TryGetValue(key, out var recheck))
+                attempt = recheck + 1;
+            else
+                continue;
+            var last = attempt > RecheckSchedule.Delays.Count;
+            var item = items[key];
+            var action = new ReconcileAction(
+                ActionKind.Report,
+                Rule.R4,
+                key,
+                null,
+                null,
+                EquatableArray<int>.Empty,
+                null,
+                last ? Reasons.RecheckGaveUp : Reasons.DeferredNotPlayedYet,
+                Title: item.Title,
+                Path: item.Paths.FirstOrDefault());
+            yield return new Outcome(
+                action,
+                Status.Reported,
+                last
+                    ? FormattableString.Invariant($"after {RecheckSchedule.Delays.Count} re-checks")
+                    : FormattableString.Invariant($"attempt {attempt}/{RecheckSchedule.Delays.Count}"));
+        }
+    }
+
+    /// <summary>
+    /// The requested keys Plex has with a view count of 0 and no history play, and for which no action is listed:
+    /// Plex may not have recorded the play yet. A key Plex does not have is not among them.
+    /// </summary>
+    internal static IReadOnlyList<string> UnplayedRequested(
+        IReadOnlySet<string>? requested,
+        IReadOnlyList<PlexItem> items,
+        IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>> history,
+        IReadOnlyList<ReconcileAction> listed)
+    {
+        if (requested is not { Count: > 0 })
+            return [];
+        var acted = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var action in listed)
+        {
+            if (action.RatingKey is { } key)
+                acted.Add(key);
+            acted.UnionWith(action.SourceRatingKeys);
+        }
+        var played = items.Where(i => i.ViewCount > 0).Select(i => i.RatingKey).ToHashSet(StringComparer.Ordinal);
+        return
+        [
+            .. items.Select(i => i.RatingKey)
+                .Where(key => requested.Contains(key)
+                    && !played.Contains(key)
+                    && !(history.TryGetValue(key, out var plays) && plays.Count > 0)
+                    && !acted.Contains(key))
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal),
+        ];
     }
 
     /// <summary>Outcomes per status wire value, plus how many of the failures were <c>shoko_changed</c>.</summary>
@@ -277,9 +393,13 @@ public sealed class ReconcileRunner(
         int budget,
         FileStateLookup fileState,
         CancellationToken stop,
-        string? holdBackReason)
+        string? holdBackReason,
+        Func<bool> plexServerChanged)
     {
         private readonly Dictionary<int, Status> _setStatus = [];
+
+        /// <summary>Set once the Plex server in the settings is no longer the one the run read from; it stays set.</summary>
+        private bool _plexServerChanged;
 
         /// <summary>What the current action's write call returned, until the ledger has recorded it.</summary>
         private Outcome? _unrecorded;
@@ -329,8 +449,15 @@ public sealed class ReconcileRunner(
                 return new Outcome(action, Status.DryRun);
             if (stop.IsCancellationRequested)
                 return new Outcome(action, Status.Skipped, Reasons.Shutdown);
-            return budget <= 0 ? new Outcome(action, Status.Capped) : null;
+            if (budget <= 0)
+                return new Outcome(action, Status.Capped);
+            return action.Kind == ActionKind.MarkPlexPlayed && PlexServerChanged()
+                ? new Outcome(action, Status.Skipped, Reasons.PlexServerChanged)
+                : null;
         }
+
+        /// <summary>Asked right before each mark; once true it is not asked again, so a change back does not count.</summary>
+        private bool PlexServerChanged() => _plexServerChanged = _plexServerChanged || plexServerChanged();
 
         /// <summary>A prerequisite SET that never ran in this run (out of scope) has no status and is not met.</summary>
         private bool PrerequisiteMet(ReconcileAction action) =>

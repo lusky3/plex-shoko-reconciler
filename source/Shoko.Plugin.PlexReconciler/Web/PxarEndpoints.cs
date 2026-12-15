@@ -51,7 +51,7 @@ public static class PxarEndpoints
         auth.MapPost("/poll", PollAsync);
         auth.MapGet("/poll", PollState);
         auth.MapGet("/resources", ResourcesAsync);
-        auth.MapPost("/unlink", Unlink);
+        auth.MapPost("/unlink", UnlinkAsync);
 
         var api = routes.MapGroup("/pxar/api").RequireAuthorization(PxarAdminSession.PolicyName).AddEndpointFilter(NoStoreAsync);
         api.MapGet("/runs", ApiRuns);
@@ -99,6 +99,11 @@ public static class PxarEndpoints
         {
             return PlexFailure(loggers, ex);
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Past plex.tv, completing a link only saves the token. The PIN stays pending, so the poll can be repeated.
+            return SettingsNotSaved(loggers, ex);
+        }
     }
 
     /// <summary>
@@ -144,17 +149,31 @@ public static class PxarEndpoints
         }
     }
 
-    private static IResult Unlink([FromServices] PlexLinkService link)
+    /// <summary>
+    /// Removes the link. <c>signedOut</c> is true when the removed token was also signed out at plex.tv; when it is
+    /// false, either no token was stored or plex.tv could not be asked and the device has to be removed by hand.
+    /// </summary>
+    private static async Task<IResult> UnlinkAsync([FromServices] PlexLinkService link, [FromServices] ILoggerFactory loggers)
     {
-        link.Unlink();
-        return Results.Json(new { linked = false });
+        PlexSignOut signOut;
+        try
+        {
+            signOut = await link.UnlinkAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return SettingsNotSaved(loggers, ex);
+        }
+        return Results.Json(new { linked = false, signedOut = signOut == PlexSignOut.SignedOut });
     }
 
     // ---- Plex Pass webhook ---------------------------------------------------------------------------------
 
-    private static async Task<IResult> WebhookAsync(HttpContext ctx, IReconcileSettings settings, ReconcileWorker worker)
+    private static async Task<IResult> WebhookAsync(
+        HttpContext ctx, IReconcileSettings settings, ReconcileWorker worker, [FromServices] ILoggerFactory loggers)
     {
-        var config = settings.Current;
+        if (Load(() => settings.Current, loggers) is not { } config)
+            return SettingsUnavailable();
         // No token configured means the webhook is switched off, not open.
         if (!TokenGuard.Matches(config.WebhookToken, ctx.Request))
             return Unauthorized();
@@ -162,7 +181,8 @@ public static class PxarEndpoints
         var (payload, error) = await ReadWebhookPayloadAsync(ctx);
         if (error is not null)
             return error;
-        var rules = settings.Rules;
+        if (Load(() => settings.Rules, loggers) is not { } rules)
+            return SettingsUnavailable();
         switch (ParseWebhookPayload(payload!))
         {
             case WebhookEvent.Invalid invalid:
@@ -281,10 +301,13 @@ public static class PxarEndpoints
         HttpContext ctx,
         IReconcileSettings settings,
         ReconcileWorker worker,
+        [FromServices] ILoggerFactory loggers,
         [FromServices] IAuthorizationService? authorization = null)
     {
+        if (Load(() => settings.Current, loggers) is not { } config)
+            return SettingsUnavailable();
         string source;
-        if (TokenGuard.Matches(settings.Current.WebhookToken, ctx.Request))
+        if (TokenGuard.Matches(config.WebhookToken, ctx.Request))
             source = RunSources.TriggerToken;
         else
         {
@@ -573,6 +596,35 @@ public static class PxarEndpoints
     {
         ctx.Response.Headers.RetryAfter = QueueFullRetrySeconds.ToString(CultureInfo.InvariantCulture);
         return Error(StatusCodes.Status429TooManyRequests, "queue_full", "the run queue is full; try again later");
+    }
+
+    /// <summary>
+    /// The settings <paramref name="read"/> returns, or <c>null</c> when they cannot be loaded (the stored file is
+    /// invalid, say). The failure is logged by its type alone: its text may quote stored values.
+    /// </summary>
+    private static T? Load<T>(Func<T> read, ILoggerFactory loggers)
+        where T : class
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            loggers.CreateLogger(LogCategory).LogWarning("The plugin settings could not be loaded ({Type})", ex.GetType().Name);
+            return null;
+        }
+    }
+
+    /// <summary>The answer when <see cref="Load{T}"/> found nothing. It says nothing about why.</summary>
+    private static IResult SettingsUnavailable() =>
+        Error(StatusCodes.Status503ServiceUnavailable, "settings_unavailable", "the plugin settings could not be loaded");
+
+    /// <summary>The answer to a settings save that threw. The reason goes to the log by its type alone, never to the caller.</summary>
+    private static IResult SettingsNotSaved(ILoggerFactory loggers, Exception ex)
+    {
+        loggers.CreateLogger(LogCategory).LogWarning("The plugin settings could not be saved ({Type})", ex.GetType().Name);
+        return Error(StatusCodes.Status500InternalServerError, "settings_not_saved", "the plugin settings could not be saved");
     }
 
     private static IResult PlexFailure(ILoggerFactory loggers, PlexException ex)

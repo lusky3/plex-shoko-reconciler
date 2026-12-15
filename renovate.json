@@ -55,6 +55,15 @@
       "automerge": false
     },
     {
+      "description": "Require review on packages whose version must match the one Shoko Server ships: the plugin loads the server's copy at run time",
+      "matchPackageNames": [
+        "Microsoft.EntityFrameworkCore.Sqlite",
+        "Microsoft.Data.Sqlite",
+        "Shoko.Abstractions"
+      ],
+      "automerge": false
+    },
+    {
       "description": "Require review on major version updates",
       "matchUpdateTypes": [
         "major"
