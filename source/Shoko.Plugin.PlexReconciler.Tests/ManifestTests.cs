@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Xml.Linq;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
 
@@ -27,8 +28,10 @@ public sealed class ManifestTests
         Assert.Equal($"https://raw.githubusercontent.com/lusky3/plex-shoko-reconciler/main/{repoPath}", url.GetString());
         Assert.True(File.Exists(Path.Combine(root, repoPath)), $"{repoPath} is missing");
 
-        var project = File.ReadAllText(Path.Combine(root, "source", "Shoko.Plugin.PlexReconciler", "Shoko.Plugin.PlexReconciler.csproj"));
-        Assert.Contains($"<{projectProperty}>../../{repoPath}</{projectProperty}>", project, StringComparison.Ordinal);
+        // Read as XML and trimmed: whitespace around the value changes nothing about which image the build embeds.
+        var project = XDocument.Load(Path.Combine(root, "source", "Shoko.Plugin.PlexReconciler", "Shoko.Plugin.PlexReconciler.csproj"));
+        var property = Assert.Single(project.Descendants(projectProperty));
+        Assert.Equal($"../../{repoPath}", property.Value.Trim());
     }
 
     private static string FindSolutionDirectory()
