@@ -681,6 +681,170 @@ public class ReconcilePlannerTests
         Assert.Equal((Rule.R2, (EquatableArray<int>)new[] { 50, 51 }), (a.Rule, a.Eids));
     }
 
+    // --- snapshot_incomplete_multi_episode: Shoko's MyList cache keeps one row per MyList id, so a file covering two
+    // episodes can show up with only one of them ---
+
+    [Fact]
+    public void AMultiEpisodeFileTheSnapshotOnlyPartlyHoldsIsReportedNotMismatched()
+    {
+        // L-1, L-2: snapshot {2}, Shoko {1, 2}, and Plex has a play
+        var sc = new Scenario
+        {
+            Items = [Item("a", "/p/x.mkv", last: T2)],
+            Files = [Shoko(1, 100, [1, 2], "/p/x.mkv")],
+            Entries = [Entry(100, 2, null)],
+            History = History(("a", [T1])),
+        };
+        var report = Assert.Single(sc.Run());
+        Assert.Equal(
+            (ActionKind.Report, Rule.R4, "snapshot_incomplete_multi_episode", (int?)1, (int?)100),
+            (report.Kind, report.Rule, report.Reason, report.FileId, report.Fid));
+    }
+
+    [Fact]
+    public void AMultiEpisodeFileTheSnapshotOnlyPartlyHoldsGetsNoR1()
+    {
+        // L-3: the kept row is watched, Plex has never played the item
+        var sc = new Scenario
+        {
+            Items = [Item("a", "/p/x.mkv", views: 0)],
+            Files = [Shoko(1, 100, [1, 2], "/p/x.mkv")],
+            Entries = [Entry(100, 2, T1), Entry(999, 1, T1)],
+        };
+        Assert.Equal(
+            [(ActionKind.Report, Rule.R4, "snapshot_incomplete_multi_episode", (int?)1)],
+            sc.Run().Select(a => (a.Kind, a.Rule, a.Reason, a.FileId)));
+    }
+
+    [Fact]
+    public void AnotherFileOfAnEpisodeWatchedOnlyThroughTheDroppedRowIsReportOnly()
+    {
+        // L-3: file 1 (eids 1 and 2) is watched on AniDB, but the cache dropped its eid 1 row, so eid 1 looks
+        // unwatched. File 2 (eid 1 only) has a Plex play, which must not become an R2. File 1 has no Plex item.
+        var sc = new Scenario
+        {
+            Items = [Item("b", "/p/y.mkv", last: T2)],
+            Files = [Shoko(1, 100, [1, 2], "/p/x.mkv"), Shoko(2, 200, [1], "/p/y.mkv")],
+            Entries = [Entry(100, 2, T1), Entry(200, 1, null)],
+            History = History(("b", [T2])),
+        };
+        var acts = sc.Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal(
+            [(ActionKind.Report, Rule.R4, "snapshot_incomplete_multi_episode", (int?)2)],
+            acts.Select(a => (a.Kind, a.Rule, a.Reason, a.FileId)));
+    }
+
+    [Fact]
+    public void AMultiEpisodeFileTheSnapshotFullyHoldsPlansAsBefore()
+    {
+        // snapshot {1, 2} equal to Shoko's
+        var sc = new Scenario
+        {
+            Items = [Item("a", "/p/x.mkv", last: T2)],
+            Files = [Shoko(1, 100, [1, 2], "/p/x.mkv")],
+            Entries = [Entry(100, 1, null), Entry(100, 2, null)],
+            History = History(("a", [T1])),
+        };
+        var set = Assert.Single(sc.Run());
+        Assert.Equal((ActionKind.SetFileWatched, Rule.R2, "new_watch", (int?)1), (set.Kind, set.Rule, set.Reason, set.FileId));
+    }
+
+    [Fact]
+    public void DisjointEpisodeSetsOfAMultiEpisodeFileStayAMismatch()
+    {
+        // L-2: snapshot {3}, Shoko {1, 2}
+        var sc = new Scenario
+        {
+            Items = [Item("a", "/p/x.mkv", last: T2)],
+            Files = [Shoko(1, 100, [1, 2], "/p/x.mkv")],
+            Entries = [Entry(100, 3, null)],
+            History = History(("a", [T1])),
+        };
+        var acts = sc.Run();
+        Assert.Empty(Sets(acts));
+        Assert.Equal([(Rule.R4, "eid_mismatch")], Reports(acts));
+    }
+
+    [Fact]
+    public void AFullReadOfAMultiEpisodeFilePlansTheOtherFileAsBefore()
+    {
+        // L-4: the same library as the dropped-row case, with the eid 1 row present (a fresh fetch from AniDB). Eid 1
+        // is watched through file 1 at T1, so file 2's later play is a gated re-watch.
+        var sc = new Scenario
+        {
+            Items = [Item("b", "/p/y.mkv", last: T2)],
+            Files = [Shoko(1, 100, [1, 2], "/p/x.mkv"), Shoko(2, 200, [1], "/p/y.mkv")],
+            Entries = [Entry(100, 1, T1), Entry(100, 2, T1), Entry(200, 1, null)],
+            History = History(("b", [T2])),
+        };
+        var set = Assert.Single(sc.Run());
+        Assert.Equal((ActionKind.SetFileWatched, Rule.R3, (int?)2, (DateTimeOffset?)T2), (set.Kind, set.Rule, set.FileId, set.When));
+    }
+
+    [Fact]
+    public void AnItemWithSeveralPartsIsReportOnlyWhenOnePartTouchesAnUncertainEpisode()
+    {
+        // L-3: never played in Plex, every episode looks watched on AniDB, so without the rule this is an R1 mark.
+        // Only part 1 (file 1, snapshot {2} of {1, 2}) touches an uncertain episode; part 2 (file 2, eid 5) does not.
+        var sc = new Scenario
+        {
+            Items = [Item("a", ["/p/x1.mkv", "/p/x2.mkv"], views: 0)],
+            Files = [Shoko(1, 100, [1, 2], "/p/x1.mkv"), Shoko(2, 200, [5], "/p/x2.mkv")],
+            Entries = [Entry(100, 2, T1), Entry(999, 1, T1), Entry(200, 5, T1)],
+        };
+        Assert.Equal(
+            [(ActionKind.Report, Rule.R4, "snapshot_incomplete_multi_episode", (int?)1)],
+            sc.Run().Select(a => (a.Kind, a.Rule, a.Reason, a.FileId)));
+    }
+
+    [Fact]
+    public void ALedgerPendingWatchOfAnUncertainEpisodeDoesNotLetAWriteThrough()
+    {
+        // The ledger holds an applied watch of eid 1 (file 3, T1) that the snapshot does not show yet. That makes
+        // eid 1 count as watched, which would gate file 2's later play as an R3; eid 1 is uncertain, so no write.
+        var sc = new Scenario
+        {
+            Items = [Item("b", "/p/y.mkv", last: T2)],
+            Files = [Shoko(1, 100, [1, 2], "/p/x.mkv"), Shoko(2, 200, [1], "/p/y.mkv")],
+            Entries = [Entry(100, 2, T1), Entry(200, 1, null)],
+            History = History(("b", [T2])),
+        };
+        var acts = sc.Run(pending: [new PendingWatch(3, 300, new[] { 1 }, T1)]);
+        Assert.Empty(Sets(acts));
+        Assert.Equal(
+            [(ActionKind.Report, Rule.R4, "snapshot_incomplete_multi_episode", (int?)2)],
+            acts.Select(a => (a.Kind, a.Rule, a.Reason, a.FileId)));
+    }
+
+    [Fact]
+    public void UncertainEidsHoldsTheEpisodesOfPartlyHeldMultiEpisodeFilesOnly()
+    {
+        var files = new[]
+        {
+            Shoko(1, 100, [1, 2], "/p/a.mkv"), // snapshot {2}: strict subset
+            Shoko(2, 200, [3, 4], "/p/b.mkv"), // snapshot {3, 4}: full
+            Shoko(3, 300, [5, 6], "/p/c.mkv"), // snapshot {7}: disjoint, a mismatch
+            Shoko(4, 400, [8], "/p/d.mkv"), // single episode
+            Shoko(5, 500, [9, 10], "/p/e.mkv"), // fid not in the snapshot
+            Shoko(6, 600, [11, 12], "/p/f.mkv"), // fid in the snapshot without an episode
+        };
+        var snapshot = new MyListIndex(
+        [
+            Entry(100, 2, null), Entry(200, 3, null), Entry(200, 4, null), Entry(300, 7, null), Entry(400, 8, null),
+            Entry(600, null, null),
+        ]);
+        Assert.Equal([1, 2], ReconcilePlanner.UncertainEids(files, snapshot).Order());
+    }
+
+    [Fact]
+    public void UncertainEidsIsEmptyForAFullRead()
+    {
+        var files = new[] { Shoko(1, 100, [1, 2], "/p/a.mkv"), Shoko(2, 200, [1], "/p/b.mkv") };
+        var snapshot = new MyListIndex([Entry(100, 1, T1), Entry(100, 2, T1), Entry(200, 1, null)]);
+        Assert.Empty(ReconcilePlanner.UncertainEids(files, snapshot));
+    }
+
     [Fact]
     public void SetDedupeTieBreaksOnSmallestRatingKeyRegardlessOfOrder()
     {

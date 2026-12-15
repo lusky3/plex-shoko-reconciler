@@ -76,7 +76,8 @@ public sealed class ShokoSnapshotReader(
         entry.AnimeID == 0 ? null : entry.AnimeID,
         entry.ViewedAt is { } viewed ? ShokoTime.Utc(viewed) : null,
         entry.State.ToString(),
-        entry.IsViewed);
+        entry.IsViewed,
+        entry.MylistID == 0 ? null : entry.MylistID);
 
     internal static ShokoVideoEntry ToEntry(IVideo video)
     {

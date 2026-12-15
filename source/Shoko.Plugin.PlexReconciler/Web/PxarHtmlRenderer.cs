@@ -848,7 +848,10 @@ public static class PxarHtmlRenderer
         var path = "/pxar/runs/" + run.RunId;
         var started = RunStarted(run.RunId) is { } at ? "Started " + Time(at).Html + ". " : "";
         var trigger = run.Meta.Source is { } source ? $"Trigger: {E(PxarLabels.ForSource(source))}. " : "";
-        var facts = $"<p class=\"note\">{started}{trigger}Scope: {E(ScopeLabel(run))}. MyList: {E(run.Meta.Snapshot)}.</p>";
+        var facts = $"<p class=\"note\">{started}{trigger}Scope: {E(ScopeLabel(run))}. MyList: {E(run.Meta.Snapshot)}.</p>"
+            + (run.Meta is { MylistRows: { } readRows, MylistIds: { } readLists }
+                ? $"<p class=\"note\">MyList read: {E(readRows)} rows, {E(readLists)} lists</p>"
+                : "");
         var form = $"<form method=\"get\" action=\"{E(path)}\">"
             + Select("rule", "Rule", PxarLabels.Rules.Select(r => (r.Rule, r.Rule)), Wire.CurrentRuleName(f.Rule))
             + Select("status", "Result", PxarLabels.Statuses.Select(s => (s.Wire, $"{s.Label.Name} ({s.Wire})")), f.Status)

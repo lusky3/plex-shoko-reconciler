@@ -49,6 +49,8 @@ public static class PxarLabels
         [Reasons.ManualLink] = new("Linked by hand", "The file was linked to its episode by hand in Shoko, so AniDB has no file to mark."),
         [Reasons.NoEpisodes] = new("No episode linked", "Shoko has no episode for this file."),
         [Reasons.EidMismatch] = new("AniDB and Shoko disagree", "AniDB and Shoko link the file to different episodes, so nothing is written for it."),
+        [Reasons.SnapshotIncompleteMultiEpisode] = new("Snapshot incomplete",
+            "AniDB's list is missing an episode of a multi-episode file, so nothing is written for it. The next fresh read of the AniDB list should settle it. If it stays after a fresh read, AniDB and Shoko disagree about the file's episodes."),
         [Reasons.MultiVersion] = new("Several files in one Plex item", "The Plex item combines several files, so a play cannot be tied to one of them."),
         [Reasons.NotInSnapshot] = new("Not in the MyList", "The file is not in the AniDB MyList that Shoko holds."),
         [Reasons.PartialEpisode] = new("Part of an episode", "The file covers only part of an episode, so one play does not mean the episode was watched."),

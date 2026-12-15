@@ -158,6 +158,19 @@ public sealed class PxarUiPartsTests
     }
 
     [Fact]
+    public void ThePartlyHeldMultiEpisodeFileLabelSaysNothingWasWrittenAndAFreshReadSettlesIt()
+    {
+        var label = PxarLabels.ForReason("snapshot_incomplete_multi_episode");
+        Assert.NotNull(label);
+        Assert.Equal("Snapshot incomplete", label.Name);
+        Assert.Equal(
+            "AniDB's list is missing an episode of a multi-episode file, so nothing is written for it. "
+            + "The next fresh read of the AniDB list should settle it. "
+            + "If it stays after a fresh read, AniDB and Shoko disagree about the file's episodes.",
+            label.Description);
+    }
+
+    [Fact]
     public void UnknownWireValuesAreShownAsTheyAre()
     {
         Assert.Null(PxarLabels.ForStatus("new_status"));

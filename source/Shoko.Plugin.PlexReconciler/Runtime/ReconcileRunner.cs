@@ -97,7 +97,11 @@ public sealed class ReconcileRunner(
             HoldBackReason(written), plexServerChanged);
         var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
         var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
-        var meta = Meta(runId, apply, scope, state, source);
+        var meta = Meta(runId, apply, scope, state, source) with
+        {
+            MylistRows = snapshot.MylistRows,
+            MylistIds = snapshot.MylistIds,
+        };
         try
         {
             await executor.RunAsync(ExecutionOrder(actions, scope), outcomes).ConfigureAwait(false);

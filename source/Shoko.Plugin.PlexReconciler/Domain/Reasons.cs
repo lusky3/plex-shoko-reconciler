@@ -15,6 +15,12 @@ public static class Reasons
     public const string ManualLink = "manual_link";
     public const string NoEpisodes = "no_episodes";
     public const string EidMismatch = "eid_mismatch";
+
+    /// <summary>
+    /// The item depends on a multi-episode file the MyList snapshot holds only some episode rows of (Shoko's cache
+    /// keeps one row per MyList id), so its watch state is not known.
+    /// </summary>
+    public const string SnapshotIncompleteMultiEpisode = "snapshot_incomplete_multi_episode";
     public const string MultiVersion = "multi_version";
     public const string NotInSnapshot = "not_in_snapshot";
     public const string PartialEpisode = "partial_episode";
