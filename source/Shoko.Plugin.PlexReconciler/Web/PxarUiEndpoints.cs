@@ -252,6 +252,9 @@ public static class PxarUiEndpoints
             // A problem read from the run history has no error text to explain.
             Problem = last.FromHistory ? RunProblem.None : RunProblem.From(s.LastStatus, s.LastError, s.LastPlexFailure),
             MissingSettings = ReconcileWorker.MissingSettings(config, rules),
+            // The summaries are cached by the reader, so this is a directory listing plus cache hits.
+            PlayTiming = PxarViews.PlayTiming(
+                reports.Runs(), (request.HttpContext.RequestServices.GetService(typeof(TimeProvider)) as TimeProvider ?? TimeProvider.System).GetUtcNow()),
         });
     }
 

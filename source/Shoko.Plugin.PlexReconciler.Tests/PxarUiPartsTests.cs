@@ -138,6 +138,18 @@ public sealed class PxarUiPartsTests
 
     // ---- labels --------------------------------------------------------------------------------------------
 
+    [Theory]
+    [InlineData("deferred_not_played_yet")]
+    [InlineData("recheck_gave_up")]
+    public void TheRecheckReasonsHaveAPlainLabelWithoutEmDashes(string reason)
+    {
+        var label = PxarLabels.ForReason(reason);
+        Assert.NotNull(label);
+        Assert.False(string.IsNullOrWhiteSpace(label.Name));
+        Assert.False(string.IsNullOrWhiteSpace(label.Description));
+        Assert.DoesNotContain('\u2014', label.Name + label.Description);
+    }
+
     [Fact]
     public void EveryStatusAndPlannerReasonHasALabel()
     {

@@ -270,11 +270,21 @@ public static class PxarHtmlRenderer
 
     // ---- status --------------------------------------------------------------------------------------------------
 
+    /// <summary>The Status page notice for webhooks that arrive before Plex records the play. Only counts are shown.</summary>
+    public static string PlayTimingNotice((int Deferred, int Applied, int GaveUp) t) =>
+        $"Webhooks reached the plugin before Plex recorded {Plural(t.Deferred, "play", "plays")} "
+        + $"({t.Applied.ToString(CultureInfo.InvariantCulture)} {(t.Applied == 1 ? "was" : "were")} picked up by a re-check, "
+        + $"{t.GaveUp.ToString(CultureInfo.InvariantCulture)} gave up). "
+        + "In Tautulli, raise Watched Percent for TV Episodes to 90 or higher, or add a Playback Stop trigger.";
+
     public static string Status(StatusView v)
     {
         var sb = new StringBuilder($"<h1>{ProductName}</h1>");
         if (!string.IsNullOrEmpty(v.Notice))
             sb.Append($"<p class=\"notice\" role=\"status\">{E(v.Notice)}</p>");
+
+        if (v.PlayTiming.Deferred > 0)
+            sb.Append($"<p class=\"notice\" role=\"status\">{PlayTimingNotice(v.PlayTiming)}</p>");
 
         sb.Append(Summary(v));
         var plex = new StringBuilder();

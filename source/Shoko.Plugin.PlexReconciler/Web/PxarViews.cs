@@ -126,6 +126,9 @@ public sealed record StatusView
     public required LastRunView Last { get; init; }
     public required RunProblem Problem { get; init; }
 
+    /// <summary>Webhook timing over the last 7 days (see <see cref="PxarViews.PlayTiming"/>); the notice shows when Deferred is above 0.</summary>
+    public (int Deferred, int Applied, int GaveUp) PlayTiming { get; init; }
+
     /// <summary>What a run cannot start without, right now (names from <see cref="ReconcileWorker.MissingSettings"/>).</summary>
     public required IReadOnlyList<string> MissingSettings { get; init; }
 
@@ -180,5 +183,40 @@ public sealed record Paging(long Total, int Page, int PageSize, int Last)
         var size = Math.Clamp(pageSize, 1, maxPageSize);
         var last = (int)Math.Max(1, (Math.Max(total, 0) + size - 1) / size);
         return new Paging(total, Math.Clamp(page, 1, last), size, last);
+    }
+}
+
+/// <summary>Numbers the pages derive from stored data.</summary>
+public static class PxarViews
+{
+    /// <summary>How far back the webhook timing counts look.</summary>
+    public static readonly TimeSpan PlayTimingWindow = TimeSpan.FromDays(7);
+
+    /// <summary>
+    /// What the stored run summaries of the last 7 days say about webhooks that reach the plugin before Plex has
+    /// recorded the play. Deferred: webhook and token runs that found the item not played yet. Applied: re-check runs
+    /// that wrote at least one watched state. GaveUp: items still not played after the last re-check. Every run counts,
+    /// scoped ones too, and the numbers come from the summaries, so they survive a restart.
+    /// </summary>
+    public static (int Deferred, int Applied, int GaveUp) PlayTiming(IReadOnlyList<RunSummary> runs, DateTimeOffset now)
+    {
+        var since = now - PlayTimingWindow;
+        int deferred = 0, applied = 0, gaveUp = 0;
+        foreach (var run in runs)
+        {
+            if (PxarHtmlRenderer.RunStarted(run.RunId) is not { } started || started < since)
+                continue;
+            gaveUp += run.Reasons.GetValueOrDefault(("R4", Reasons.RecheckGaveUp));
+            switch (run.Meta.Source)
+            {
+                case RunSources.PlexWebhook or RunSources.TriggerToken:
+                    deferred += run.Reasons.GetValueOrDefault(("R4", Reasons.DeferredNotPlayedYet));
+                    break;
+                case RunSources.Recheck when run.Counts.GetValueOrDefault(Status.Applied.Value()) > 0:
+                    applied++;
+                    break;
+            }
+        }
+        return (deferred, applied, gaveUp);
     }
 }

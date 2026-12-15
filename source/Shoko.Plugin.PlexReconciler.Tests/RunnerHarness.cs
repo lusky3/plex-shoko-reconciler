@@ -275,11 +275,11 @@ internal sealed class RunnerHarness : IDisposable
     public void AddFile(int shokoId, int fid, int eid, string path, string created = "2025-01-01T00:00:00+00:00") =>
         Shoko.Files[shokoId] = new ShokoVideoEntry(shokoId, fid, new[] { eid }, false, new[] { path }, Ts(created), 700, $"G{fid}");
 
-    public void AddItem(string ratingKey, string path, int views = 0, string? last = null) =>
-        AddItem(ratingKey, [path], views, last);
+    public void AddItem(string ratingKey, string path, int views = 0, string? last = null, string? title = null) =>
+        AddItem(ratingKey, [path], views, last, title);
 
-    public void AddItem(string ratingKey, string[] paths, int views = 0, string? last = null) =>
-        Plex.Items.Add(new PlexItem(ratingKey, 4, paths, views, last is null ? null : Ts(last)));
+    public void AddItem(string ratingKey, string[] paths, int views = 0, string? last = null, string? title = null) =>
+        Plex.Items.Add(new PlexItem(ratingKey, 4, paths, views, last is null ? null : Ts(last), title));
 
     public void AddPlay(string ratingKey, string when)
     {

@@ -289,6 +289,12 @@ public static class RunSources
 
     /// <summary>Run now on one of the plugin's Shoko scheduled actions.</summary>
     public const string ScheduledAction = "scheduled_action";
+
+    /// <summary>
+    /// The worker checks again items that a webhook or token trigger named and that Plex had not played yet. A
+    /// re-check never starts another re-check of its own; it only continues the attempts of the keys it carries.
+    /// </summary>
+    public const string Recheck = "recheck";
 }
 
 /// <summary>Timestamps as the Python reference implementation writes them (<c>datetime.isoformat()</c> in UTC).</summary>
