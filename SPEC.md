@@ -375,7 +375,7 @@ A hosted service with one consumer loop, so runs never overlap.
 Queue. Requests (`TriggerRequest`: rating keys or none, apply or dry run, source) wait in a bounded queue (`TriggerQueue`):
 
 - A full run is coalesced into a waiting full run of the same mode. At most one full apply run and one full dry run wait, so a full run always fits.
-- A scoped request is merged into a waiting scoped request of the same mode while the merged request names at most 200 rating keys.
+- A scoped request is merged into a waiting scoped request of the same mode while the merged request names at most 200 rating keys. Requests are merged only when their sources mean the same for re-checks: `recheck` with `recheck`, `trigger_token` and `plex_webhook` with each other, and every other source with each other. A merged request runs under the waiting request's source, so a webhook merged into a `trigger_api_key` request would lose its re-check.
 - Otherwise a scoped request takes one of 32 places, or is rejected. A request naming more than 200 rating keys is rejected.
 - `TryEnqueue` reports `Queued`, `Coalesced` or `Rejected`. A closed queue rejects everything.
 
