@@ -24,7 +24,7 @@ public sealed class PxarPlayTimingTests
             new RunMeta($"{stamp}-abcdef", "apply", full, "ok", Source: source), deferred + gaveUp + applied, counts, reasons);
     }
 
-    private static string Page((int Deferred, int Applied, int GaveUp) timing) => PxarHtmlRenderer.Status(new StatusView
+    private static string Page(PlayTimingCounts timing) => PxarHtmlRenderer.Status(new StatusView
     {
         PlexTokenStored = true,
         PlexUrl = "http://plex:32400",
@@ -53,7 +53,7 @@ public sealed class PxarPlayTimingTests
             Run("20261211T110300Z", RunSources.Recheck, applied: 3),
             Run("20261211T110400Z", RunSources.Recheck, gaveUp: 1),
         };
-        Assert.Equal((3, 2, 1), PxarViews.PlayTiming(runs, Now));
+        Assert.Equal(new PlayTimingCounts(3, 2, 1), PxarViews.PlayTiming(runs, Now));
     }
 
     [Fact]
@@ -65,7 +65,7 @@ public sealed class PxarPlayTimingTests
             Run("20261204T115959Z", RunSources.Recheck, applied: 1, gaveUp: 2),
             Run("20261204T120000Z", RunSources.PlexWebhook, deferred: 1),
         };
-        Assert.Equal((1, 0, 0), PxarViews.PlayTiming(runs, Now));
+        Assert.Equal(new PlayTimingCounts(1, 0, 0), PxarViews.PlayTiming(runs, Now));
     }
 
     [Fact]
@@ -78,7 +78,7 @@ public sealed class PxarPlayTimingTests
             Run("20261211T110200Z", RunSources.WebUi, deferred: 4),
             Run("20261211T110300Z", RunSources.Recheck, deferred: 4),
         };
-        Assert.Equal((0, 0, 0), PxarViews.PlayTiming(runs, Now));
+        Assert.Equal(PlayTimingCounts.None, PxarViews.PlayTiming(runs, Now));
     }
 
     [Fact]
@@ -95,31 +95,36 @@ public sealed class PxarPlayTimingTests
     [Fact]
     public void NoNoticeWhenNothingWasDeferred()
     {
-        var html = Page((0, 2, 1));
-        Assert.DoesNotContain("before Plex recorded", html);
+        var html = Page(new PlayTimingCounts(0, 2, 1));
+        Assert.DoesNotContain("had no play for yet", html);
         Assert.DoesNotContain("Watched Percent", html);
     }
 
     [Fact]
     public void NoticeShowsTheThreeCountsAndTheHint()
     {
-        var html = Page((7, 5, 2));
+        var html = Page(new PlayTimingCounts(7, 5, 2));
         Assert.Contains(
-            "Webhooks reached the plugin before Plex recorded 7 plays (5 were picked up by a re-check, 2 gave up). "
-            + "In Tautulli, raise Watched Percent for TV Episodes to 90 or higher, or add a Playback Stop trigger.",
+            "Webhooks named 7 items that Plex had no play for yet (5 were picked up by a re-check, 2 gave up). "
+            + "If these were watched episodes, the webhook reached the plugin before Plex recorded the play: "
+            + "in Tautulli, raise Watched Percent for TV Episodes to 90 or higher. "
+            + "A trigger that fires for an unwatched item, such as Playback Stop, is counted here too.",
+            html);
+        // the notice must not send the admin to add a trigger that fires for unwatched items
+        Assert.DoesNotContain("add a Playback Stop",
             html);
     }
 
     [Fact]
     public void NoticeUsesTheSingularForOnePlay()
     {
-        var html = Page((1, 1, 1));
-        Assert.Contains("before Plex recorded 1 play (1 was picked up by a re-check, 1 gave up).", html);
+        var html = Page(new PlayTimingCounts(1, 1, 1));
+        Assert.Contains("Webhooks named 1 item that Plex had no play for yet (1 was picked up by a re-check, 1 gave up).", html);
     }
 
     [Fact]
     public void NoticeHasNoEmDash()
     {
-        Assert.DoesNotContain((char)0x2014, PxarHtmlRenderer.PlayTimingNotice((3, 0, 3)));
+        Assert.DoesNotContain((char)0x2014, PxarHtmlRenderer.PlayTimingNotice(new PlayTimingCounts(3, 0, 3)));
     }
 }

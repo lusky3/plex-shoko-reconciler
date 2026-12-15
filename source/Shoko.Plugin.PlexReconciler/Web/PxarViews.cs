@@ -127,7 +127,7 @@ public sealed record StatusView
     public required RunProblem Problem { get; init; }
 
     /// <summary>Webhook timing over the last 7 days (see <see cref="PxarViews.PlayTiming"/>); the notice shows when Deferred is above 0.</summary>
-    public (int Deferred, int Applied, int GaveUp) PlayTiming { get; init; }
+    public PlayTimingCounts PlayTiming { get; init; } = PlayTimingCounts.None;
 
     /// <summary>What a run cannot start without, right now (names from <see cref="ReconcileWorker.MissingSettings"/>).</summary>
     public required IReadOnlyList<string> MissingSettings { get; init; }
@@ -186,6 +186,15 @@ public sealed record Paging(long Total, int Page, int PageSize, int Last)
     }
 }
 
+/// <summary>What <see cref="PxarViews.PlayTiming"/> counts.</summary>
+/// <param name="Deferred">Items a webhook or token run named that Plex had no play for.</param>
+/// <param name="Applied">Re-check runs that wrote at least one watched state.</param>
+/// <param name="GaveUp">Items still without a play after the last re-check.</param>
+public sealed record PlayTimingCounts(int Deferred, int Applied, int GaveUp)
+{
+    public static readonly PlayTimingCounts None = new(0, 0, 0);
+}
+
 /// <summary>Numbers the pages derive from stored data.</summary>
 public static class PxarViews
 {
@@ -193,12 +202,14 @@ public static class PxarViews
     public static readonly TimeSpan PlayTimingWindow = TimeSpan.FromDays(7);
 
     /// <summary>
-    /// What the stored run summaries of the last 7 days say about webhooks that reach the plugin before Plex has
-    /// recorded the play. Deferred: webhook and token runs that found the item not played yet. Applied: re-check runs
+    /// What the stored run summaries of the last 7 days say about webhooks that name an item Plex has no play for.
+    /// That is a webhook that reached the plugin before Plex recorded the play, or a trigger that fired for an item
+    /// that was not watched; the summaries cannot tell the two apart. Deferred: webhook and token runs that found the
+    /// item not played yet. Applied: re-check runs
     /// that wrote at least one watched state. GaveUp: items still not played after the last re-check. Every run counts,
     /// scoped ones too, and the numbers come from the summaries, so they survive a restart.
     /// </summary>
-    public static (int Deferred, int Applied, int GaveUp) PlayTiming(IReadOnlyList<RunSummary> runs, DateTimeOffset now)
+    public static PlayTimingCounts PlayTiming(IReadOnlyList<RunSummary> runs, DateTimeOffset now)
     {
         var since = now - PlayTimingWindow;
         int deferred = 0, applied = 0, gaveUp = 0;
@@ -217,6 +228,6 @@ public static class PxarViews
                     break;
             }
         }
-        return (deferred, applied, gaveUp);
+        return new PlayTimingCounts(deferred, applied, gaveUp);
     }
 }

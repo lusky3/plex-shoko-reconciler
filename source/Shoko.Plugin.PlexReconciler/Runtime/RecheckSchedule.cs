@@ -39,15 +39,18 @@ public enum RecheckRole
 
 /// <summary>
 /// The rating keys a webhook or token trigger named that Plex had not played yet, each waiting for its next
-/// re-check. A key is re-checked after <see cref="Delays"/> (60 s, then 120 s, then 300 s) and then given up. It is
-/// held in memory only: after a restart the poll is the safety net. At most <see cref="MaxPending"/> keys wait.
+/// re-check. A key is re-checked after <see cref="Delays"/> (90 s, then 120 s, then 300 s) and then given up. It is
+/// held in memory only: after a restart a later run (the poll, if on) is the safety net. At most <see cref="MaxPending"/> keys wait.
 /// Safe to use from any thread.
 /// </summary>
 public sealed class RecheckSchedule(TimeProvider clock)
 {
-    /// <summary>How long a key waits before its first, second and third re-check.</summary>
+    /// <summary>
+    /// How long a key waits before its first, second and third re-check. The first wait is longer than the lag seen
+    /// between a Tautulli webhook and Plex recording the play (about 70 s), so the first re-check usually finds it.
+    /// </summary>
     public static IReadOnlyList<TimeSpan> Delays { get; } =
-        [TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(300)];
+        [TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(300)];
 
     /// <summary>
     /// The one rule for whether a run takes part in deferral, shared by the worker (which schedules) and the runner
@@ -64,8 +67,11 @@ public sealed class RecheckSchedule(TimeProvider clock)
             : RecheckRole.None;
     }
 
-    /// <summary>Most keys that wait at once. Webhook callers feed the schedule, so it must not grow without limit.</summary>
-    public const int MaxPending = 200;
+    /// <summary>
+    /// Most keys that wait at once. Webhook callers feed the schedule, so it must not grow without limit. It is the
+    /// most keys one queued request may name, so every key due at once fits one re-check request.
+    /// </summary>
+    public const int MaxPending = TriggerQueue.MaxRatingKeysPerRequest;
 
     /// <param name="Attempt">Re-checks taken so far (0 until the first one is taken).</param>
     /// <param name="DueAt">When the next re-check is due; <c>null</c> while a taken re-check has not reported back.</param>
@@ -154,7 +160,7 @@ public sealed class RecheckSchedule(TimeProvider clock)
         }
     }
 
-    /// <summary>The key has a play or an action now (or is left to the poll): it no longer waits.</summary>
+    /// <summary>The key has a play or an action now (or is left to a later run): it no longer waits.</summary>
     public RecheckOutcome Resolve(string ratingKey)
     {
         lock (_gate)

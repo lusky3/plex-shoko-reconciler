@@ -270,12 +270,17 @@ public static class PxarHtmlRenderer
 
     // ---- status --------------------------------------------------------------------------------------------------
 
-    /// <summary>The Status page notice for webhooks that arrive before Plex records the play. Only counts are shown.</summary>
-    public static string PlayTimingNotice((int Deferred, int Applied, int GaveUp) t) =>
-        $"Webhooks reached the plugin before Plex recorded {Plural(t.Deferred, "play", "plays")} "
+    /// <summary>
+    /// The Status page notice for webhooks that named items Plex had no play for. Only counts are shown. It does not
+    /// suggest adding a trigger: one that fires for unwatched items (Playback Stop) is itself counted here.
+    /// </summary>
+    public static string PlayTimingNotice(PlayTimingCounts t) =>
+        $"Webhooks named {Plural(t.Deferred, "item", "items")} that Plex had no play for yet "
         + $"({t.Applied.ToString(CultureInfo.InvariantCulture)} {(t.Applied == 1 ? "was" : "were")} picked up by a re-check, "
         + $"{t.GaveUp.ToString(CultureInfo.InvariantCulture)} gave up). "
-        + "In Tautulli, raise Watched Percent for TV Episodes to 90 or higher, or add a Playback Stop trigger.";
+        + "If these were watched episodes, the webhook reached the plugin before Plex recorded the play: "
+        + "in Tautulli, raise Watched Percent for TV Episodes to 90 or higher. "
+        + "A trigger that fires for an unwatched item, such as Playback Stop, is counted here too.";
 
     public static string Status(StatusView v)
     {

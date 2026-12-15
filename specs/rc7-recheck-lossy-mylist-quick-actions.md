@@ -83,20 +83,23 @@ deferral only when its source is `trigger_token` or `plex_webhook`. A re-check r
 - **D-2** For each unplayed requested key the runner writes one report row with the reason `deferred_not_played_yet`
   while attempts remain, and one row with the reason `recheck_gave_up` after the last attempt, using the attempt number
   carried on `RunScope.RecheckAttempts` (one number per key); the worker writes neither row.
-- **D-3** The worker re-checks an unplayed key after 60 seconds, then 120 seconds, then 300 seconds, each as a scoped
+- **D-3** The worker re-checks an unplayed key after 90 seconds, then 120 seconds, then 300 seconds, each as a scoped
   run with the source `recheck` carrying that key's next attempt number; after the third re-check it makes no more.
 - **D-4** A run whose source is not `trigger_token` or `plex_webhook` (including `recheck`, `poll` and `quick_action`)
   does not start deferral, and neither does a dry run (a dry run never re-checks); a `recheck` run only continues the
   attempts of its own keys.
 - **D-5** The pending set is held in memory only and holds at most 200 keys; a key arriving while 200 are pending is
-  dropped with one log line and left to the poll, and nothing is persisted, so after a restart the poll is the safety
-  net.
+  dropped with one log line and left to a later run, and nothing is persisted, so after a restart a later run (the
+  poll, if `PollMinutes` is on) is the safety net. The limit equals the most rating keys one queued request may name,
+  so every key due at once fits one re-check request.
 - **D-6** A key that is already pending is not added again: a burst of triggers for the same rating key yields one
   pending check and, over time, at most three re-check runs. Stopping the worker cancels every pending timer and no
   re-check run starts afterwards.
 - **D-7** The Status page shows a notice only when the stored run summaries of the last 7 days contain at least one
-  `deferred_not_played_yet` row (deferred greater than 0); the notice tells the admin to raise Tautulli's TV watched
-  percent to 90 or higher or to add a Playback Stop trigger, and no notice is rendered otherwise.
+  `deferred_not_played_yet` row (deferred greater than 0); the notice says how many items a webhook named that Plex had no
+  play for, tells the admin to raise Tautulli's TV watched percent to 90 or higher if those were watched episodes, and
+  says that a trigger firing for an unwatched item (such as Playback Stop) is counted too. It does not recommend
+  adding a trigger. No notice is rendered otherwise.
 
 ### Part C: quick actions (Q)
 

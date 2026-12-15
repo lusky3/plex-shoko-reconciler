@@ -19,7 +19,27 @@ public sealed class SyncWithPlexActionsTests : IDisposable
 {
     private readonly RunnerHarness _h = new();
     private readonly FakeSettings _settings;
-    private readonly CapturingLogger<ReconcileWorker> _log = new();
+    /// <summary>What the three actions log, in one list: each action has a logger of its own type.</summary>
+    private sealed class ActionLog
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public ILogger<T> For<T>() => new Sink<T>(Entries);
+
+        private sealed class Sink<T>(List<(LogLevel Level, string Message)> entries) : ILogger<T>
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+                entries.Add((logLevel, formatter(state, exception)));
+        }
+    }
+
+    private readonly ActionLog _log = new();
+    private readonly CapturingLogger<ReconcileWorker> _workerLog = new();
     private readonly ReconcileWorker _worker;
 
     public SyncWithPlexActionsTests()
@@ -28,7 +48,7 @@ public sealed class SyncWithPlexActionsTests : IDisposable
         _h.Config.PlexUrl = "http://plex:32400";
         _h.Rules.PlexSections = [4];
         _settings = new FakeSettings(_h.Config, _h.Rules);
-        _worker = new ReconcileWorker(_h.Runner, _settings, _log);
+        _worker = new ReconcileWorker(_h.Runner, _settings, _workerLog);
     }
 
     public void Dispose() => _h.Dispose();
@@ -60,18 +80,18 @@ public sealed class SyncWithPlexActionsTests : IDisposable
         var series = new Mock<IShokoSeries>();
         series.SetupGet(s => s.LocalID).Returns(localId);
         series.SetupGet(s => s.Episodes).Returns(eids.Select(e => Episode(e)).ToList());
-        return WithContext(new SyncSeriesWithPlexAction(_worker, _settings), "Series", series.Object);
+        return WithContext(new SyncSeriesWithPlexAction(_worker, _settings, _log.For<SyncSeriesWithPlexAction>()), "Series", series.Object);
     }
 
     private SyncEpisodeWithPlexAction ForEpisode(int eid, int localId = 9) =>
-        WithContext(new SyncEpisodeWithPlexAction(_worker, _settings), "Episode", Episode(eid, localId));
+        WithContext(new SyncEpisodeWithPlexAction(_worker, _settings, _log.For<SyncEpisodeWithPlexAction>()), "Episode", Episode(eid, localId));
 
     private SyncVideoWithPlexAction ForVideo(int localId, params int[] eids)
     {
         var video = new Mock<IVideo>();
         video.SetupGet(v => v.LocalID).Returns(localId);
         video.SetupGet(v => v.Episodes).Returns(eids.Select(e => Episode(e)).ToList());
-        return WithContext(new SyncVideoWithPlexAction(_worker, _settings), "Video", video.Object);
+        return WithContext(new SyncVideoWithPlexAction(_worker, _settings, _log.For<SyncVideoWithPlexAction>()), "Video", video.Object);
     }
 
     /// <summary>Two watched files: file 1 is AniDB episode 50, file 2 is episode 51.</summary>

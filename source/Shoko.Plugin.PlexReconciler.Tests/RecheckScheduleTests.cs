@@ -13,20 +13,22 @@ public sealed class RecheckScheduleTests
     public RecheckScheduleTests() => _schedule = new RecheckSchedule(_time);
 
     [Fact]
-    public void The_delays_are_60_120_and_300_seconds_and_at_most_200_keys_wait()
+    public void The_delays_are_90_120_and_300_seconds_and_at_most_200_keys_wait()
     {
-        Assert.Equal([TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(300)], RecheckSchedule.Delays);
+        Assert.Equal([TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(300)], RecheckSchedule.Delays);
         Assert.Equal(200, RecheckSchedule.MaxPending);
+        // every key due at once must fit one queued re-check request
+        Assert.Equal(TriggerQueue.MaxRatingKeysPerRequest, RecheckSchedule.MaxPending);
     }
 
     [Fact]
-    public void A_deferred_key_is_not_due_at_59_seconds_and_is_due_at_60()
+    public void A_deferred_key_is_not_due_at_89_seconds_and_is_due_at_90()
     {
         Assert.Equal(RecheckOutcome.Pending, _schedule.Defer("rk1"));
         Assert.True(_schedule.IsPending("rk1"));
-        Assert.Equal(Start + TimeSpan.FromSeconds(60), _schedule.NextDueAt);
+        Assert.Equal(Start + TimeSpan.FromSeconds(90), _schedule.NextDueAt);
 
-        _time.Advance(TimeSpan.FromSeconds(59));
+        _time.Advance(TimeSpan.FromSeconds(89));
         Assert.Empty(_schedule.TakeDue());
 
         _time.Advance(TimeSpan.FromSeconds(1));
@@ -45,9 +47,9 @@ public sealed class RecheckScheduleTests
 
         Assert.Equal(RecheckOutcome.AlreadyPending, _schedule.Defer("rk1"));
         Assert.Equal(1, _schedule.Count);
-        Assert.Equal(Start + TimeSpan.FromSeconds(60), _schedule.NextDueAt);
+        Assert.Equal(Start + TimeSpan.FromSeconds(90), _schedule.NextDueAt);
 
-        _time.Advance(TimeSpan.FromSeconds(30));
+        _time.Advance(TimeSpan.FromSeconds(60));
         Assert.Equal(["rk1"], _schedule.TakeDue());
     }
 
@@ -55,7 +57,7 @@ public sealed class RecheckScheduleTests
     public void A_key_taken_for_its_re_check_is_not_deferred_again_by_a_trigger()
     {
         _schedule.Defer("rk1");
-        _time.Advance(TimeSpan.FromSeconds(60));
+        _time.Advance(TimeSpan.FromSeconds(90));
         _schedule.TakeDue();
 
         Assert.Equal(RecheckOutcome.AlreadyPending, _schedule.Defer("rk1"));
@@ -92,7 +94,7 @@ public sealed class RecheckScheduleTests
         Assert.Equal(RecheckOutcome.NotPending, _schedule.Miss("unknown"));
         _schedule.Defer("rk1");
         Assert.Equal(RecheckOutcome.NotPending, _schedule.Miss("rk1")); // deferred, not taken yet
-        Assert.Equal(Start + TimeSpan.FromSeconds(60), _schedule.NextDueAt);
+        Assert.Equal(Start + TimeSpan.FromSeconds(90), _schedule.NextDueAt);
     }
 
     [Fact]
@@ -129,11 +131,11 @@ public sealed class RecheckScheduleTests
         _schedule.Defer("b");
         _time.Advance(TimeSpan.FromSeconds(10));
         _schedule.Defer("c");
-        Assert.Equal(Start + TimeSpan.FromSeconds(60), _schedule.NextDueAt);
+        Assert.Equal(Start + TimeSpan.FromSeconds(90), _schedule.NextDueAt);
 
-        _time.Advance(TimeSpan.FromSeconds(55)); // a and b are due, c is not
+        _time.Advance(TimeSpan.FromSeconds(85)); // a and b are due, c is not
         Assert.Equal(["a", "b"], _schedule.TakeDue().Order(StringComparer.Ordinal));
-        Assert.Equal(Start + TimeSpan.FromSeconds(80), _schedule.NextDueAt);
+        Assert.Equal(Start + TimeSpan.FromSeconds(110), _schedule.NextDueAt);
         Assert.Equal(["a", "b", "c"], _schedule.PendingKeys().Order(StringComparer.Ordinal));
     }
 }

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Shoko.Abstractions.Actions;
 using Shoko.Abstractions.Metadata.Shoko;
 using Shoko.Plugin.PlexReconciler.Config;
@@ -20,13 +21,13 @@ internal static class SyncWithPlex
     /// finish: one log line and no run.
     /// </summary>
     public static async Task RunAsync(
-        ReconcileWorker worker, string kind, int id, IEnumerable<IShokoEpisode> episodes, CancellationToken token)
+        ReconcileWorker worker, ILogger logger, string kind, int id, IEnumerable<IShokoEpisode> episodes, CancellationToken token)
     {
         // AniDB episode id 0 is what Shoko holds for an episode that has no AniDB link.
         var eids = episodes.Select(e => e.AnidbEpisodeID).Where(eid => eid > 0).ToHashSet();
         if (eids.Count == 0)
         {
-            worker.LogNothingToSync(kind, id);
+            logger.LogInformation("Sync with Plex: {Kind} {Id} has no AniDB episodes, so there is nothing to sync", kind, id);
             return;
         }
 
@@ -34,14 +35,25 @@ internal static class SyncWithPlex
 
         // Shoko's actions report by logging: say why a run that matched nothing left the report empty.
         if (result.Counts.Values.Sum() == 0)
-            worker.LogNothingMatched(kind, id, eids.Count, result.RunId);
+        {
+            // Its episodes are already in sync or not in the chosen Plex libraries.
+            logger.LogInformation(
+                "Sync with Plex: {Kind} {Id}: nothing to change for its {Episodes} AniDB episode(s); they are already in sync or not in the chosen Plex libraries. Run {RunId} changed nothing",
+                kind, id, eids.Count, result.RunId);
+        }
         else if (result.Count(Status.Applied) == 0 && result.Count(Status.Failed) == 0 && result.Count(Status.Reported) > 0)
-            worker.LogOnlyReported(kind, id, result.Count(Status.Reported), result.RunId);
+        {
+            // For example a snapshot incomplete file: nothing was written, and the report is where to look.
+            logger.LogInformation(
+                "Sync with Plex: {Kind} {Id}: nothing was written; {Reported} row(s) were reported only (see the run report). Run {RunId}",
+                kind, id, result.Count(Status.Reported), result.RunId);
+        }
     }
 }
 
 /// <summary>Syncs the watch state of every episode of one series.</summary>
-public sealed class SyncSeriesWithPlexAction(ReconcileWorker worker, IReconcileSettings settings) : SeriesAction
+public sealed class SyncSeriesWithPlexAction(
+    ReconcileWorker worker, IReconcileSettings settings, ILogger<SyncSeriesWithPlexAction> logger) : SeriesAction
 {
     public override string Name => SyncWithPlex.ActionName;
 
@@ -58,11 +70,12 @@ public sealed class SyncSeriesWithPlexAction(ReconcileWorker worker, IReconcileS
     public override Task<ActionValidationResult?> Validate(CancellationToken token = default) => ActionRuns.Validate(settings);
 
     public override Task Execute(CancellationToken token = default) =>
-        SyncWithPlex.RunAsync(worker, "series", Series.LocalID, Series.Episodes, token);
+        SyncWithPlex.RunAsync(worker, logger, "series", Series.LocalID, Series.Episodes, token);
 }
 
 /// <summary>Syncs the watch state of one episode.</summary>
-public sealed class SyncEpisodeWithPlexAction(ReconcileWorker worker, IReconcileSettings settings) : EpisodeAction
+public sealed class SyncEpisodeWithPlexAction(
+    ReconcileWorker worker, IReconcileSettings settings, ILogger<SyncEpisodeWithPlexAction> logger) : EpisodeAction
 {
     public override string Name => SyncWithPlex.ActionName;
 
@@ -79,11 +92,12 @@ public sealed class SyncEpisodeWithPlexAction(ReconcileWorker worker, IReconcile
     public override Task<ActionValidationResult?> Validate(CancellationToken token = default) => ActionRuns.Validate(settings);
 
     public override Task Execute(CancellationToken token = default) =>
-        SyncWithPlex.RunAsync(worker, "episode", Episode.LocalID, [Episode], token);
+        SyncWithPlex.RunAsync(worker, logger, "episode", Episode.LocalID, [Episode], token);
 }
 
 /// <summary>Syncs the watch state of the episodes one file is linked to.</summary>
-public sealed class SyncVideoWithPlexAction(ReconcileWorker worker, IReconcileSettings settings) : VideoAction
+public sealed class SyncVideoWithPlexAction(
+    ReconcileWorker worker, IReconcileSettings settings, ILogger<SyncVideoWithPlexAction> logger) : VideoAction
 {
     public override string Name => SyncWithPlex.ActionName;
 
@@ -100,5 +114,5 @@ public sealed class SyncVideoWithPlexAction(ReconcileWorker worker, IReconcileSe
     public override Task<ActionValidationResult?> Validate(CancellationToken token = default) => ActionRuns.Validate(settings);
 
     public override Task Execute(CancellationToken token = default) =>
-        SyncWithPlex.RunAsync(worker, "file", Video.LocalID, Video.Episodes, token);
+        SyncWithPlex.RunAsync(worker, logger, "file", Video.LocalID, Video.Episodes, token);
 }

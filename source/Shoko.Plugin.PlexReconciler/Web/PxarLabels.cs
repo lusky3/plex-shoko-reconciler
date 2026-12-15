@@ -52,7 +52,7 @@ public static class PxarLabels
         [Reasons.SnapshotIncompleteMultiEpisode] = new("Snapshot incomplete",
             "AniDB's list is missing an episode of a multi-episode file, so nothing is written for it. The next fresh read of the AniDB list should settle it. If it stays after a fresh read, AniDB and Shoko disagree about the file's episodes."),
         [Reasons.DeferredNotPlayedYet] = new("Not played in Plex yet",
-            "A webhook named this item but Plex has not recorded a play for it. It is checked again shortly; the detail says which check this was."),
+            "A webhook named this item but Plex has no play for it: the webhook came before Plex recorded the play, or the item was not watched. It is checked again shortly; the detail says which check this was."),
         [Reasons.RecheckGaveUp] = new("Still not played in Plex",
             "Plex still had no play for this item after three re-checks, so the plugin stopped checking. A later run (the poll, if on) picks up a later play."),
         [Reasons.MultiVersion] = new("Several files in one Plex item", "The Plex item combines several files, so a play cannot be tied to one of them."),

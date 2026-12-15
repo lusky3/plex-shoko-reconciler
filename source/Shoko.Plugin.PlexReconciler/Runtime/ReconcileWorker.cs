@@ -97,7 +97,7 @@ public sealed class ReconcileWorker(
 
     /// <summary>
     /// Keys a webhook or token trigger named that Plex had not played yet, waiting for a re-check. In memory only:
-    /// after a restart the poll is the safety net.
+    /// after a restart a later run (the poll, if on) is the safety net.
     /// </summary>
     internal RecheckSchedule Rechecks { get; } = new(clock ?? TimeProvider.System);
 
@@ -191,8 +191,8 @@ public sealed class ReconcileWorker(
                     continue;
                 using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 var delay = Task.Delay(wait, _clock, delayCts.Token);
-                // A timer counts from when it is set up. If the clock jumped meanwhile (a host resumed from sleep,
-                // a test clock), it would fire late, so it is set up again from the new time.
+                // The delay counts from when it is created, not from `now`. If the clock moved between the two, the
+                // delay would end later than the due time, so the loop computes the wait again instead of waiting.
                 if (_clock.GetUtcNow() - now < ClockJump)
                     await Task.WhenAny(delay, wake).ConfigureAwait(false);
                 await delayCts.CancelAsync().ConfigureAwait(false);
@@ -204,13 +204,13 @@ public sealed class ReconcileWorker(
         }
     }
 
-    /// <summary>How far the clock may move while the re-check timer is set up before the timer is set up again.</summary>
+    /// <summary>How far the clock may move between reading it and creating the re-check delay before the wait is computed again.</summary>
     private static readonly TimeSpan ClockJump = TimeSpan.FromSeconds(1);
 
     private void WakeRechecks() =>
         Interlocked.Exchange(ref _recheckWake, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
 
-    /// <summary>Queues the due keys' re-check. When the queue refuses it, the keys are left to the poll.</summary>
+    /// <summary>Queues the due keys' re-check. When the queue refuses it, the keys are left to a later run (the poll, if on).</summary>
     private void EnqueueRecheck(IReadOnlyList<string> due)
     {
         if (TryEnqueue(new TriggerRequest(due, true, RunSources.Recheck)) != EnqueueOutcome.Rejected)
@@ -546,22 +546,6 @@ public sealed class ReconcileWorker(
     /// </summary>
     public Task<RunResult> RunScopedAsync(IReadOnlySet<int> eids, string source, CancellationToken ct) =>
         RunAndRecordAsync(apply: true, new RunScope(Eids: eids), source, ct);
-
-    /// <summary>A quick action whose target has no AniDB episode ends without a run; this is the one line it leaves.</summary>
-    internal void LogNothingToSync(string kind, int id) =>
-        logger.LogInformation("Sync with Plex: {Kind} {Id} has no AniDB episodes, so there is nothing to sync", kind, id);
-
-    /// <summary>A quick action whose run found nothing to do: its episodes are already in sync or not in the chosen Plex libraries.</summary>
-    internal void LogNothingMatched(string kind, int id, int episodes, string runId) =>
-        logger.LogInformation(
-            "Sync with Plex: {Kind} {Id}: nothing to change for its {Episodes} AniDB episode(s); they are already in sync or not in the chosen Plex libraries. Run {RunId} changed nothing",
-            kind, id, episodes, runId);
-
-    /// <summary>A quick action whose run only reported rows (for example a snapshot incomplete file): nothing was written, and the report is where to look.</summary>
-    internal void LogOnlyReported(string kind, int id, int reported, string runId) =>
-        logger.LogInformation(
-            "Sync with Plex: {Kind} {Id}: nothing was written; {Reported} row(s) were reported only (see the run report). Run {RunId}",
-            kind, id, reported, runId);
 
     /// <param name="logNotReady">Whether a not-ready run logs here; the queue's retry loop logs its own line instead.</param>
     private async Task<RunResult> RunAndRecordCoreAsync(bool apply, RunScope scope, string? source, bool logNotReady, CancellationToken ct)
