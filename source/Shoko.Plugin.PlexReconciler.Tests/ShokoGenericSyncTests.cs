@@ -156,6 +156,21 @@ public sealed class ShokoGenericSyncTests
         return await task;
     }
 
+    // The sync passes Shoko's plan back with only its steps replaced (plan with { Actions = kept }), so every other
+    // property of the plan travels unfiltered. Today there is one, CreatedAt, which is informational. When a Shoko
+    // upgrade adds a property this fails: decide then whether it may pass through, and update the spec with it.
+    [Fact]
+    public void ShokosSyncPlanHasOnlyItsStepsAndItsCreationTime()
+    {
+        var properties = typeof(MylistSyncPlan)
+            .GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Where(p => p.Name != "EqualityContract")
+            .Select(p => p.Name)
+            .Order(StringComparer.Ordinal);
+
+        Assert.Equal([nameof(MylistSyncPlan.Actions), nameof(MylistSyncPlan.CreatedAt)], properties);
+    }
+
     // The runner asks for this once a sync of the same run was busy: one look, no waiting.
     [Fact]
     public async Task SyncToldNotToRetryAsksOnceAndReportsBusyWithoutWaiting()

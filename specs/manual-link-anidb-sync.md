@@ -55,7 +55,7 @@ For the written video:
 3. Ask Shoko for a plan only: `IMylistService.SyncAsync(episodes, options)` with
    `PlanOnly = true, Targets = Episodes, ReadWatched = false, ReadUnwatched = false, SetWatched = true, SetUnwatched = false, WatchedSyncMode = TrustLocal, UpdateStates = false, DeleteType = DeleteLocalOnly`, and `FetchMode` left unset.
 4. Keep only the steps that are `ExportEntryAddition` or `ExportWatchedState`, name no video (`Video is null`), name an AniDB episode linked to this video, and carry a watched date (`WatchedAt` not null).
-5. None left: `anidb_nothing_planned`. Otherwise apply them with `IMylistService.ApplySyncPlanAsync(new MylistSyncPlan { Actions = kept, CreatedAt = plan.CreatedAt })`: `anidb_generic_queued`.
+5. None left: `anidb_nothing_planned`. Otherwise apply them with `IMylistService.ApplySyncPlanAsync(plan with { Actions = kept })`: `anidb_generic_queued`. The plan Shoko returned is passed back with only its steps replaced. In Shoko.Abstractions 6.0.0 a plan has two properties, `Actions` and `CreatedAt`, so nothing else travels with it; a test pins that, and fails when a later Shoko adds a property, so that whether the new one may pass through unfiltered is decided then.
 6. Either call returning null means another MyList sync holds Shoko's lock. Retry the whole sequence up to 3 attempts in total, 2 seconds apart; then `anidb_sync_busy`. After one busy answer in a run, the next files of that run ask once with no wait (each would otherwise hold the run for about 4 seconds), until a sync gets through again.
 7. Any exception: `anidb_sync_failed`, logged as a warning with the exception. It never fails the action.
 
@@ -76,5 +76,6 @@ Shoko queues the AniDB calls as jobs, so `anidb_generic_queued` means queued, no
 11. A non-AniDB user gives `anidb_not_anidb_user` and calls neither Shoko method.
 12. The new detail values have labels on the plugin pages, and README and SPEC describe the new behaviour.
 13. A `shoko_already_watched` manual link is synced at most once per 24 hours; a second run within that time makes no sync call and uses no budget, so with `MaxWrites = 1` a later recognised file is written on the second run, whatever the sync answered.
+16. `MylistSyncPlan` has exactly the public properties `Actions` and `CreatedAt`; a test fails when that changes.
 15. After a busy sync, later syncs of the same run are asked not to retry; a sync that gets through turns retrying back on. A busy sync on the `shoko_already_watched` path uses no budget and runs again on the next run.
 14. A manual link that still carries a fid is never `eid_mismatch` and never `snapshot_incomplete_multi_episode`.
