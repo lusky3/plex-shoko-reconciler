@@ -33,7 +33,8 @@ public sealed class ReconcileWorker(
     IReconcileSettings settings,
     ILogger<ReconcileWorker> logger,
     TimeProvider? clock = null,
-    ISystemService? shoko = null) : BackgroundService
+    ISystemService? shoko = null,
+    IPlexClient? plex = null) : BackgroundService
 {
     /// <summary>Most scoped requests that wait at once. Webhook callers feed the queue, so it must not grow without limit.</summary>
     public const int MaxQueuedScopedRequests = TriggerQueue.MaxScopedRequests;
@@ -167,7 +168,7 @@ public sealed class ReconcileWorker(
 
     /// <summary>
     /// Waits until the earliest re-check is due, then queues one apply run with the source
-    /// <see cref="RunSources.Recheck"/> for every key due by then. It takes its turn in the normal queue and writes
+    /// <see cref="RunSources.Recheck"/> for every key due by then that <see cref="ProbeDueAsync"/> does not settle. It takes its turn in the normal queue and writes
     /// through the same path as any run. Cancelling <paramref name="ct"/> ends the wait without an exception.
     /// </summary>
     private async Task RecheckAsync(CancellationToken ct)
@@ -178,8 +179,11 @@ public sealed class ReconcileWorker(
             {
                 // Read before the schedule: a change after this point completes it, so no wake-up is missed.
                 var wake = Volatile.Read(ref _recheckWake).Task;
-                if (Rechecks.TakeDue() is { Count: > 0 } due)
-                    EnqueueRecheck(due);
+                if (Rechecks.TakeDue() is { Count: > 0 } due
+                    && await ProbeDueAsync(due, ct).ConfigureAwait(false) is { Count: > 0 } toRun)
+                {
+                    EnqueueRecheck(toRun);
+                }
                 if (Rechecks.NextDueAt is not { } next)
                 {
                     await wake.WaitAsync(ct).ConfigureAwait(false);
@@ -202,6 +206,45 @@ public sealed class ReconcileWorker(
         {
             // graceful shutdown
         }
+    }
+
+    /// <summary>
+    /// Asks Plex for just the due keys before a re-check run, which is a full plan pass. A key Plex still shows with a
+    /// view count of 0 counts as a miss here, with no run and no report row. The keys returned get the run: one Plex
+    /// has played, one Plex did not return, and every key on its last re-check, which is never probed so that its
+    /// <c>recheck_gave_up</c> row is still reported. A probe that fails changes nothing: every due key gets its run.
+    /// An item with a history play but a view count of 0 looks unplayed here; the last, full re-check sees it.
+    /// Without a Plex client nothing is probed.
+    /// </summary>
+    internal async Task<IReadOnlyList<string>> ProbeDueAsync(IReadOnlyList<string> due, CancellationToken ct)
+    {
+        if (plex is null)
+            return due;
+        var probed = due.Where(key => Rechecks.Attempt(key) is { } attempt && attempt < RecheckSchedule.Delays.Count).ToList();
+        if (probed.Count == 0)
+            return due;
+
+        IReadOnlyDictionary<string, int> counts;
+        try
+        {
+            counts = await plex.GetViewCountsAsync(probed, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // The type only: the run that follows reports a Plex failure in full, through the usual path.
+            logger.LogDebug(
+                "the Plex probe for {Count} re-check item(s) failed ({Type}); they get a full re-check run", probed.Count, ex.GetType().Name);
+            return due;
+        }
+
+        var unplayed = probed.Where(key => counts.TryGetValue(key, out var views) && views == 0).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in unplayed)
+            Missed(key);
+        return unplayed.Count == 0 ? due : [.. due.Where(key => !unplayed.Contains(key))];
     }
 
     /// <summary>How far the clock may move between reading it and creating the re-check delay before the wait is computed again.</summary>

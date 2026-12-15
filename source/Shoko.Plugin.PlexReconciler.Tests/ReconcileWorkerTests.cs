@@ -43,6 +43,21 @@ public sealed class ReconcileWorkerTests : IDisposable
         public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct) =>
             inner.GetHistoryAsync(section, ct);
 
+        /// <summary>The keys of every probe, in order.</summary>
+        public List<string[]> Probes { get; } = [];
+
+        public Exception? ThrowOnProbe { get; set; }
+
+        public Task<IReadOnlyDictionary<string, int>> GetViewCountsAsync(IReadOnlyCollection<string> ratingKeys, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            lock (Probes)
+                Probes.Add([.. ratingKeys]);
+            if (ThrowOnProbe is { } failure)
+                throw failure;
+            return inner.GetViewCountsAsync(ratingKeys, ct);
+        }
+
         public Task MarkPlayedAsync(string ratingKey, CancellationToken ct) => inner.MarkPlayedAsync(ratingKey, ct);
     }
 
@@ -1262,7 +1277,7 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Fact]
-    public async Task AnItemPlexNeverPlaysIsReCheckedAfter60Then120Then300SecondsAndThenGivenUp()
+    public async Task AnItemPlexNeverPlaysIsReCheckedAfterEachDelayAndThenGivenUp()
     {
         Unplayed(1, "rk1");
         var worker = await StartedTracking();
@@ -1404,6 +1419,166 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         Assert.False(worker.Rechecks.IsPending("rk1"));
         Assert.Single(_h.Shoko.Writes);
+    }
+
+    // ---- the probe before a re-check (P-2 to P-5) ----
+
+    private ReconcileWorker ProbingWorker(TimeProvider? clock = null) => new(_runner, _settings, _log, clock ?? _time, plex: _plex);
+
+    /// <summary>Defers the keys and takes them for their <paramref name="attempt"/>th re-check, as the loop would.</summary>
+    private IReadOnlyList<string> TakenFor(ReconcileWorker worker, int attempt, params string[] keys)
+    {
+        foreach (var key in keys)
+            worker.Rechecks.Defer(key);
+        IReadOnlyList<string> due = [];
+        for (var i = 0; i < attempt; i++)
+        {
+            foreach (var key in due)
+                worker.Rechecks.Miss(key);
+            _time.Advance(RecheckSchedule.Delays[i]);
+            due = worker.Rechecks.TakeDue();
+        }
+        return due;
+    }
+
+    [Fact]
+    public async Task TheProbeMissesAnUnplayedKeyWithoutARun()
+    {
+        Unplayed(1, "100");
+        var worker = ProbingWorker();
+        var due = TakenFor(worker, 1, "100");
+
+        var toRun = await worker.ProbeDueAsync(due, Ct);
+
+        Assert.Empty(toRun);
+        Assert.Equal(["100"], Assert.Single(_plex.Probes));
+        Assert.True(worker.Rechecks.IsPending("100"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt);
+        Assert.Equal(0, _h.Plex.Reads);
+        Assert.Single(_log.Entries, e => e.Level == LogLevel.Debug && e.Message.Contains("(attempt 2/3)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task TheProbeSendsAPlayedKeyAndAKeyPlexDoesNotHaveToTheRun()
+    {
+        Unplayed(1, "100");
+        Unplayed(2, "101");
+        PlexRecordsThePlay("101");
+        var worker = ProbingWorker();
+        var due = TakenFor(worker, 1, "100", "101", "999");
+
+        var toRun = await worker.ProbeDueAsync(due, Ct);
+
+        Assert.Equal(["101", "999"], toRun);
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt); // only the missed 100 waits for the clock
+        Assert.Equal(1, worker.Rechecks.Attempt("101")); // still taken: its run reports back
+        Assert.Equal(1, worker.Rechecks.Attempt("999"));
+    }
+
+    [Fact]
+    public async Task TheLastReCheckIsNeverProbed()
+    {
+        Unplayed(1, "100");
+        var worker = ProbingWorker();
+        var due = TakenFor(worker, RecheckSchedule.Delays.Count, "100");
+
+        var toRun = await worker.ProbeDueAsync(due, Ct);
+
+        Assert.Equal(["100"], toRun);
+        Assert.Empty(_plex.Probes);
+        Assert.Equal(RecheckSchedule.Delays.Count, worker.Rechecks.Attempt("100"));
+    }
+
+    [Fact]
+    public async Task AFailedProbeSendsEveryDueKeyToTheRunAndLogsTheTypeOnly()
+    {
+        Unplayed(1, "100");
+        var worker = ProbingWorker();
+        var due = TakenFor(worker, 1, "100");
+        _plex.ThrowOnProbe = new PlexException("probe failed with plex-token in it");
+
+        var toRun = await worker.ProbeDueAsync(due, Ct);
+
+        Assert.Equal(["100"], toRun);
+        Assert.Equal(1, worker.Rechecks.Attempt("100"));
+        Assert.Null(worker.Rechecks.NextDueAt);
+        var line = Assert.Single(_log.Entries, e => e.Message.Contains("probe", StringComparison.Ordinal));
+        Assert.Equal(LogLevel.Debug, line.Level);
+        Assert.Contains(nameof(PlexException), line.Message);
+        Assert.DoesNotContain("plex-token", line.Message);
+        Assert.Null(line.Exception);
+    }
+
+    [Fact]
+    public async Task AProbeStoppedByShutdownIsCancelledNotSwallowed()
+    {
+        Unplayed(1, "100");
+        var worker = ProbingWorker();
+        var due = TakenFor(worker, 1, "100");
+        using var stopped = new CancellationTokenSource();
+        await stopped.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.ProbeDueAsync(due, stopped.Token));
+    }
+
+    [Fact]
+    public async Task AWorkerWithoutAPlexClientProbesNothing()
+    {
+        var worker = Worker();
+        var due = TakenFor(worker, 1, "100");
+
+        Assert.Equal(["100"], await worker.ProbeDueAsync(due, Ct));
+    }
+
+    // End to end: the trigger run, two probes that cost no run, and the last re-check in full with its gave-up row.
+    [Fact]
+    public async Task AnItemPlexNeverPlaysCostsOneRunForItsThreeReChecksWhenProbed()
+    {
+        Unplayed(1, "100");
+        var clock = new DelayRecordingTime(_time);
+        var worker = ProbingWorker(clock);
+        _h.Plex.OnList = () => _runSources.Enqueue(worker.Status.ActiveSource);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.EffectivePollMinutes is not null);
+
+        worker.Enqueue(new TriggerRequest(["100"], true, RunSources.PlexWebhook));
+        await RunsDone(worker, 1);
+
+        var delays = RecheckSchedule.Delays;
+        for (var i = 0; i < delays.Count; i++)
+        {
+            Assert.Equal(delays[i], await clock.NextDelayAsync());
+            _time.Advance(delays[i]);
+        }
+        await RunsDone(worker, 2);
+
+        Assert.Equal([RunSources.PlexWebhook, RunSources.Recheck], _runSources);
+        Assert.Equal(2, _plex.Probes.Count);
+        Assert.False(worker.Rechecks.IsPending("100"));
+        Assert.Single(_log.Entries, e => e.Message.Contains("gave up", StringComparison.Ordinal) && e.Message.Contains("100", StringComparison.Ordinal));
+        Assert.Contains(Reasons.RecheckGaveUp, File.ReadAllText(worker.LastRun!.ReportPath));
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task AProbedKeyPlexPlayedMeanwhileIsWrittenByItsReCheckRun()
+    {
+        Unplayed(1, "100");
+        var worker = ProbingWorker();
+        _h.Plex.OnList = () => _runSources.Enqueue(worker.Status.ActiveSource);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.EffectivePollMinutes is not null);
+        worker.Enqueue(new TriggerRequest(["100"], true, RunSources.PlexWebhook));
+        await RunsDone(worker, 1);
+
+        PlexRecordsThePlay("100");
+        _time.Advance(RecheckSchedule.Delays[0]);
+        await RunsDone(worker, 2);
+
+        Assert.Equal(1, Assert.Single(_h.Shoko.Writes).FileId);
+        Assert.Equal(["100"], Assert.Single(_plex.Probes));
+        Assert.False(worker.Rechecks.IsPending("100"));
+        await worker.StopAsync(Ct);
     }
 
     // A re-check the queue has no place for must not drop its keys: with polling off nothing else would look again.

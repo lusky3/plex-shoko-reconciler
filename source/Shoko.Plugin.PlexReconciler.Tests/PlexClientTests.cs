@@ -235,6 +235,101 @@ public sealed class PlexClientTests
     }
 
     [Fact]
+    public async Task GetViewCountsAsksForTheNamedItemsInOneRequest()
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse("""
+            {
+              "MediaContainer": {
+                "size": 3,
+                "Metadata": [
+                  { "ratingKey": "100", "viewCount": 2 },
+                  { "ratingKey": 101 },
+                  { "ratingKey": "102", "viewCount": "" }
+                ]
+              }
+            }
+            """));
+
+        var counts = await MakeClient(handler).GetViewCountsAsync(["100", "101", "102", "100", "999"], TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, counts.Count);
+        Assert.Equal(2, counts["100"]);
+        Assert.Equal(0, counts["101"]);
+        Assert.Equal(0, counts["102"]);
+        Assert.False(counts.ContainsKey("999")); // Plex did not return it
+        var req = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Get, req.Method);
+        Assert.Equal("/library/metadata/100,101,102,999", req.Uri.AbsolutePath);
+        Assert.Equal(Token, Header(req, "X-Plex-Token"));
+        Assert.DoesNotContain(Token, req.Uri.ToString());
+    }
+
+    [Fact]
+    public async Task GetViewCountsSplitsManyKeysIntoRequestsOfAtMostFifty()
+    {
+        var handler = new FakeHttpMessageHandler(_ => JsonResponse("""{"MediaContainer": {"size": 0}}"""));
+        var keys = Enumerable.Range(1, 120).Select(n => n.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
+
+        var counts = await MakeClient(handler).GetViewCountsAsync(keys, TestContext.Current.CancellationToken);
+
+        Assert.Empty(counts);
+        Assert.Equal([50, 50, 20], handler.Requests.Select(r => r.Uri.AbsolutePath["/library/metadata/".Length..].Split(',').Length));
+        Assert.Equal(PlexClient.MaxKeysPerViewCountRequest, 50);
+    }
+
+    [Fact]
+    public async Task GetViewCountsWithNoKeysSendsNothing()
+    {
+        var handler = new FakeHttpMessageHandler();
+
+        Assert.Empty(await MakeClient(handler).GetViewCountsAsync([], TestContext.Current.CancellationToken));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("12a")]
+    [InlineData("1/../2")]
+    [InlineData("1,2")]
+    [InlineData("123456789012345678901")]
+    public async Task GetViewCountsRefusesAKeyThatIsNotDigitsBeforeAnyRequest(string key)
+    {
+        var handler = new FakeHttpMessageHandler();
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            MakeClient(handler).GetViewCountsAsync(["100", key], TestContext.Current.CancellationToken));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("""{"MediaContainer": {"Metadata": {"ratingKey": "1"}}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": ["x"]}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": [{"viewCount": 1}]}}""")]
+    [InlineData("""{"MediaContainer": {"Metadata": [{"ratingKey": "1", "viewCount": "abc"}]}}""")]
+    public async Task GetViewCountsMalformedBodyRaisesPlexException(string body)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(body));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).GetViewCountsAsync(["1"], TestContext.Current.CancellationToken));
+
+        Assert.Contains("unexpected body", ex.Message);
+        Assert.DoesNotContain(Token, ex.ToString());
+    }
+
+    [Fact]
+    public async Task GetViewCountsReportsNotFoundAsAPlexException()
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse("{}", HttpStatusCode.NotFound));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).GetViewCountsAsync(["1"], TestContext.Current.CancellationToken));
+
+        Assert.Equal(404, ex.StatusCode);
+    }
+
+    [Fact]
     public async Task ListEpisodesParsesPartsAndUnwatched()
     {
         const string payload = """

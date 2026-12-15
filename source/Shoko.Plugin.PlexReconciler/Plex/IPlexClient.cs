@@ -47,5 +47,11 @@ public interface IPlexClient
 
     Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct = default);
 
+    /// <summary>
+    /// The view count of the named items, read without listing a library. An item Plex does not return is absent
+    /// from the result. Every key must be 1 to 20 digits.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, int>> GetViewCountsAsync(IReadOnlyCollection<string> ratingKeys, CancellationToken ct = default);
+
     Task MarkPlayedAsync(string ratingKey, CancellationToken ct = default);
 }
