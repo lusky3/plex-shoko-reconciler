@@ -15,20 +15,20 @@
   "releases": [
     {
       "version": "0.1.0",
-      "tag": "v0.1.0-rc.6",
+      "tag": "v0.1.0-rc.7",
       "released_at": "2026-12-08T02:43:34.2402917Z",
       "channel": "Dev",
-      "release_notes": "Sixth release candidate. This one comes from a review of the whole plugin, and most of it is fixes.\n\n- Unlinking Plex now also signs the token out at plex.tv, and clears the saved server address so a new account\u0027s token is never sent to the old server. The Status page says whether the sign-out worked or the device needs removing by hand.\n- A run now checks that the Plex server and token have not changed before each \u0022mark played\u0022 call, so marks stay on the server the run read from.\n- Scheduled actions in Shoko now fail when writes failed or watch dates were held back, and stop when cancelled.\n- Last-played dates from Shoko 6.0.0 (server local time, no kind) are read as local time instead of UTC.\n- An admin session that has expired gets the plugin\u0027s own sign-in page, or a \u0022session expired, nothing was saved\u0022 page after a form post.\n- Plain \u0060http\u0060 Plex servers are marked not encrypted, and a remote one can\u0027t be picked. Responses are size-capped, and malformed tokens or addresses are refused.\n- Smaller fixes to report pruning, path matching (Unicode form C), the ledger indexes and the PXAR import.\n- The build now restores from locked NuGet versions, and the repository guardrails are stricter.\n\nNot yet confirmed on a real Shoko server. In particular, a successful plex.tv sign-out has never been tried with a real account.",
+      "release_notes": "Seventh release candidate. It adds syncing for files linked by hand, makes webhooks that arrive early work, and adds \u0022Sync with Plex\u0022 actions inside Shoko.\n\n- **Files linked by hand in Shoko now sync.** They used to be reported only. A Plex play now writes the watch date to Shoko and queues the episode on AniDB as a generic entry, and an episode watched on AniDB marks the Plex item played. A file Shoko already has watched is synced to AniDB at most once a day. If the reconciled Shoko user is not the AniDB user, or Shoko\u0027s own MyList sync is running, nothing is queued and the report says why.\n- **Webhooks that arrive before Plex records the play.** Tautulli\u0027s default \u0022watched\u0022 point for TV is 85%, Plex\u0027s is about 90%, so a webhook can arrive about a minute early. The plugin now checks such an item again after 90 seconds, 2 minutes and 5 minutes. It asks Plex about just that item first, so a check costs a full run only when there is something to write. The Status page shows a notice when this happens. If the items were watched episodes, raise Watched Percent for TV Episodes in Tautulli to 90 or higher.\n- **Multi-episode files are no longer written from an incomplete AniDB list.** Shoko\u0027s MyList cache keeps one row per file, so a file covering several episodes loses rows between Shoko\u0027s daily fetches from AniDB. Such files, and files sharing an episode with one, are now reported as \u0022Snapshot incomplete\u0022 and written after the next full fetch. Run pages show how many MyList rows a run read.\n- **\u0022Sync with Plex\u0022 actions in Shoko.** Admin-only actions on a series, an episode and a file run the normal comparison for just that target. Whether Shoko\u0027s web UI lists them on 6.0.1 has not been confirmed.\n- **Shoko updates.** If a Shoko update changes its MyList sync types in a way this version does not know, the plugin stops queueing hand-linked files on AniDB and says so once in Shoko\u0027s log, instead of passing unknown values through. Watch dates are still written to Shoko.\n- **Smaller fixes.** A webhook no longer loses its later checks when it is queued behind an API-key trigger. A check the queue has no room for counts as missed instead of being dropped. The plugin now has a thumbnail and an icon in Shoko\u0027s repository list.\n\nNo settings change and nothing needs migrating. rc.6 has run on a live server; the changes in this candidate have been tested with automated tests only, so please report anything odd.",
       "is_meta": false,
       "dependencies": [],
       "archives": [
         {
           "runtime": "any",
           "abstraction": "6.0.0",
-          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.6/PlexAniDBReconciler-v0.1.0-rc.6-any.zip",
-          "checksum": "sha256:a8b002d48416aa761186e3c21edd5a5b85e606de8be09e5512e0e83c15f88cf4",
-          "packed_size": 262821,
-          "unpacked_size": 672807
+          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.7/PlexAniDBReconciler-v0.1.0-rc.7-any.zip",
+          "checksum": "sha256:00520a9afb4fcf8d27431f5151033893d0b75824ece939f7e6943718bb0ccb23",
+          "packed_size": 286368,
+          "unpacked_size": 739987
         }
       ]
     }
