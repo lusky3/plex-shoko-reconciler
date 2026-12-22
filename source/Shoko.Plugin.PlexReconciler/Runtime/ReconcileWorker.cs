@@ -746,7 +746,7 @@ public sealed record WorkerStatus(
     /// <summary>The <see cref="LastStatus"/> of a run that found no MyList snapshot.</summary>
     public const string SnapshotUnavailable = "snapshot_unavailable";
 
-    /// <summary>The <see cref="LastStatus"/> of a run that held back its watch dates because a ledger row cannot be read.</summary>
+    /// <summary>The <see cref="LastStatus"/> of a run that held back the Plex owner's watch dates because a ledger row cannot be read.</summary>
     public const string LedgerUnreadable = "ledger_unreadable";
 
     /// <summary>What <see cref="LastStatus"/> starts with after a run that threw; the exception's type name follows.</summary>

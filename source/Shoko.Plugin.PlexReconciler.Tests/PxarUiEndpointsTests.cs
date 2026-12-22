@@ -511,7 +511,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
     [Theory]
     [InlineData(true, "ok", "Nothing to change.")]
-    [InlineData(true, "stale", "The MyList was stale or empty")]
+    [InlineData(true, "stale", "The MyList was stale or empty, so the Plex owner&#39;s watch dates were not written to Shoko.")]
     [InlineData(true, "unavailable", "Nothing was compared: Shoko could not load the AniDB MyList.")]
     [InlineData(false, "ok", "Nothing to change for the items this run covered.")]
     public async Task ARunWithoutRowsSaysWhy(bool full, string snapshot, string expected)
@@ -1426,7 +1426,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
     [Theory]
     [InlineData(SnapshotState.Ok, "MyList at last run: <span class=\"ok\">ok</span>", null)]
-    [InlineData(SnapshotState.Stale, "MyList at last run: <span class=\"warn\">stale</span>", "Stale or empty: watch dates will not be written to Shoko until the MyList is available. Run &#39;Sync MyList&#39; in Shoko.")]
+    [InlineData(SnapshotState.Stale, "MyList at last run: <span class=\"warn\">stale</span>", "Stale or empty: the Plex owner&#39;s watch dates will not be written to Shoko until the MyList is available. Run &#39;Sync MyList&#39; in Shoko.")]
     [InlineData(SnapshotState.Unavailable, "MyList at last run: <span class=\"bad\">unavailable</span>", "Unavailable: Shoko could not load the AniDB MyList. Check Shoko&#39;s AniDB login and ban status.")]
     public async Task TheMyListStateComesFromTheLastRun(SnapshotState state, string expected, string? remedy)
     {

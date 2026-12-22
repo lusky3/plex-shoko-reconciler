@@ -67,8 +67,10 @@ internal sealed class MappedUsers(IPlexClient plex, IShokoUserReader users, ILog
             ct.ThrowIfCancellationRequested();
             known = users.ListUsers();
         }
-        catch (Exception ex) when (!IsCancelled(ex, ct))
+        catch (Exception ex)
         {
+            // Only the run's own stop ends the run; a call that timed out is a failed read like any other.
+            ct.ThrowIfCancellationRequested();
             return new MappedUsersPlan([], pairs.Select(pair => ReadFailed(pair.ToUser(), ex)).ToList());
         }
 
@@ -86,11 +88,14 @@ internal sealed class MappedUsers(IPlexClient plex, IShokoUserReader users, ILog
             {
                 planned.Add(await PlanUserAsync(user, rules, items, matcher, scope, ct).ConfigureAwait(false));
             }
-            catch (Exception ex) when (!IsCancelled(ex, ct))
+            catch (Exception ex)
             {
+                ct.ThrowIfCancellationRequested();
                 leftOut.Add(ReadFailed(user, ex));
             }
         }
+        // The last user's watches are read without the token, so a stop during that read is only seen here.
+        ct.ThrowIfCancellationRequested();
         return new MappedUsersPlan(planned, leftOut);
     }
 
@@ -111,10 +116,6 @@ internal sealed class MappedUsers(IPlexClient plex, IShokoUserReader users, ILog
         var listed = MappedUserPlanner.Plan(user, items, history, matcher, watches, rules.R2bPolicy).Where(scope.Lists).ToList();
         return new UserPlan(user, listed, history);
     }
-
-    /// <summary>Only the run's own stop ends the run; a call that timed out is a failed read like any other.</summary>
-    private static bool IsCancelled(Exception ex, CancellationToken ct) =>
-        ex is OperationCanceledException && ct.IsCancellationRequested;
 
     private LeftOutUser ReadFailed(SyncUser user, Exception ex) => LeaveOut(user, Reasons.UserReadFailed, ex.GetType().Name);
 

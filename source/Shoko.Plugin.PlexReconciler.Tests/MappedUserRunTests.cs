@@ -488,6 +488,46 @@ public sealed class MappedUserRunTests : IDisposable
         Assert.Empty(Warnings());
     }
 
+    [Theory]
+    [InlineData("shoko read")]
+    [InlineData("plex failure")]
+    public async Task ARunCancelledOnTheLastUserEndsAsCancelled(string during)
+    {
+        PartnerAndKidPlayed();
+        using var cts = new CancellationTokenSource();
+        if (during == "shoko read") // the read has no token and succeeds
+            _h.Shoko.OnReadWatches = user => { if (user == 3) cts.Cancel(); };
+        else
+            _h.Plex.OnAccountRead = account =>
+            {
+                if (account != 30)
+                    return;
+                cts.Cancel();
+                throw new PlexException("history failed");
+            };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _h.Run(ct: cts.Token));
+
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Empty(_h.Shoko.UserWrites);
+        Assert.Empty(Warnings());
+    }
+
+    [Fact]
+    public async Task AStaleMyListHoldsBackOnlyTheOwnersWatchDates()
+    {
+        _h.NewWatch(play: OwnerPlay);
+        _h.MapUser();
+        _h.AddUserPlay("rk1", PartnerPlay);
+        _h.Shoko.Fresh = false;
+
+        var result = await _h.Run();
+
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Equal([(2, 1, Ts(PartnerPlay))], _h.Shoko.UserWrites);
+        Assert.Equal([("R4", "reported", "stale_snapshot", ""), ("R2", "applied", "new_watch", "")], Rows(result));
+    }
+
     // ---- scope and dry run -----------------------------------------------------------------------------------
 
     [Fact]

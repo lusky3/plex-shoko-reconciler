@@ -250,9 +250,13 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShok
         return ThrowOnListUsers is { } failure ? throw failure : new ShokoUserList([.. Users], OwnerId);
     }
 
+    /// <summary>Runs at the start of every read of a user's watches, with the Shoko user id.</summary>
+    public Action<int>? OnReadWatches { get; set; }
+
     public ShokoUserWatches ReadWatches(int shokoUserId)
     {
         UserReads++;
+        OnReadWatches?.Invoke(shokoUserId);
         if (FailForUser.Contains(shokoUserId))
             throw new ShokoException("Shoko's watch data could not be read");
         return new ShokoUserWatches(

@@ -154,7 +154,7 @@ public static class PxarHtmlRenderer
     /// <summary>What a run with no rows means: a clean library is not the same as a run that could not compare.</summary>
     private static string NothingToShow(string? snapshot, bool full) =>
         snapshot == SnapshotState.Unavailable.Value() ? "Nothing was compared: Shoko could not load the AniDB MyList."
-        : snapshot == SnapshotState.Stale.Value() ? "Nothing to change. The MyList was stale or empty, so watch dates from Plex were not written to Shoko."
+        : snapshot == SnapshotState.Stale.Value() ? "Nothing to change. The MyList was stale or empty, so the Plex owner's watch dates were not written to Shoko."
         : full ? "Nothing to change."
         : "Nothing to change for the items this run covered.";
 
@@ -556,7 +556,7 @@ public static class PxarHtmlRenderer
             : Markup.Text("not known yet (no run has finished since Shoko started)");
         var html = $"<p>MyList at last run: {shown.Html}</p>";
         if (state == SnapshotState.Stale.Value())
-            html += $"<p>{E("Stale or empty: watch dates will not be written to Shoko until the MyList is available. Run 'Sync MyList' in Shoko.")}</p>";
+            html += $"<p>{E("Stale or empty: the Plex owner's watch dates will not be written to Shoko until the MyList is available. Run 'Sync MyList' in Shoko.")}</p>";
         if (state == SnapshotState.Unavailable.Value())
         {
             html += $"<p>{E("Unavailable: Shoko could not load the AniDB MyList. Check Shoko's AniDB login and ban status.")}</p>";
