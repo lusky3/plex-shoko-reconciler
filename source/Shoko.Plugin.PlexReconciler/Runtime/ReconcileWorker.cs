@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Shoko.Abstractions.Core.Exceptions;
@@ -97,20 +98,52 @@ public sealed class ReconcileWorker(
     internal void CompleteQueue() => _queue.Close(discardWaiting: false, PublishQueueLength);
 
     /// <summary>
-    /// Keys a webhook or token trigger named that Plex had not played yet, waiting for a re-check. In memory only:
-    /// after a restart a later run (the poll, if on) is the safety net.
+    /// Keys a webhook or token trigger named that the Plex owner had not played yet, waiting for a re-check. In memory
+    /// only: after a restart a later run (the poll, if on) is the safety net. <see cref="RechecksFor"/> has those of a
+    /// mapped account.
     /// </summary>
-    internal RecheckSchedule Rechecks { get; } = new(clock ?? TimeProvider.System);
+    internal RecheckSchedule Rechecks => _ownerRechecks.Schedule;
 
-    /// <summary>Completed (and replaced) whenever <see cref="Rechecks"/> may have an earlier due time.</summary>
+    /// <summary>The keys that wait for a play of this Plex account; <c>null</c> is the owner.</summary>
+    internal RecheckSchedule RechecksFor(long? account) => StateFor(account).Schedule;
+
+    /// <summary>One account's waiting keys.</summary>
+    private sealed class AccountRechecks(long? account, TimeProvider clock)
+    {
+        /// <summary>1 once a refused key was logged, until a key is added again: a full schedule logs one line, not one per key.</summary>
+        public int RefusalLogged;
+
+        /// <summary>The Plex account; <c>null</c> is the owner.</summary>
+        public long? Account => account;
+
+        public RecheckSchedule Schedule { get; } = new(clock);
+
+        /// <summary>What a log line adds after the item: nothing for the owner, the id (never the name) for any other account.</summary>
+        public string LogSuffix { get; } = account is { } id ? FormattableString.Invariant($" for Plex account {id}") : "";
+    }
+
+    private readonly AccountRechecks _ownerRechecks = new(null, clock ?? TimeProvider.System);
+
+    /// <summary>
+    /// The mapped accounts' waiting keys, by account id. An account is added when a request first names it and stays:
+    /// an empty schedule has no due time, so it never wakes the loop, and removing one could lose a key that a run is
+    /// just adding to it.
+    /// </summary>
+    private readonly ConcurrentDictionary<long, AccountRechecks> _userRechecks = new();
+
+    private AccountRechecks StateFor(long? account) =>
+        account is { } id ? _userRechecks.GetOrAdd(id, key => new AccountRechecks(key, _clock)) : _ownerRechecks;
+
+    /// <summary>The earliest time a waiting key of any account is due; <c>null</c> when none waits for the clock.</summary>
+    private DateTimeOffset? NextRecheckDueAt() =>
+        _userRechecks.Values.Append(_ownerRechecks).Min(state => state.Schedule.NextDueAt);
+
+    /// <summary>Completed (and replaced) whenever a schedule may have an earlier due time.</summary>
     private TaskCompletionSource _recheckWake = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    /// <summary>1 once a refused key was logged, until a key is added again: a full schedule logs one line, not one per key.</summary>
-    private int _refusalLogged;
 
     /// <summary>
     /// The scope a queued request runs with. A re-check carries the attempt number of each of its keys that still
-    /// waits; every other request carries none.
+    /// waits; every other request carries none. A full run is about no account in particular.
     /// </summary>
     internal RunScope ScopeFor(TriggerRequest request)
     {
@@ -118,14 +151,15 @@ public sealed class ReconcileWorker(
             return RunScope.Full;
         var keys = new HashSet<string>(request.RatingKeys!, StringComparer.Ordinal);
         if (request.Source != RunSources.Recheck)
-            return new RunScope(RatingKeys: keys);
+            return new RunScope(RatingKeys: keys, PlexAccountId: request.PlexAccountId);
+        var schedule = RechecksFor(request.PlexAccountId);
         var attempts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var key in keys)
         {
-            if (Rechecks.Attempt(key) is { } attempt and > 0)
+            if (schedule.Attempt(key) is { } attempt and > 0)
                 attempts[key] = attempt;
         }
-        return new RunScope(RatingKeys: keys, RecheckAttempts: attempts);
+        return new RunScope(RatingKeys: keys, RecheckAttempts: attempts, PlexAccountId: request.PlexAccountId);
     }
 
     /// <summary>Takes the next queued request without running it (test seam for an unstarted worker).</summary>
@@ -167,9 +201,10 @@ public sealed class ReconcileWorker(
     }
 
     /// <summary>
-    /// Waits until the earliest re-check is due, then queues one apply run with the source
+    /// Waits until the earliest re-check of any account is due, then queues one apply run per account with the source
     /// <see cref="RunSources.Recheck"/> for every key due by then that <see cref="ProbeDueAsync"/> does not settle. It takes its turn in the normal queue and writes
     /// through the same path as any run. Cancelling <paramref name="ct"/> ends the wait without an exception.
+    /// The probe asks for the owner's view count, so a mapped account's keys skip it.
     /// </summary>
     private async Task RecheckAsync(CancellationToken ct)
     {
@@ -177,14 +212,20 @@ public sealed class ReconcileWorker(
         {
             while (!ct.IsCancellationRequested)
             {
-                // Read before the schedule: a change after this point completes it, so no wake-up is missed.
+                // Read before the schedules: a change after this point completes it, so no wake-up is missed.
                 var wake = Volatile.Read(ref _recheckWake).Task;
+                // Before the owner's, whose probe can take as long as Plex lets it.
+                foreach (var state in _userRechecks.Values)
+                {
+                    if (state.Schedule.TakeDue() is { Count: > 0 } dueForUser)
+                        EnqueueRecheck(dueForUser, state.Account);
+                }
                 if (Rechecks.TakeDue() is { Count: > 0 } due
                     && await ProbeDueAsync(due, ct).ConfigureAwait(false) is { Count: > 0 } toRun)
                 {
                     EnqueueRecheck(toRun);
                 }
-                if (Rechecks.NextDueAt is not { } next)
+                if (NextRecheckDueAt() is not { } next)
                 {
                     await wake.WaitAsync(ct).ConfigureAwait(false);
                     continue;
@@ -209,7 +250,7 @@ public sealed class ReconcileWorker(
     }
 
     /// <summary>
-    /// Asks Plex for just the due keys before a re-check run, which is a full plan pass. A key Plex still shows with a
+    /// Asks Plex for just the owner's due keys before a re-check run, which is a full plan pass. A key Plex still shows with a
     /// view count of 0 counts as a miss here, with no run and no report row. The keys returned get the run: one Plex
     /// has played, one Plex did not return, and every key on its last re-check, which is never probed so that its
     /// <c>recheck_gave_up</c> row is still reported. A probe that fails changes nothing: every due key gets its run.
@@ -240,7 +281,7 @@ public sealed class ReconcileWorker(
 
         var unplayed = probed.Where(key => counts.TryGetValue(key, out var views) && views == 0).ToHashSet(StringComparer.Ordinal);
         foreach (var key in unplayed)
-            Missed(key);
+            Missed(_ownerRechecks, key);
         return unplayed.Count == 0 ? due : [.. due.Where(key => !unplayed.Contains(key))];
     }
 
@@ -254,20 +295,24 @@ public sealed class ReconcileWorker(
     /// Queues the due keys' re-check. When the queue has no place for it, the re-check counts as a miss, like one
     /// that saw nothing: each key keeps its later checks, or is given up after its last.
     /// </summary>
-    internal void EnqueueRecheck(IReadOnlyList<string> due)
+    /// <param name="account">The Plex account the keys wait for; <c>null</c> is the owner.</param>
+    internal void EnqueueRecheck(IReadOnlyList<string> due, long? account = null)
     {
-        if (TryEnqueue(new TriggerRequest(due, true, RunSources.Recheck)) != EnqueueOutcome.Rejected)
+        if (TryEnqueue(new TriggerRequest(due, true, RunSources.Recheck, account)) != EnqueueOutcome.Rejected)
             return;
-        logger.LogWarning("the queue refused the re-check of {Count} item(s); it counts as a missed check", due.Count);
+        var state = StateFor(account);
+        logger.LogWarning("the queue refused the re-check of {Count} item(s){Account}; it counts as a missed check", due.Count, state.LogSuffix);
         foreach (var key in due)
-            Missed(key);
+            Missed(state, key);
     }
 
     /// <summary>
-    /// Feeds a finished apply run into <see cref="Rechecks"/>; <paramref name="result"/> is <c>null</c> when the run
-    /// threw. A requested key the run found played, or with an action, no longer waits. An unplayed key from a
+    /// Feeds a finished apply run into the schedules; <paramref name="result"/> is <c>null</c> when the run threw. A
+    /// scoped run changes only the schedule of the account it was asked about. A mapped account left out of the run was
+    /// not looked at, so for its keys the run saw nothing. One that is no longer paired has nobody to write for, so
+    /// its keys no longer wait. A requested key the run found played, or with an action, no longer waits. An unplayed key from a
     /// <c>trigger_token</c> or <c>plex_webhook</c> trigger starts waiting; one from a re-check continues its attempts.
-    /// A full run passes the waiting keys and resolves those it found played. A dry run changes nothing: its
+    /// A full run passes the waiting keys of every account and resolves those it found played. A dry run changes nothing: its
     /// re-check would write.
     /// </summary>
     private void TrackRechecks(bool apply, RunScope scope, string? source, RunResult? result)
@@ -276,33 +321,53 @@ public sealed class ReconcileWorker(
             return;
         var role = RecheckSchedule.RoleOf(apply, scope, source);
         var recheck = role == RecheckRole.Recheck;
-        if (result is null || result.Snapshot == SnapshotState.Unavailable)
+        if (result is null || result.Snapshot == SnapshotState.Unavailable || scope.PlexAccountId is { } asked && LeftOut(result, asked))
         {
             // The run saw nothing: a re-check used one of its attempts, a first trigger starts nothing.
             if (recheck && scope.RatingKeys is { } taken)
             {
+                var state = StateFor(scope.PlexAccountId);
                 foreach (var key in taken)
-                    Missed(key);
+                    Missed(state, key);
                 WakeRechecks();
             }
             return;
         }
 
-        if ((scope.RatingKeys ?? scope.PendingRechecks) is not { } requested)
-            return;
-        var first = role == RecheckRole.First;
-        var unplayed = result.UnplayedRequested.ToHashSet(StringComparer.Ordinal);
-        foreach (var key in requested)
+        if (scope.RatingKeys is { } requested)
         {
-            if (!unplayed.Contains(key))
-                Rechecks.Resolve(key);
-            else if (recheck)
-                Missed(key);
-            else if (first)
-                Deferred(key);
+            Track(scope.PlexAccountId, requested);
         }
-        WakeRechecks();
+        else
+        {
+            if (scope.PendingRechecks is { } pending)
+                Track(null, pending);
+            foreach (var (account, waiting) in scope.UserPendingRechecks ?? new Dictionary<long, IReadOnlySet<string>>())
+            {
+                if (!LeftOut(result, account))
+                    Track(account, waiting);
+            }
+        }
+
+        void Track(long? account, IReadOnlySet<string> keys)
+        {
+            var state = StateFor(account);
+            var unplayed = (account is { } id ? result.UserUnplayed.GetValueOrDefault(id, []) : result.UnplayedRequested)
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var key in keys)
+            {
+                if (!unplayed.Contains(key))
+                    state.Schedule.Resolve(key);
+                else if (recheck)
+                    Missed(state, key);
+                else if (role == RecheckRole.First)
+                    Deferred(state, key);
+            }
+            WakeRechecks();
+        }
     }
+
+    private static bool LeftOut(RunResult result, long account) => result.LeftOutUsers.Any(left => left.User.PlexAccountId == account);
 
     /// <summary>
     /// A re-check that was skipped before it started (settings missing or unreadable) uses one attempt, like one that
@@ -313,47 +378,52 @@ public sealed class ReconcileWorker(
     {
         if (request.Source != RunSources.Recheck || request.RatingKeys is not { Count: > 0 } keys)
             return;
+        var state = StateFor(request.PlexAccountId);
         foreach (var key in keys)
-            Missed(key);
+            Missed(state, key);
         WakeRechecks();
     }
 
-    private void Deferred(string key)
+    private void Deferred(AccountRechecks state, string key)
     {
-        switch (Rechecks.Defer(key))
+        switch (state.Schedule.Defer(key))
         {
             case RecheckOutcome.Pending:
-                Interlocked.Exchange(ref _refusalLogged, 0);
+                Interlocked.Exchange(ref state.RefusalLogged, 0);
                 logger.LogDebug(
-                    "deferred: item {RatingKey} not played in Plex yet (attempt 1/{Max}); checked again in {Seconds} s",
+                    "deferred: item {RatingKey}{Account} not played in Plex yet (attempt 1/{Max}); checked again in {Seconds} s",
                     key,
+                    state.LogSuffix,
                     RecheckSchedule.Delays.Count,
                     (int)RecheckSchedule.Delays[0].TotalSeconds);
                 break;
-            case RecheckOutcome.Refused when Interlocked.Exchange(ref _refusalLogged, 1) == 0:
+            case RecheckOutcome.Refused when Interlocked.Exchange(ref state.RefusalLogged, 1) == 0:
                 logger.LogWarning(
-                    "{Max} items already wait for a re-check, so rating key {RatingKey} and any further one is left to a later run (the poll, if on) until fewer wait",
+                    "{Max} items already wait for a re-check{Account}, so rating key {RatingKey} and any further one is left to a later run (the poll, if on) until fewer wait",
                     RecheckSchedule.MaxPending,
+                    state.LogSuffix,
                     key);
                 break;
         }
     }
 
-    private void Missed(string key)
+    private void Missed(AccountRechecks state, string key)
     {
-        var outcome = Rechecks.Miss(key);
+        var outcome = state.Schedule.Miss(key);
         if (outcome == RecheckOutcome.GaveUp)
         {
             logger.LogInformation(
-                "gave up: item {RatingKey} still not played after {Attempts} checks; a later run (the poll, if on) picks up a later play",
+                "gave up: item {RatingKey}{Account} still not played after {Attempts} checks; a later run (the poll, if on) picks up a later play",
                 key,
+                state.LogSuffix,
                 RecheckSchedule.Delays.Count);
         }
-        else if (outcome == RecheckOutcome.Pending && Rechecks.Attempt(key) is { } done)
+        else if (outcome == RecheckOutcome.Pending && state.Schedule.Attempt(key) is { } done)
         {
             logger.LogDebug(
-                "deferred: item {RatingKey} not played in Plex yet (attempt {Attempt}/{Max})",
+                "deferred: item {RatingKey}{Account} not played in Plex yet (attempt {Attempt}/{Max})",
                 key,
+                state.LogSuffix,
                 done + 1,
                 RecheckSchedule.Delays.Count);
         }
@@ -590,6 +660,17 @@ public sealed class ReconcileWorker(
     public Task<RunResult> RunScopedAsync(IReadOnlySet<int> eids, string source, CancellationToken ct) =>
         RunAndRecordAsync(apply: true, new RunScope(Eids: eids), source, ct);
 
+    /// <summary>The scope with every account's waiting keys; unchanged when none wait.</summary>
+    private RunScope WithPendingRechecks(RunScope scope)
+    {
+        if (Rechecks.Count > 0)
+            scope = scope with { PendingRechecks = Waiting(Rechecks) };
+        var users = _userRechecks.Where(u => u.Value.Schedule.Count > 0).ToDictionary(u => u.Key, u => Waiting(u.Value.Schedule));
+        return users.Count > 0 ? scope with { UserPendingRechecks = users } : scope;
+
+        static IReadOnlySet<string> Waiting(RecheckSchedule schedule) => new HashSet<string>(schedule.PendingKeys(), StringComparer.Ordinal);
+    }
+
     /// <param name="logNotReady">Whether a not-ready run logs here; the queue's retry loop logs its own line instead.</param>
     private async Task<RunResult> RunAndRecordCoreAsync(bool apply, RunScope scope, string? source, bool logNotReady, CancellationToken ct)
     {
@@ -598,8 +679,8 @@ public sealed class ReconcileWorker(
         try
         {
             // An unfiltered full apply run also tells which waiting keys Plex has played meanwhile.
-            if (apply && scope is { RatingKeys: null, Rules: null, FileId: null, Eids: null } && Rechecks.Count > 0)
-                scope = scope with { PendingRechecks = new HashSet<string>(Rechecks.PendingKeys(), StringComparer.Ordinal) };
+            if (apply && scope is { RatingKeys: null, Rules: null, FileId: null, Eids: null })
+                scope = WithPendingRechecks(scope);
             Update(s => s with { RunStartedAt = _clock.GetUtcNow(), ActiveApply = apply, ActiveSource = source });
             RunResult result;
             try

@@ -41,7 +41,9 @@ internal sealed class TriggerQueue
     /// scoped request of the same mode while that stays within <see cref="MaxRatingKeysPerRequest"/>; otherwise it
     /// takes one of <see cref="MaxScopedRequests"/> places or is rejected. Requests are merged only when
     /// their sources mean the same for re-checks (<see cref="RecheckGroup"/>): a merged request runs under the waiting
-    /// one's source, and the worker decides by it whether an unplayed item starts or continues a re-check. A closed queue rejects everything.
+    /// one's source, and the worker decides by it whether an unplayed item starts or continues a re-check. For the same
+    /// reason both must name the same Plex account: a run looks for the missing plays of one account only. A closed
+    /// queue rejects everything.
     /// </summary>
     internal EnqueueOutcome TryEnqueue(TriggerRequest request, Action<int> lengthChanged)
     {
@@ -75,8 +77,11 @@ internal sealed class TriggerQueue
         for (var i = 0; i < _pending.Count; i++)
         {
             var waiting = _pending[i];
-            if (IsFullRun(waiting) || waiting.Apply != request.Apply || RecheckGroup(waiting) != RecheckGroup(request))
+            if (IsFullRun(waiting) || waiting.Apply != request.Apply || RecheckGroup(waiting) != RecheckGroup(request)
+                || waiting.PlexAccountId != request.PlexAccountId)
+            {
                 continue;
+            }
             var merged = waiting.RatingKeys!.Union(keys, StringComparer.Ordinal).ToList();
             if (merged.Count > MaxRatingKeysPerRequest)
                 continue;

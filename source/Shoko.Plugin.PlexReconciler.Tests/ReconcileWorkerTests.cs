@@ -1690,6 +1690,298 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Single(_log.Entries, e => e.Message.Contains("wait for a re-check", StringComparison.Ordinal));
     }
 
+    // ---- re-checks per account -----------------------------------------------------------------------------------
+
+    private const string UserPlay = "2026-03-01T11:59:00+00:00";
+
+    private static TriggerRequest Webhook(long? account, params string[] keys) => new(keys, true, RunSources.PlexWebhook, account);
+
+    /// <summary>Runs a webhook for the account, then takes the key for its first re-check, as the loop would.</summary>
+    private async Task<ReconcileWorker> WithTakenKeyFor(long account)
+    {
+        var worker = Worker();
+        await worker.RunOneAsync(Webhook(account, "rk1"), Ct);
+        _time.Advance(RecheckSchedule.Delays[0]);
+        Assert.Equal(["rk1"], worker.RechecksFor(account).TakeDue());
+        return worker;
+    }
+
+    private static TriggerRequest RecheckOf(long account) => new(["rk1"], true, RunSources.Recheck, account);
+
+    [Fact]
+    public async Task AMappedAccountsItemWaitsForThatAccountAndIsWrittenByItsReCheck()
+    {
+        _h.NewWatch(); // the owner has played it, which says nothing about account 20
+        _h.MapUser();
+        var worker = await StartedTracking();
+
+        worker.Enqueue(Webhook(20, "rk1"));
+        await RunsDone(worker, 1);
+        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.RechecksFor(20).NextDueAt);
+        Assert.Equal(0, worker.Rechecks.Count);
+        Assert.Same(worker.Rechecks, worker.RechecksFor(null));
+
+        _h.AddUserPlay("rk1", UserPlay);
+        _time.Advance(RecheckSchedule.Delays[0]);
+        await RunsDone(worker, 2);
+
+        Assert.Equal([RunSources.PlexWebhook, RunSources.Recheck], _runSources);
+        Assert.Equal([(2, 1, Ts(UserPlay))], _h.Shoko.UserWrites);
+        Assert.Equal(0, worker.RechecksFor(20).Count);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task AnItemAMappedAccountNeverPlaysIsReCheckedAfterEachDelayAndThenGivenUp()
+    {
+        _h.NewWatch();
+        _h.MapUser();
+        var worker = await StartedTracking();
+        worker.Enqueue(Webhook(20, "rk1"));
+        await RunsDone(worker, 1);
+
+        var at = Start;
+        for (var i = 0; i < RecheckSchedule.Delays.Count; i++)
+        {
+            at += RecheckSchedule.Delays[i];
+            Assert.Equal(at, worker.RechecksFor(20).NextDueAt);
+            _time.Advance(RecheckSchedule.Delays[i]);
+            await RunsDone(worker, i + 2);
+            Assert.Equal(at, worker.LastRunAt);
+        }
+
+        Assert.Equal(0, worker.RechecksFor(20).Count);
+        var row = Assert.Single(Rows(worker.LastRun!), r => r["reason"] == Reasons.RecheckGaveUp);
+        Assert.Equal(("rk1", "partner"), (row["rating_key"], row["user"]));
+        Assert.Single(_log.Entries, e => e.Message.Contains("gave up: item rk1 for Plex account 20", StringComparison.Ordinal));
+        Assert.DoesNotContain(_log.Entries, e => e.Message.Contains("partner", StringComparison.Ordinal));
+        _time.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(4, _runSources.Count);
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task OneItemCanWaitForTheOwnerAndAMappedAccountAndResolvingOneLeavesTheOther()
+    {
+        Unplayed(1, "rk1");
+        _h.MapUser();
+        var worker = Worker();
+        await worker.RunOneAsync(Webhook(null, "rk1"), Ct);
+        await worker.RunOneAsync(Webhook(20, "rk1"), Ct);
+        Assert.Equal((1, 1), (worker.Rechecks.Count, worker.RechecksFor(20).Count));
+
+        _h.AddUserPlay("rk1", UserPlay);
+        await worker.RunOneAsync(Webhook(20, "rk1"), Ct);
+        Assert.Equal((1, 0), (worker.Rechecks.Count, worker.RechecksFor(20).Count));
+
+        _h.Plex.AccountHistory.Clear();
+        await worker.RunOneAsync(Webhook(20, "rk1"), Ct);
+        PlexRecordsThePlay("rk1");
+        await worker.RunOneAsync(Webhook(null, "rk1"), Ct);
+        Assert.Equal((0, 1), (worker.Rechecks.Count, worker.RechecksFor(20).Count));
+    }
+
+    [Fact]
+    public async Task AnItemDueForTheOwnerAndAMappedAccountAtOnceQueuesARunForEach()
+    {
+        Unplayed(1, "rk1");
+        _h.MapUser();
+        var worker = await StartedTracking();
+        worker.Enqueue(Webhook(null, "rk1"));
+        worker.Enqueue(Webhook(20, "rk1"));
+        await RunsDone(worker, 2);
+        Assert.Equal((1, 1), (worker.Rechecks.Count, worker.RechecksFor(20).Count));
+
+        _time.Advance(RecheckSchedule.Delays[0]);
+        await RunsDone(worker, 4);
+
+        Assert.Equal((1, 1), (worker.Rechecks.Attempt("rk1"), worker.RechecksFor(20).Attempt("rk1")));
+        var next = _time.GetUtcNow() + RecheckSchedule.Delays[1];
+        Assert.Equal((next, next), (worker.Rechecks.NextDueAt, worker.RechecksFor(20).NextDueAt));
+        await worker.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task TheLoopWaitsForTheEarliestDueTimeOfAllAccounts()
+    {
+        Unplayed(1, "rk1");
+        _h.MapUser();
+        _h.MapUser(30, "kid", 3);
+        var worker = await StartedTracking();
+        worker.Enqueue(Webhook(20, "rk1"));
+        await RunsDone(worker, 1);
+        _time.Advance(TimeSpan.FromSeconds(30));
+        worker.Enqueue(Webhook(30, "rk1"));
+        await RunsDone(worker, 2);
+
+        _time.Advance(TimeSpan.FromSeconds(60)); // account 20 is due, account 30 is not
+        await RunsDone(worker, 3);
+        Assert.Equal((1, 0), (worker.RechecksFor(20).Attempt("rk1"), worker.RechecksFor(30).Attempt("rk1")));
+
+        _time.Advance(TimeSpan.FromSeconds(30));
+        await RunsDone(worker, 4);
+        Assert.Equal((1, 1), (worker.RechecksFor(20).Attempt("rk1"), worker.RechecksFor(30).Attempt("rk1")));
+        await worker.StopAsync(Ct);
+    }
+
+    [Theory]
+    [InlineData("left out")]
+    [InlineData("run failed")]
+    [InlineData("no snapshot")]
+    [InlineData("not configured")]
+    public async Task AReCheckThatDidNotSeeTheMappedAccountUsesOneAttempt(string why)
+    {
+        Unplayed(1, "rk1");
+        _h.MapUser();
+        var worker = await WithTakenKeyFor(20);
+        if (why == "left out")
+            _h.Plex.FailForAccount.Add(20);
+        else if (why == "run failed")
+            _plex.Throw = new PlexException("boom");
+        else if (why == "no snapshot")
+            _h.Shoko.Unavailable = true;
+        else
+            _h.Config.PlexToken = "";
+
+        await worker.RunOneAsync(RecheckOf(20), Ct);
+
+        Assert.Equal(1, worker.RechecksFor(20).Attempt("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.RechecksFor(20).NextDueAt);
+        Assert.Equal(0, worker.Rechecks.Count);
+    }
+
+    [Fact]
+    public async Task ACancelledReCheckLeavesAMappedAccountsKeyTakenLikeTheOwners()
+    {
+        Unplayed(1, "rk1");
+        _h.MapUser();
+        var worker = await WithTakenKeyFor(20);
+        using var stopped = new CancellationTokenSource();
+        _h.Plex.OnAccountRead = _ => stopped.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.RunOneAsync(RecheckOf(20), stopped.Token));
+
+        Assert.Equal(1, worker.RechecksFor(20).Attempt("rk1"));
+        Assert.Null(worker.RechecksFor(20).NextDueAt);
+    }
+
+    [Fact]
+    public async Task AFirstTriggerWhoseAccountIsLeftOutStartsNothing()
+    {
+        Unplayed(1, "rk1");
+        _h.MapUser();
+        _h.Plex.FailForAccount.Add(20);
+        var worker = Worker();
+
+        await worker.RunOneAsync(Webhook(20, "rk1"), Ct);
+
+        Assert.Equal((0, 0), (worker.Rechecks.Count, worker.RechecksFor(20).Count));
+    }
+
+    [Fact]
+    public async Task AFullRunChangesNothingForALeftOutAccountAndResolvesAPlayedKeyOfAnother()
+    {
+        Unplayed(1, "rk1");
+        Unplayed(2, "rk2");
+        _h.MapUser();
+        _h.MapUser(30, "kid", 3);
+        var worker = Worker();
+        await worker.RunOneAsync(Webhook(20, "rk1", "rk2"), Ct);
+        await worker.RunOneAsync(Webhook(30, "rk1", "rk2"), Ct);
+        _h.AddUserPlay("rk1", UserPlay);
+        _h.AddUserPlay("rk1", UserPlay, 30);
+        _h.Plex.FailForAccount.Add(20);
+
+        await worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+
+        Assert.Equal(["rk1", "rk2"], worker.RechecksFor(20).PendingKeys().Order());
+        Assert.Equal(["rk2"], worker.RechecksFor(30).PendingKeys());
+        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.RechecksFor(20).NextDueAt);
+
+        _h.Plex.FailForAccount.Clear();
+        await worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+
+        Assert.Equal(["rk2"], worker.RechecksFor(20).PendingKeys());
+        Assert.Contains((2, 1, Ts(UserPlay)), _h.Shoko.UserWrites);
+    }
+
+    [Fact]
+    public async Task ADueKeyOfAMappedAccountIsNeverProbed()
+    {
+        Unplayed(1, "100");
+        _h.MapUser();
+        var worker = ProbingWorker();
+        _h.Plex.OnList = () => _runSources.Enqueue(worker.Status.ActiveSource);
+        await worker.StartAsync(Ct);
+        await Until(worker, s => s.EffectivePollMinutes is not null);
+        worker.Enqueue(Webhook(20, "100"));
+        await RunsDone(worker, 1);
+
+        _time.Advance(RecheckSchedule.Delays[0]);
+        await RunsDone(worker, 2);
+
+        Assert.Empty(_plex.Probes);
+        await worker.StopAsync(Ct);
+    }
+
+    [Theory]
+    [InlineData(RunSources.Recheck)]
+    [InlineData(RunSources.Poll)]
+    public async Task AWaitingKeyWhosePairWasRemovedIsDroppedAfterItsNextRun(string source)
+    {
+        Unplayed(1, "rk1");
+        _h.MapUser();
+        var worker = await WithTakenKeyFor(20);
+        _h.Rules.UserMappings.Clear();
+
+        await worker.RunOneAsync(source == RunSources.Recheck ? RecheckOf(20) : new TriggerRequest(null, true, source), Ct);
+
+        Assert.Equal(0, worker.RechecksFor(20).Count);
+        Assert.Null(worker.RechecksFor(20).NextDueAt);
+    }
+
+    [Fact]
+    public void AMappedAccountsReCheckCarriesItsOwnAttemptsAndAccount()
+    {
+        var worker = Worker();
+        worker.Rechecks.Defer("rk1");
+        worker.RechecksFor(20).Defer("rk1");
+        _time.Advance(RecheckSchedule.Delays[0]);
+
+        worker.EnqueueRecheck(worker.RechecksFor(20).TakeDue(), 20);
+
+        var request = Dequeue(worker);
+        Assert.Equal((RunSources.Recheck, 20L), (request.Source, request.PlexAccountId));
+        var scope = worker.ScopeFor(request);
+        Assert.Equal(20L, scope.PlexAccountId);
+        Assert.Equal(new Dictionary<string, int> { ["rk1"] = 1 }, scope.RecheckAttempts);
+        Assert.Empty(worker.ScopeFor(new TriggerRequest(["rk1"], true, RunSources.Recheck)).RecheckAttempts!);
+        Assert.Same(RunScope.Full, worker.ScopeFor(new TriggerRequest(null, true, RunSources.Poll, 20)));
+    }
+
+    [Fact]
+    public async Task EachAccountHasItsOwnLimitOfWaitingKeysAndItsOwnLogLine()
+    {
+        Unplayed(1, "rk1");
+        _h.MapUser();
+        var worker = Worker();
+        for (var i = 0; i < RecheckSchedule.MaxPending; i++)
+        {
+            worker.Rechecks.Defer($"k{i}");
+            worker.RechecksFor(20).Defer($"k{i}");
+        }
+
+        for (var i = 0; i < 2; i++)
+        {
+            await worker.RunOneAsync(Webhook(null, "rk1"), Ct);
+            await worker.RunOneAsync(Webhook(20, "rk1"), Ct);
+        }
+
+        var refused = _log.Entries.Where(e => e.Message.Contains("wait for a re-check", StringComparison.Ordinal)).Select(e => e.Message).ToList();
+        Assert.Equal(2, refused.Count);
+        Assert.Single(refused, m => m.Contains("Plex account 20", StringComparison.Ordinal));
+    }
+
     /// <summary>Record equality compares the key lists by reference; this compares their contents.</summary>
     private sealed class TriggerRequestComparer : IEqualityComparer<TriggerRequest>
     {

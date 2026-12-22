@@ -24,13 +24,24 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// listed and executed (<c>null</c>: all). A report-only row with no episode ids is not listed under this scope. An
 /// empty set matches nothing. It combines with the other conditions; all of them must hold.
 /// </param>
+/// <param name="PlexAccountId">
+/// With <paramref name="RatingKeys"/> only: the mapped Plex account whose play was announced (<c>null</c>: the owner).
+/// It says whose missing plays the run reports, in <see cref="RunResult.UserUnplayed"/> or
+/// <see cref="RunResult.UnplayedRequested"/>. The run plans every user all the same.
+/// </param>
+/// <param name="UserPendingRechecks">
+/// The same as <paramref name="PendingRechecks"/> for mapped users, by Plex account id. The run returns those it still
+/// finds unplayed in <see cref="RunResult.UserUnplayed"/>.
+/// </param>
 public sealed record RunScope(
     IReadOnlySet<Rule>? Rules = null,
     int? FileId = null,
     IReadOnlySet<string>? RatingKeys = null,
     IReadOnlyDictionary<string, int>? RecheckAttempts = null,
     IReadOnlySet<string>? PendingRechecks = null,
-    IReadOnlySet<int>? Eids = null)
+    IReadOnlySet<int>? Eids = null,
+    long? PlexAccountId = null,
+    IReadOnlyDictionary<long, IReadOnlySet<string>>? UserPendingRechecks = null)
 {
     public static readonly RunScope Full = new();
 
@@ -70,9 +81,18 @@ public sealed record RunResult(
     /// The requested rating keys (<see cref="RunScope.RatingKeys"/>, or on a full run
     /// <see cref="RunScope.PendingRechecks"/>) that Plex has with a view count of 0 and no history play, and for
     /// which the run listed no action, in ordinal order. This is about the Plex owner: a mapped user's plays and
-    /// actions do not count. Empty when the run read no snapshot.
+    /// actions do not count. Empty when the run read no snapshot, or was asked about a mapped user
+    /// (<see cref="RunScope.PlexAccountId"/>).
     /// </summary>
     public IReadOnlyList<string> UnplayedRequested { get; init; } = [];
+
+    /// <summary>
+    /// The same for mapped users, by Plex account id: the keys the run was asked about for that account
+    /// (<see cref="RunScope.PlexAccountId"/> or <see cref="RunScope.UserPendingRechecks"/>) that Plex has, but that
+    /// account has not played. An account with none is not in it, nor is one the run did not plan: see
+    /// <see cref="LeftOutUsers"/>.
+    /// </summary>
+    public IReadOnlyDictionary<long, IReadOnlyList<string>> UserUnplayed { get; init; } = new Dictionary<long, IReadOnlyList<string>>();
 
     /// <summary>
     /// The mapped users left out of the run, in the order of the settings. Empty when the run read no snapshot, because
@@ -90,4 +110,8 @@ public sealed record RunResult(
 /// <summary>A request to run, from the poll timer, a Shoko event, a Plex webhook, Tautulli or the web UI.</summary>
 /// <param name="RatingKeys"><c>null</c> or empty: a full run; otherwise scoped to these Plex items.</param>
 /// <param name="Source">A <see cref="RunSources"/> value.</param>
-public sealed record TriggerRequest(IReadOnlyList<string>? RatingKeys, bool Apply, string Source);
+/// <param name="PlexAccountId">
+/// The mapped Plex account whose play is announced or re-checked (<c>null</c>: the owner). It only steers the
+/// re-check, and a full run ignores it.
+/// </param>
+public sealed record TriggerRequest(IReadOnlyList<string>? RatingKeys, bool Apply, string Source, long? PlexAccountId = null);
