@@ -99,7 +99,7 @@ public static partial class PxarStyle
         button.danger:hover{background:var(--bad-hover);color:var(--on-accent)}
 
         form{display:inline-block;margin:.25rem 0}
-        .panel form{display:block}
+        .panel form,form:has(>.scroll){display:block}
         td>input{width:100%;box-sizing:border-box}
         form[method=get]{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.75rem 1rem;margin:.9rem 0}
         label{display:inline-flex;flex-direction:column;gap:.25rem;font-size:.8rem;color:var(--muted)}

@@ -14,8 +14,8 @@ public sealed record ShokoUserList(IReadOnlyList<ShokoUserInfo> Users, int? Owne
 /// </summary>
 internal static class UserMappingCheck
 {
-    // Plex's account id 1 is the server's owner, who is synced without a pair.
-    private const long MinPlexAccountId = 2;
+    /// <summary>The smallest id that can be paired: 1 is the server's owner, who is synced without a pair.</summary>
+    public const long MinPlexAccountId = 2;
 
     /// <summary>
     /// The check against Shoko's users. It runs when the admin saves and again in each run, not in

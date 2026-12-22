@@ -216,6 +216,7 @@ public sealed class PxarUiPartsTests
             PxarUiEndpoints.Notice(new QueryCollection(new Dictionary<string, StringValues> { [key] = value }));
 
         Assert.Equal("Dry run queued.", For("queued", "dry"));
+        Assert.StartsWith("Users saved.", For("saved", "users"));
         Assert.Null(For("queued", "DRY"));
         Assert.Null(For("queued", "<script>"));
         Assert.Null(For("unlinked", "true"));

@@ -107,6 +107,12 @@ public sealed record StatusView
     /// <summary><c>null</c>: the first admin user.</summary>
     public required int? ShokoUserId { get; init; }
 
+    /// <summary>How many Plex accounts are paired with a Shoko user, besides the owner.</summary>
+    public int MappedUsers { get; init; }
+
+    /// <summary>The paired accounts the last run left out: the account name (untrusted) and the reason's wire value.</summary>
+    public IReadOnlyList<(string Name, string Reason)> LeftOutUsers { get; init; } = [];
+
     /// <summary>Scheme and host of this request, for the addresses to paste into Plex and Tautulli.</summary>
     public required string BaseUrl { get; init; }
 

@@ -76,6 +76,9 @@ public static class PxarUiEndpoints
 
         post.MapPost("/rules", SaveRulesAsync);
 
+        ui.MapGet("/users", UsersPage.ShowAsync);
+        post.MapPost("/users", UsersPage.SaveAsync);
+
         ui.MapGet("/webhook-token", WebhookTokenConfirm);
         post.MapPost("/webhook-token", GenerateWebhookToken);
 
@@ -127,9 +130,9 @@ public static class PxarUiEndpoints
     private static IResult Html(int status, string html) =>
         Results.Content(html, "text/html; charset=utf-8", Encoding.UTF8, status);
 
-    private static IResult Page(string html) => Html(StatusCodes.Status200OK, html);
+    internal static IResult Page(string html) => Html(StatusCodes.Status200OK, html);
 
-    private static IResult BadRequest(string message, NavPage section = NavPage.Status, params Markup[] actions) =>
+    internal static IResult BadRequest(string message, NavPage section = NavPage.Status, params Markup[] actions) =>
         Html(StatusCodes.Status400BadRequest, PxarHtmlRenderer.Message("Bad request", message, section, actions));
 
     private static IResult NotFound(string what, NavPage section) =>
@@ -137,7 +140,7 @@ public static class PxarUiEndpoints
 
     private static IResult BadGateway(string html) => Html(StatusCodes.Status502BadGateway, html);
 
-    private static IResult SeeOther(string location) => new SeeOtherResult(location);
+    internal static IResult SeeOther(string location) => new SeeOtherResult(location);
 
     private sealed class SeeOtherResult(string location) : IResult
     {
@@ -155,7 +158,7 @@ public static class PxarUiEndpoints
     /// "the libraries". Nothing was saved in either case. The log names the failure by its type alone, as the JSON
     /// routes do: the text of a save failure may quote stored values.
     /// </summary>
-    private static IResult SaveFailed(Exception ex, string what, ILogger logger, params Markup[] actions)
+    internal static IResult SaveFailed(Exception ex, string what, ILogger logger, params Markup[] actions)
     {
         if (ex is ConfigurationValidationException)
             return BadRequest($"Shoko refused {what}: {ex.Message}", NavPage.Status, actions);
@@ -195,6 +198,7 @@ public static class PxarUiEndpoints
                 : query["unlinked"] == UnlinkedNothingStored ? "No Plex token was stored. The server address was removed. Library choices are kept for linking again."
                 : query["saved"] == "libraries" ? "Libraries saved."
                 : query["saved"] == "rules" ? "Rules saved."
+                : query["saved"] == "users" ? "Users saved. The first apply run also saves the past plays of a newly paired account, so do a dry run first."
                 : null,
         };
 
@@ -209,6 +213,23 @@ public static class PxarUiEndpoints
             : newest.Counts.GetValueOrDefault(Domain.Status.Failed.Value()) > 0 ? WorkerStatus.Failed
             : WorkerStatus.Ok;
         return new LastRunView(PxarHtmlRenderer.RunStarted(newest.RunId), status, newest.RunId, newest.Counts, newest.Meta.Snapshot, FromHistory: true);
+    }
+
+    /// <summary>
+    /// The paired accounts the run shown as the last one left out. A report read from disk names them by their rows,
+    /// and lists two accounts of the same name once.
+    /// </summary>
+    private static List<(string Name, string Reason)> LeftOutUsers(WorkerStatus s, LastRunView last, ReportReader reports)
+    {
+        if (!last.FromHistory)
+            return [.. (s.LastRun?.LeftOutUsers ?? []).Select(left => (SyncUser.Label(left.User.PlexAccountId, left.User.Name), left.Reason))];
+        var users = last.RunId is { } runId ? reports.Summary(runId)?.ReasonUsers : null;
+        return
+        [
+            .. from reason in new[] { Reasons.UserMappingInvalid, Reasons.UserReadFailed }
+               from name in users?.GetValueOrDefault((Rule.R4.ToString(), reason)) ?? []
+               select (name, reason),
+        ];
     }
 
     private static IResult Status(
@@ -239,6 +260,8 @@ public static class PxarUiEndpoints
             NewWebhookToken = newWebhookToken,
             PathMapEntries = rules.PathMap?.Count ?? 0,
             ShokoUserId = config.ShokoUserId,
+            MappedUsers = UsersPage.Stored(rules).Count,
+            LeftOutUsers = LeftOutUsers(s, last, reports),
             BaseUrl = request.Scheme + "://" + request.Host.Value,
             LoopRunning = s.LoopRunning,
             RunStartedAt = s.RunStartedAt,
@@ -489,9 +512,8 @@ public static class PxarUiEndpoints
         {
             try
             {
-                // A file edited by hand can hold no list at all, null entries or one account twice.
-                return (settings.Rules.UserMappings ?? [])
-                    .Where(pair => pair is not null)
+                // A file edited by hand can hold one account twice.
+                return UsersPage.Stored(settings.Rules)
                     .DistinctBy(pair => pair.PlexAccountId)
                     .ToDictionary(pair => pair.PlexAccountId, pair => pair.PlexAccountName);
             }
@@ -594,7 +616,7 @@ public static class PxarUiEndpoints
             ? PxarHtmlRenderer.PlexTokenRejected()
             : PxarHtmlRenderer.PlexTvUnavailable(RetryLink("/pxar/link/servers", "Try again")));
 
-    private static IResult PlexServerFailure(PlexException ex, string plexUrl) => BadGateway(ex.Kind switch
+    internal static IResult PlexServerFailure(PlexException ex, string plexUrl) => BadGateway(ex.Kind switch
     {
         PlexFailureKind.TokenRejected => PxarHtmlRenderer.PlexTokenRejected(),
         PlexFailureKind.Redirect => PxarHtmlRenderer.PlexServerRedirects(plexUrl),
@@ -618,7 +640,7 @@ public static class PxarUiEndpoints
         }
     }
 
-    private static async Task<IFormCollection?> TryReadFormAsync(HttpRequest request, CancellationToken ct)
+    internal static async Task<IFormCollection?> TryReadFormAsync(HttpRequest request, CancellationToken ct)
     {
         if (!request.HasFormContentType)
             return null;
@@ -685,14 +707,15 @@ public static class PxarUiEndpoints
         return SeeOther("/pxar/link/sections");
     }
 
-    private static bool CanPickLibraries(PlexReconcilerConfig config) =>
+    /// <summary>Whether a token and a server address are stored.</summary>
+    internal static bool CanAskPlexServer(PlexReconcilerConfig config) =>
         !string.IsNullOrEmpty(config.PlexToken) && !string.IsNullOrEmpty(config.PlexUrl);
 
     private static async Task<IResult> LinkLibrariesAsync(
         [FromServices] IReconcileSettings settings, [FromServices] IPlexClient plex, CancellationToken ct)
     {
         var config = settings.Current;
-        if (!CanPickLibraries(config))
+        if (!CanAskPlexServer(config))
             return SeeOther("/pxar");
         try
         {
@@ -727,7 +750,7 @@ public static class PxarUiEndpoints
         [FromServices] ILogger<ReconcileWorker> logger, CancellationToken ct)
     {
         var config = settings.Current;
-        if (!CanPickLibraries(config))
+        if (!CanAskPlexServer(config))
             return SeeOther("/pxar");
         if (await TryReadFormAsync(request, ct) is not { } form)
             return BadRequest("Form body required.");

@@ -12,6 +12,7 @@ using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
+using Shoko.Plugin.PlexReconciler.Shoko;
 using Shoko.Plugin.PlexReconciler.Storage;
 using Shoko.Plugin.PlexReconciler.Web;
 
@@ -44,9 +45,12 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
-        public Task<IReadOnlyList<PlexAccount>> GetAccountsAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<PlexAccount>> GetAccountsAsync(CancellationToken ct = default) =>
+            Throw is { } failure
+                ? throw failure
+                : Task.FromResult<IReadOnlyList<PlexAccount>>([new PlexAccount(1, "owner"), new PlexAccount(20, "partner")]);
 
-        public Task<bool> HasPlaysAsync(long accountId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<bool> HasPlaysAsync(long accountId, CancellationToken ct = default) => Task.FromResult(true);
 
         public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetAccountHistoryAsync(int section, long accountId, CancellationToken ct = default) =>
             throw new NotSupportedException();
@@ -133,6 +137,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 services.AddSingleton<IPlexOAuthClient>(_oauth);
                 services.AddSingleton<IPlexClient>(_plex);
                 services.AddSingleton<IPlexServerProbe>(_probe);
+                services.AddSingleton<IShokoUserReader>(_h.Shoko);
                 services.AddSingleton<PlexLinkService>();
                 services.AddSingleton(_worker);
                 services.AddSingleton(_ledger);
@@ -673,6 +678,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 "GET /pxar/runs/{runId}/csv",
                 "GET /pxar/session",
                 "GET /pxar/session.js",
+                "GET /pxar/users",
                 "GET /pxar/webhook-token",
                 "POST /pxar/auth/plex/poll",
                 "POST /pxar/auth/plex/start",
@@ -686,6 +692,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 "POST /pxar/run",
                 "POST /pxar/session",
                 "POST /pxar/trigger",
+                "POST /pxar/users",
                 "POST /pxar/webhook-token",
                 "POST /pxar/webhook/plex",
             },
@@ -730,7 +737,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var reports = Directory.Exists(_h.ReportsPath) ? Directory.GetFiles(_h.ReportsPath).Length : 0;
         return string.Join(
             '|',
-            _config.PlexToken, _config.PlexUrl, string.Join(',', _rules.PlexSections), _rules.R2bPolicy, string.Join(',', _rules.PathMap), _config.PlexClientIdentifier,
+            _config.PlexToken, _config.PlexUrl, string.Join(',', _rules.PlexSections), _rules.R2bPolicy, string.Join(',', _rules.PathMap), string.Join(',', _rules.UserMappings), _config.PlexClientIdentifier,
             _config.WebhookToken, _config.PollMinutes, _config.MaxWrites,
             _worker.Status.QueuedRequests, _worker.Status.LastStatus, _worker.Status.RunStartedAt,
             _oauth.StartedWith.Count, _oauth.Polled.Count, link.Pending?.PinId, link.IsLinked,
@@ -773,6 +780,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [InlineData("/pxar/runs/" + RunA)]
     [InlineData("/pxar/reported")]
     [InlineData("/pxar/ledger")]
+    [InlineData("/pxar/users")]
     [InlineData("/pxar/link/pending")]
     [InlineData("/pxar/link/servers")]
     [InlineData("/pxar/link/sections")]
@@ -799,7 +807,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var urls = new[]
         {
             "/pxar", "/pxar/run/apply", "/pxar/runs", $"/pxar/runs/{RunA}", "/pxar/reported", "/pxar/ledger",
-            "/pxar/link/pending", "/pxar/link/servers", "/pxar/link/sections", "/pxar/link/unlink",
+            "/pxar/link/pending", "/pxar/link/servers", "/pxar/link/sections", "/pxar/link/unlink", "/pxar/users",
         };
         foreach (var url in urls)
         {
@@ -824,6 +832,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [InlineData("/pxar/runs/" + RunA)]
     [InlineData("/pxar/reported")]
     [InlineData("/pxar/ledger")]
+    [InlineData("/pxar/users")]
     public async Task EveryPageHasLandmarksATitleAndAHeading(string url)
     {
         Publish(RunA, true, "ok");
@@ -1175,7 +1184,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
             var refusal = pattern == "/pxar/webhook/plex" ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden;
             foreach (var (header, value) in new[] { ("Origin", "http://evil.example"), ("Referer", "http://evil.example/page"), ("Sec-Fetch-Site", "cross-site") })
             {
-                var crossSite = new HttpRequestMessage(HttpMethod.Post, UrlOf(pattern)) { Content = Form(("pin", "99"), ("uri", "http://plex:32400"), ("section", "7")) };
+                var crossSite = new HttpRequestMessage(HttpMethod.Post, UrlOf(pattern)) { Content = Form(("pin", "99"), ("uri", "http://plex:32400"), ("section", "7"), ("user_20", "2")) };
                 crossSite.Headers.Add(TestAuthHandler.Header, "admin");
                 crossSite.Headers.Add(header, value);
                 var response = await _client.SendAsync(crossSite, Ct);
