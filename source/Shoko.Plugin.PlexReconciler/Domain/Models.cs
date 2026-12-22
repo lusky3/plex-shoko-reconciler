@@ -174,6 +174,21 @@ public static class Wire
         _ => throw new ArgumentOutOfRangeException(nameof(state), state, null),
     };
 
+    /// <summary>
+    /// The ledger <c>kind</c> of a mapped user's file watch. It differs from the owner's, so queries that select the
+    /// owner's rows by kind, including those of rc.7 after a downgrade, never take such a row for the owner's watch.
+    /// </summary>
+    public const string UserSetWatched = "set_user_file_watched";
+
+    /// <summary>The <c>kind</c> the ledger stores for a write.</summary>
+    /// <exception cref="ArgumentException">A mapped user's action is anything but a file watch.</exception>
+    public static string LedgerKind(this ReconcileAction action) => action switch
+    {
+        { User: null } => action.Kind.Value(),
+        { Kind: ActionKind.SetFileWatched } => UserSetWatched,
+        _ => throw new ArgumentException($"a mapped user's ledger row can only be a file watch, not {action.Kind}", nameof(action)),
+    };
+
     public static string Value(this ActionKind kind) => kind switch
     {
         ActionKind.MarkPlexPlayed => "mark_plex_played",
@@ -182,6 +197,12 @@ public static class Wire
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
     };
 }
+
+/// <summary>A Plex account other than the owner's, paired with a Shoko user.</summary>
+/// <param name="PlexAccountId">The server's Plex account id.</param>
+/// <param name="Name">Display only: the Plex account name (untrusted text, personal data, never logged).</param>
+/// <param name="ShokoUserId">The Shoko user this account's plays are saved for.</param>
+public sealed record SyncUser(long PlexAccountId, string Name, int ShokoUserId);
 
 /// <summary>One planned action of a run.</summary>
 /// <param name="DependsOnFileId">
@@ -205,6 +226,7 @@ public static class Wire
 /// file, else the first path of the Plex item.
 /// </param>
 /// <param name="ManualLink">SETs only: the file is a manual link with no AniDB file id, so AniDB gets an episode entry.</param>
+/// <param name="User">The mapped user the action is for; <c>null</c> for the owner.</param>
 public sealed record ReconcileAction(
     ActionKind Kind,
     Rule Rule,
@@ -222,7 +244,8 @@ public sealed record ReconcileAction(
     EquatableArray<string> SourceRatingKeys = default,
     string? Title = null,
     string? Path = null,
-    bool ManualLink = false);
+    bool ManualLink = false,
+    SyncUser? User = null);
 
 /// <summary>A watch the reconciler wrote (or is about to write) that the MyList snapshot may not show yet.</summary>
 public sealed record PendingWatch(int FileId, int? Fid, EquatableArray<int> Eids, DateTimeOffset When);
