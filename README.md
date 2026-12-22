@@ -71,7 +71,7 @@ Syncing paired users has not been tried on a live Plex and Shoko server yet. The
 
 1. Make sure the person has a Shoko user of their own.
 2. On the Status page, follow "Pair users". The link is there once Plex is linked and a server is chosen.
-3. If you want to look before anything is written, first turn off what starts apply runs by itself: polling (needs a Shoko restart), "Run when Shoko marks a file watched", and the webhook in Plex or Tautulli. Otherwise an apply run can start before your dry run.
+3. If you want to look before anything is written, first turn off what starts apply runs by itself: polling, "Run when Shoko marks a file watched", and the webhook in Plex or Tautulli. Then restart Shoko: the polling change only applies after a restart, and re-checks that are already waiting can still start an apply run until then. Otherwise an apply run can start before your dry run.
 4. Choose a Shoko user for each Plex account you want to sync and press "Save users". "not synced" removes a pair.
 5. Do a dry run and read the rows with the person's name in the User column. The first apply run after pairing also writes the person's past plays, not only new ones.
 
@@ -89,7 +89,7 @@ About the Users page (`/pxar/users`):
 
 - Accounts that have not played anything are not shown, and neither are accounts without a name. The page says how many have no name. An account that is already paired is always shown.
 - Shoko's AniDB user and the Shoko user of the Plex owner can't be chosen, because another person's watches would then count as the owner's. A Shoko user can be paired only once.
-- If the pairs were changed since you opened the page, for example in another tab, your save is refused and nothing changes. Open the page again and repeat your changes.
+- If the pairs were changed since you opened the page, for example in another tab, your save is refused and nothing changes. Open the page again and repeat your changes. Sending the same form twice, for example with a double click, is fine.
 - A pair is marked "left out" when its Shoko user no longer exists, or is now the owner's or Shoko's AniDB user. Runs skip it. Choose another Shoko user for it or set it to "not synced": until then, nothing else on the page can be saved either.
 - When Plex or Shoko's user list can't be read, the page shows the saved pairs but you can't change them.
 - Unlinking Plex and linking again keeps the pairs, and so does choosing another server. The other server may use different account ids, so check the page after you choose one.
@@ -103,6 +103,9 @@ Limits you may run into:
 - If you change the Plex URL while a run is reading from Plex, the run can combine the episodes of one server with the plays of another, and a paired user can get wrong watches in Shoko. The same can happen to the owner's watches. Change it while no run is active.
 - When Plex is slow, the re-check of a paired user's play can wait a few minutes behind the owner's (see [Webhook timing](#webhook-timing)).
 - If two files in Shoko have the same AniDB file id and one of them is watched, a play of the other is skipped and gets no row in the report. This also applies to the owner.
+- If a paired person marks an episode as unwatched in Shoko, Shoko keeps its play count. The plugin still sees the file as watched, so a later Plex play of the same file writes nothing and gets no row in the report.
+- If a paired person watches another file of the same episode in Shoko while a run is writing, an older Plex play can replace the date Shoko shows for the episode. The dates of the files stay right.
+- Don't make a paired Shoko user Shoko's AniDB user later. The plugin then leaves the pair out, but Shoko's own MyList sync can send the watches stored for that person to AniDB.
 
 If you go back to `0.1.0-rc.7`, paired users are no longer synced. That version does not take their ledger rows for the owner's, and the watches already saved stay in Shoko. It drops the pairs when it saves the libraries, the path map or the re-watch rule, so check the Users page after you upgrade again.
 
