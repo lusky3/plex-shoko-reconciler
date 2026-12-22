@@ -1,6 +1,6 @@
 # Multi-user mapping: other Plex users to their own Shoko users
 
-Status: draft, waiting for approval. No code is written until it is approved.
+Status: approved on 2026-12-22. Not implemented yet.
 
 ## Intent
 
