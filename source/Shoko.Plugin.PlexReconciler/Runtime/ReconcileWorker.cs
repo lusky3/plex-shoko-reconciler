@@ -82,7 +82,7 @@ public sealed class ReconcileWorker(
     /// <summary>
     /// Queues a run. A full run is coalesced into a waiting full run of the same mode (apply or dry run), so a burst of
     /// Shoko events costs one run and a full run always fits. A scoped request is merged into a waiting scoped request
-    /// of the same mode while that stays within <see cref="MaxRatingKeysPerRequest"/>; otherwise it takes one of
+    /// of the same mode and Plex account while that stays within <see cref="MaxRatingKeysPerRequest"/>; otherwise it takes one of
     /// <see cref="MaxQueuedScopedRequests"/> places or is rejected.
     /// </summary>
     public EnqueueOutcome TryEnqueue(TriggerRequest request)

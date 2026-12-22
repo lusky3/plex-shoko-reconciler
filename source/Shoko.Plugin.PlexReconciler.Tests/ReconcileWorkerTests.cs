@@ -1617,6 +1617,28 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Fact]
+    public void AReCheckTheQueueRefusesIsMissedOnTheScheduleOfItsAccount()
+    {
+        var worker = Worker();
+        worker.Rechecks.Defer("rk1");
+        worker.RechecksFor(20).Defer("rk1");
+        _time.Advance(RecheckSchedule.Delays[0]);
+        var due = worker.RechecksFor(20).TakeDue();
+        var size = ReconcileWorker.MaxRatingKeysPerRequest;
+        for (var i = 0; i < ReconcileWorker.MaxQueuedScopedRequests; i++)
+            Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(Keys(i * size, size), true, "t")));
+
+        worker.EnqueueRecheck(due, 20);
+
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.RechecksFor(20).NextDueAt);
+        // The owner's check of the same key was not taken, so it is still the first one and still due.
+        Assert.Equal(_time.GetUtcNow(), worker.Rechecks.NextDueAt);
+        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
+        Assert.Equal(1, worker.Rechecks.Attempt("rk1"));
+        Assert.Single(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("refused the re-check of 1 item(s) for Plex account 20", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void AReCheckRunCarriesEachKeysAttemptAndOtherRunsCarryNone()
     {
         var worker = Worker();
@@ -1989,8 +2011,9 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         public bool Equals(TriggerRequest? x, TriggerRequest? y) =>
             x is not null && y is not null && x.Apply == y.Apply && x.Source == y.Source
+            && x.PlexAccountId == y.PlexAccountId
             && (x.RatingKeys ?? []).SequenceEqual(y.RatingKeys ?? []);
 
-        public int GetHashCode(TriggerRequest obj) => HashCode.Combine(obj.Apply, obj.Source);
+        public int GetHashCode(TriggerRequest obj) => HashCode.Combine(obj.Apply, obj.Source, obj.PlexAccountId);
     }
 }
