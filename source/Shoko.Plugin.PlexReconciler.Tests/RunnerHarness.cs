@@ -76,6 +76,14 @@ internal sealed class FakePlex : IPlexClient
     public List<PlexItem> Items { get; } = [];
     public Dictionary<string, List<DateTimeOffset>> History { get; } = [];
     public List<string> Scrobbles { get; } = [];
+    public List<PlexAccount> Accounts { get; } = [];
+    public Dictionary<(long Account, string Key), List<DateTimeOffset>> AccountHistory { get; } = [];
+
+    /// <summary>Accounts whose history read throws.</summary>
+    public HashSet<long> FailForAccount { get; } = [];
+
+    /// <summary>The account of every account history read, in order.</summary>
+    public List<long> AccountReads { get; } = [];
     public HashSet<string> FailFor { get; } = [];
     public Dictionary<string, Exception> ThrowFor { get; } = [];
     public Action<string>? OnScrobble { get; set; }
@@ -106,6 +114,23 @@ internal sealed class FakePlex : IPlexClient
         var inSection = Items.Where(i => i.Section == section).Select(i => i.RatingKey).ToHashSet();
         return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>>(
             History.Where(kv => inSection.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => (IReadOnlyList<DateTimeOffset>)kv.Value));
+    }
+
+    public Task<IReadOnlyList<PlexAccount>> GetAccountsAsync(CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<PlexAccount>>(Accounts);
+
+    public Task<bool> HasPlaysAsync(long accountId, CancellationToken ct) =>
+        Task.FromResult(AccountHistory.Any(kv => kv.Key.Account == accountId && kv.Value.Count > 0));
+
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetAccountHistoryAsync(int section, long accountId, CancellationToken ct)
+    {
+        AccountReads.Add(accountId);
+        if (FailForAccount.Contains(accountId))
+            throw new PlexException("history failed");
+        var inSection = Items.Where(i => i.Section == section).Select(i => i.RatingKey).ToHashSet();
+        return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>>(
+            AccountHistory.Where(kv => kv.Key.Account == accountId && inSection.Contains(kv.Key.Key))
+                .ToDictionary(kv => kv.Key.Key, kv => (IReadOnlyList<DateTimeOffset>)kv.Value));
     }
 
     public Task<IReadOnlyDictionary<string, int>> GetViewCountsAsync(IReadOnlyCollection<string> ratingKeys, CancellationToken ct) =>

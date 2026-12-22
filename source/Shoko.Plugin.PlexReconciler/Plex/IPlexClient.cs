@@ -4,6 +4,9 @@ namespace Shoko.Plugin.PlexReconciler.Plex;
 
 public sealed record PlexSection(int Key, string Title, string Type);
 
+/// <summary>An account of the Plex server. <see cref="Name"/> is untrusted text and may be empty.</summary>
+public sealed record PlexAccount(long Id, string Name);
+
 /// <summary>What went wrong with a Plex request, for callers that explain it to an admin.</summary>
 public enum PlexFailureKind
 {
@@ -46,6 +49,18 @@ public interface IPlexClient
     Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct = default);
 
     Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct = default);
+
+    Task<IReadOnlyList<PlexAccount>> GetAccountsAsync(CancellationToken ct = default);
+
+    /// <summary>Whether the server holds at least one play of the account, asked with a request for one history row.</summary>
+    Task<bool> HasPlaysAsync(long accountId, CancellationToken ct = default);
+
+    /// <summary>
+    /// The plays of one account in one library, grouped by rating key and sorted. A row that names another account
+    /// fails the read, so that nobody's plays are taken for another person's.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetAccountHistoryAsync(
+        int section, long accountId, CancellationToken ct = default);
 
     /// <summary>
     /// The view count of the named items, read without listing a library. An item Plex does not return is absent

@@ -43,6 +43,13 @@ public sealed class ReconcileWorkerTests : IDisposable
         public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct) =>
             inner.GetHistoryAsync(section, ct);
 
+        public Task<IReadOnlyList<PlexAccount>> GetAccountsAsync(CancellationToken ct) => inner.GetAccountsAsync(ct);
+
+        public Task<bool> HasPlaysAsync(long accountId, CancellationToken ct) => inner.HasPlaysAsync(accountId, ct);
+
+        public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetAccountHistoryAsync(int section, long accountId, CancellationToken ct) =>
+            inner.GetAccountHistoryAsync(section, accountId, ct);
+
         /// <summary>The keys of every probe, in order.</summary>
         public List<string[]> Probes { get; } = [];
 

@@ -13,7 +13,7 @@ public sealed record PlexConnection(string BaseUrl, string Token, string ClientI
 }
 
 /// <summary>
-/// Plex Media Server HTTP client: library sections, paged episode watch state, owner play history, and scrobble writes.
+/// Plex Media Server HTTP client: library sections, paged episode watch state, accounts, play history per account, and scrobble writes.
 /// Error messages name the backend, method, and host-less path, never the token or raw response payload.
 /// </summary>
 public sealed class PlexClient : IPlexClient
@@ -198,10 +198,58 @@ public sealed class PlexClient : IPlexClient
         return counts;
     }
 
-    public async Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct = default)
+    private const string HistoryPath = "/status/sessions/history/all";
+
+    public async Task<IReadOnlyList<PlexAccount>> GetAccountsAsync(CancellationToken ct = default)
     {
-        const string path = "/status/sessions/history/all";
-        var query = $"librarySectionID={section.ToString(CultureInfo.InvariantCulture)}&accountID={OwnerAccountId.ToString(CultureInfo.InvariantCulture)}";
+        const string path = "/accounts";
+        using var doc = await SendAsync(path, query: null, extraHeaders: null, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
+        try
+        {
+            var container = GetMediaContainer(doc.RootElement);
+            if (!container.TryGetProperty("Account", out var list) || list.ValueKind == JsonValueKind.Null)
+                return [];
+            if (list.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("Account is not an array");
+
+            var accounts = new List<PlexAccount>();
+            foreach (var entry in list.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("Account entry is not an object");
+                if (!entry.TryGetProperty("id", out var idEl))
+                    throw new InvalidDataException("Missing account id");
+                accounts.Add(new PlexAccount(ParseInt64(idEl), OptionalText(entry, "name") ?? string.Empty));
+            }
+
+            return accounts;
+        }
+        catch (Exception ex) when (IsMalformedBody(ex))
+        {
+            throw BadBody(path, ex);
+        }
+    }
+
+    public async Task<bool> HasPlaysAsync(long accountId, CancellationToken ct = default)
+    {
+        var query = $"accountID={accountId.ToString(CultureInfo.InvariantCulture)}";
+        using var doc = await SendAsync(HistoryPath, query, PagingHeaders(0, 1), _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
+        return ParsePage(HistoryPath, doc).Items.Count > 0;
+    }
+
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct = default) =>
+        ReadHistoryAsync(section, OwnerAccountId, checkAccount: false, ct);
+
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetAccountHistoryAsync(
+        int section, long accountId, CancellationToken ct = default) =>
+        ReadHistoryAsync(section, accountId, checkAccount: true, ct);
+
+    /// <param name="checkAccount">Fail the read on a row that names another account than the one asked for.</param>
+    private async Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> ReadHistoryAsync(
+        int section, long accountId, bool checkAccount, CancellationToken ct)
+    {
+        const string path = HistoryPath;
+        var query = $"librarySectionID={section.ToString(CultureInfo.InvariantCulture)}&accountID={accountId.ToString(CultureInfo.InvariantCulture)}";
         var raw = await PagedAsync(path, query, HistorySignature, ct).ConfigureAwait(false);
         var grouped = new Dictionary<string, List<DateTimeOffset>>(StringComparer.Ordinal);
         try
@@ -210,6 +258,12 @@ public sealed class PlexClient : IPlexClient
             {
                 if (entry.ValueKind != JsonValueKind.Object)
                     throw new InvalidDataException("History entry is not an object");
+
+                if (checkAccount && entry.TryGetProperty("accountID", out var accountEl)
+                    && accountEl.ValueKind != JsonValueKind.Null && ParseInt64(accountEl) != accountId)
+                {
+                    throw new PlexException($"Plex GET {path} returned a play of another account");
+                }
 
                 if (!entry.TryGetProperty("ratingKey", out var rkEl) || rkEl.ValueKind == JsonValueKind.Null)
                     continue;
@@ -260,13 +314,7 @@ public sealed class PlexClient : IPlexClient
 
         for (var page = 0; page < _maxPages; page++)
         {
-            var pagingHeaders = new KeyValuePair<string, string>[]
-            {
-                new("X-Plex-Container-Start", start.ToString(CultureInfo.InvariantCulture)),
-                new("X-Plex-Container-Size", _pageSize.ToString(CultureInfo.InvariantCulture)),
-            };
-
-            using var doc = await SendAsync(path, query, pagingHeaders, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
+            using var doc = await SendAsync(path, query, PagingHeaders(start, _pageSize), _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
             var (items, total) = ParsePage(path, doc);
             if (items.Count == 0)
                 return output;
@@ -291,6 +339,12 @@ public sealed class PlexClient : IPlexClient
 
         throw new PlexException($"Plex GET {path} pagination exceeded {_maxPages.ToString(CultureInfo.InvariantCulture)} pages");
     }
+
+    private static KeyValuePair<string, string>[] PagingHeaders(int start, int size) =>
+    [
+        new("X-Plex-Container-Start", start.ToString(CultureInfo.InvariantCulture)),
+        new("X-Plex-Container-Size", size.ToString(CultureInfo.InvariantCulture)),
+    ];
 
     /// <summary>
     /// Sends one GET request and reads its result with <paramref name="read"/>. This is the only place a request is
@@ -598,6 +652,13 @@ public sealed class PlexClient : IPlexClient
         JsonValueKind.Number when el.TryGetInt32(out var n) => n,
         JsonValueKind.String when int.TryParse(el.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) => n,
         _ => throw new FormatException("Value is not a valid 32-bit integer"),
+    };
+
+    private static long ParseInt64(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.Number when el.TryGetInt64(out var n) => n,
+        JsonValueKind.String when long.TryParse(el.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) => n,
+        _ => throw new FormatException("Value is not a valid 64-bit integer"),
     };
 
     private static bool IsZeroNumber(JsonElement el) =>
