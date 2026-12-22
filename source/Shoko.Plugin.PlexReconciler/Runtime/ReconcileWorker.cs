@@ -665,7 +665,7 @@ public sealed class ReconcileWorker(
     private static string LedgerUnreadable(IReadOnlyList<long> rowIds)
     {
         var others = rowIds.Count > 1 ? $" (and {rowIds.Count - 1} more)" : "";
-        return $"Ledger row {rowIds[0]}{others} cannot be read, so this run wrote no watch date to Shoko or AniDB. "
+        return $"Ledger row {rowIds[0]}{others} cannot be read, so this run wrote no watch date of the Plex owner to Shoko or AniDB. "
             + "Repair or delete the row in the ledger database, then run again.";
     }
 

@@ -27,10 +27,16 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// <see cref="LedgerUnavailableException"/> with nothing read, written or reported.
 /// </para>
 /// <para>
-/// When an applied watch in the ledger cannot be read, the run writes no watch date at all: the planner needs every
-/// applied watch to tell a re-watch of a newer release (R3, gated) from a first watch (R2), and a first-watch date
-/// on the wrong file cannot be taken back. The R2 and R3 actions are listed as skipped. R1 marks still run: a watch
-/// the planner does not know of can only make it plan fewer of them.
+/// The Plex owner is planned and written first, then each mapped user (<see cref="MappedUsers"/>) in the order of the
+/// settings, all under the same cap. A mapped user's actions carry the user: they are read from and written to that
+/// Shoko user only, never lead to a Plex mark or an AniDB sync, and never count as a prerequisite of anyone else's.
+/// </para>
+/// <para>
+/// When an applied watch of the owner in the ledger cannot be read, the run writes no watch date of the owner at all:
+/// the planner needs every applied watch to tell a re-watch of a newer release (R3, gated) from a first watch (R2),
+/// and a first-watch date on the wrong file cannot be taken back. The owner's R2 and R3 actions are listed as
+/// skipped. R1 marks still run: a watch the planner does not know of can only make it plan fewer of them. Mapped
+/// users are planned without the ledger, so their watch dates are not held back.
 /// </para>
 /// <para>
 /// The Plex client takes its address and token from the settings on every request, while a run reads them once. So
@@ -44,6 +50,7 @@ public sealed class ReconcileRunner(
     IShokoSnapshotReader snapshots,
     IShokoWatchWriter watches,
     IShokoGenericSync genericSync,
+    IShokoUserReader users,
     LedgerStore ledger,
     ReportWriter reports,
     IReconcileSettings settings,
@@ -53,6 +60,7 @@ public sealed class ReconcileRunner(
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly ManualLinkResyncs _resyncs = new(time);
+    private readonly MappedUsers _mappedUsers = new(plex, users, logger);
 
     /// <param name="source">What started the run (a <see cref="RunSources"/> value); kept in the run's meta file.</param>
     public async Task<RunResult> RunAsync(
@@ -93,12 +101,15 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var (actions, unplayed, titles) = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
+        var (actions, unplayed, titles, mapped) = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, genericSync, _resyncs, ledger, logger, runId, apply, WriteBudget(config, limit),
             snapshot.Index.FileState, ct, HoldBackReason(written), plexServerChanged);
         var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
         outcomes.AddRange(DeferralRows(RecheckSchedule.RoleOf(apply, scope, source), scope, unplayed, titles));
+        outcomes.AddRange(mapped.ReportRows());
+        List<ReconcileAction> ordered =
+            [.. ExecutionOrder(actions, scope), .. mapped.Planned.SelectMany(user => ExecutionOrder(user.Listed, scope))];
         var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
         var meta = Meta(runId, apply, scope, state, source) with
         {
@@ -107,7 +118,7 @@ public sealed class ReconcileRunner(
         };
         try
         {
-            await executor.RunAsync(ExecutionOrder(actions, scope), outcomes).ConfigureAwait(false);
+            await executor.RunAsync(ordered, outcomes).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -123,13 +134,14 @@ public sealed class ReconcileRunner(
         {
             UnreadableLedgerRows = written.UnreadableRows,
             UnplayedRequested = unplayed,
+            LeftOutUsers = mapped.LeftOut,
         };
     }
 
     /// <summary>
-    /// Why this run writes no watch date to Shoko, or null when it may: an unreadable applied watch in the ledger,
-    /// or a PXAR ledger dropped in that has not been imported (its R1 marks are missing, so PXAR's own scrobble times
-    /// would read as Plex watches).
+    /// Why this run writes no watch date of the Plex owner to Shoko, or null when it may: an unreadable applied watch
+    /// in the ledger, or a PXAR ledger dropped in that has not been imported (its R1 marks are missing, so PXAR's own
+    /// scrobble times would read as Plex watches). Neither says anything about a mapped user.
     /// </summary>
     private string? HoldBackReason(LedgerState written)
     {
@@ -138,7 +150,7 @@ public sealed class ReconcileRunner(
         if (pxarDropIn?.Waiting == true)
         {
             logger.LogWarning(
-                "{File} is waiting to be imported; no watch date is written until it is (restart Shoko) or the file is removed",
+                "{File} is waiting to be imported; no watch date of the Plex owner is written until it is (restart Shoko) or the file is removed",
                 PxarLedgerDropIn.FileName);
             return Reasons.PxarLedgerNotImported;
         }
@@ -182,7 +194,7 @@ public sealed class ReconcileRunner(
             if (unreadable.Count > 0)
             {
                 logger.LogWarning(
-                    "run {RunId}: ledger row(s) {RowIds} cannot be read; no watch date is written in this run",
+                    "run {RunId}: ledger row(s) {RowIds} cannot be read; no watch date of the Plex owner is written in this run",
                     runId,
                     string.Join(", ", unreadable));
             }
@@ -196,17 +208,19 @@ public sealed class ReconcileRunner(
     }
 
     /// <summary>
-    /// Every action a full run would plan, cut down to the ones the scope lists, and the requested keys Plex has not
-    /// played (<see cref="RunResult.UnplayedRequested"/>).
+    /// Every action a full run would plan for the owner, cut down to the ones the scope lists, the requested keys the
+    /// owner has not played (<see cref="RunResult.UnplayedRequested"/>), and the same for every mapped user. The owner
+    /// comes first, so a failure to read the owner's data ends the run before anything else is asked.
     /// </summary>
-    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items)> PlanAsync(
+    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items, MappedUsersPlan Mapped)> PlanAsync(
         ReconcileRules rules, ShokoSnapshot snapshot, LedgerState written, RunScope scope, CancellationToken ct)
     {
         var (items, history) = await FetchPlexAsync(rules, ct).ConfigureAwait(false);
+        var matcher = new PathMatcher(snapshot.Files, rules.PathMap);
         var listed = ReconcilePlanner.Plan(
             items,
             history,
-            new PathMatcher(snapshot.Files, rules.PathMap),
+            matcher,
             snapshot.Index,
             rules.R2bPolicy,
             snapshot.Fresh,
@@ -215,7 +229,9 @@ public sealed class ReconcileRunner(
         var byKey = new Dictionary<string, PlexItem>(StringComparer.Ordinal);
         foreach (var item in items)
             byKey.TryAdd(item.RatingKey, item);
-        return (listed, UnplayedRequested(scope.RatingKeys ?? scope.PendingRechecks, items, history, listed), byKey);
+        var unplayed = UnplayedRequested(scope.RatingKeys ?? scope.PendingRechecks, items, history, listed);
+        var mapped = await _mappedUsers.PlanAsync(rules, items, matcher, scope, ct).ConfigureAwait(false);
+        return (listed, unplayed, byKey, mapped);
     }
 
     /// <summary>
@@ -338,22 +354,16 @@ public sealed class ReconcileRunner(
         FetchPlexAsync(ReconcileRules rules, CancellationToken ct)
     {
         var items = new List<PlexItem>();
-        var history = new Dictionary<string, List<DateTimeOffset>>();
+        var history = new PlayHistory();
         foreach (var section in rules.PlexSections)
         {
             items.AddRange(await plex.ListEpisodesAsync(section, ct).ConfigureAwait(false));
-            foreach (var (key, plays) in await plex.GetHistoryAsync(section, ct).ConfigureAwait(false))
-            {
-                if (!history.TryGetValue(key, out var known))
-                    history[key] = known = [];
-                known.AddRange(plays);
-            }
+            history.Add(await plex.GetHistoryAsync(section, ct).ConfigureAwait(false));
         }
-        var sorted = history.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<DateTimeOffset>)[.. kv.Value.Order()]);
-        return (items, sorted);
+        return (items, history.Sorted());
     }
 
-    /// <summary>R1 (Plex only) first, then every R2 before any R3: an R3 may depend on an R2 of this run.</summary>
+    /// <summary>One user's writes: R1 (Plex only) first, then every R2 before any R3: an R3 may depend on an R2 of this run.</summary>
     internal static List<ReconcileAction> ExecutionOrder(IReadOnlyList<ReconcileAction> actions, RunScope scope)
     {
         var marks = actions.Where(a => a.Kind == ActionKind.MarkPlexPlayed);
@@ -380,7 +390,8 @@ public sealed class ReconcileRunner(
     /// Decides each executable action's status in order, writing (apply) under the cap. Applied and failed writes are
     /// committed to the ledger before the next write starts (a failure that repeats the last one is counted on its
     /// existing row). A write that turns out unnecessary at the last moment (Shoko already has a date) shows up in
-    /// the report and nowhere else.
+    /// the report and nowhere else. An action's <see cref="ReconcileAction.User"/> says whose Shoko data it is about;
+    /// what holds back writes, the MyList state and the AniDB sync are the owner's, so they apply only when it is null.
     /// </summary>
     private sealed class Executor(
         IPlexClient plex,
@@ -398,7 +409,8 @@ public sealed class ReconcileRunner(
         string? holdBackReason,
         Func<bool> plexServerChanged)
     {
-        private readonly Dictionary<int, Status> _setStatus = [];
+        /// <summary>What became of each SET of this run, per Shoko user (<c>null</c>: the owner) and file.</summary>
+        private readonly Dictionary<(int? ShokoUser, int File), Status> _setStatus = [];
 
         /// <summary>Set once the Plex server in the settings is no longer the one the run read from; it stays set.</summary>
         private bool _plexServerChanged;
@@ -433,7 +445,7 @@ public sealed class ReconcileRunner(
                     throw;
                 }
                 if (action is { Kind: ActionKind.SetFileWatched, FileId: { } fileId })
-                    _setStatus[fileId] = outcome.Status;
+                    _setStatus[(action.User?.ShokoUserId, fileId)] = outcome.Status;
                 outcomes.Add(outcome);
             }
         }
@@ -443,7 +455,7 @@ public sealed class ReconcileRunner(
         {
             if (ledger.SeenSuccess(action))
                 return new Outcome(action, Status.SkippedLedger);
-            if (holdBackReason is not null && action.Kind == ActionKind.SetFileWatched)
+            if (holdBackReason is not null && action is { Kind: ActionKind.SetFileWatched, User: null })
                 return new Outcome(action, Status.Skipped, holdBackReason);
             if (!PrerequisiteMet(action))
                 return new Outcome(action, Status.Skipped, Reasons.PrerequisiteNotApplied);
@@ -461,10 +473,10 @@ public sealed class ReconcileRunner(
         /// <summary>Asked right before each mark; once true it is not asked again, so a change back does not count.</summary>
         private bool PlexServerChanged() => _plexServerChanged = _plexServerChanged || plexServerChanged();
 
-        /// <summary>A prerequisite SET that never ran in this run (out of scope) has no status and is not met.</summary>
+        /// <summary>A prerequisite SET that never ran in this run (out of scope) has no status and is not met, nor is another user's.</summary>
         private bool PrerequisiteMet(ReconcileAction action) =>
             action.DependsOnFileId is not { } dependency
-            || _setStatus.TryGetValue(dependency, out var status) && status == (apply ? Status.Applied : Status.DryRun);
+            || _setStatus.TryGetValue((action.User?.ShokoUserId, dependency), out var status) && status == (apply ? Status.Applied : Status.DryRun);
 
         private async Task<Outcome> WriteAsync(ReconcileAction action)
         {
@@ -478,7 +490,7 @@ public sealed class ReconcileRunner(
             {
                 // Nothing was written: no ledger row, and no cap use, except for the AniDB sync of a manual link
                 // that Shoko already has watched. Every use of the cap is in this method.
-                if (action.ManualLink && outcome.Detail == Reasons.ShokoAlreadyWatched
+                if (action is { ManualLink: true, User: null } && outcome.Detail == Reasons.ShokoAlreadyWatched
                     && await ResyncAlreadyWatchedAsync(action.FileId!.Value).ConfigureAwait(false))
                 {
                     budget--;
@@ -533,12 +545,12 @@ public sealed class ReconcileRunner(
                     return new Outcome(action, Status.Failed, Reasons.ShokoChanged, ShokoAudit(null));
                 if (stop.IsCancellationRequested)
                     return new Outcome(action, Status.Skipped, Reasons.Shutdown);
-                stats = watches.ReadStats(fileId);
+                stats = watches.ReadStats(fileId, action.User?.ShokoUserId);
                 if (stats.Watched)
                     return new Outcome(action, Status.Skipped, Reasons.ShokoAlreadyWatched); // never overwrite
                 if (stop.IsCancellationRequested)
                     return new Outcome(action, Status.Skipped, Reasons.Shutdown);
-                await watches.WriteWatchedAsync(fileId, when, CancellationToken.None).ConfigureAwait(false);
+                await watches.WriteWatchedAsync(fileId, when, CancellationToken.None, action.User?.ShokoUserId).ConfigureAwait(false);
             }
             catch (ShokoException ex)
             {
@@ -553,7 +565,7 @@ public sealed class ReconcileRunner(
             {
                 ["shoko_last_watched_at"] = IsoTime.Utc(ShokoWatchWriter.TruncateToSeconds(when)),
             };
-            var detail = action.ManualLink ? await RunGenericSyncAsync(fileId).ConfigureAwait(false) : "";
+            var detail = action is { ManualLink: true, User: null } ? await RunGenericSyncAsync(fileId).ConfigureAwait(false) : "";
             return new Outcome(action, Status.Applied, detail, ShokoAudit(stats), written);
         }
 
@@ -623,10 +635,13 @@ public sealed class ReconcileRunner(
             ["shoko_watched_count"] = stats?.WatchedCount,
         };
 
-        /// <summary>State before the write: the snapshot's view of the fid, Plex viewCount, the user's Shoko data.</summary>
+        /// <summary>
+        /// State before the write: the snapshot's view of the fid (the owner's MyList, so empty for a mapped user),
+        /// Plex viewCount, the user's Shoko data.
+        /// </summary>
         private Dictionary<string, object?> AuditBefore(Outcome outcome)
         {
-            var anidb = fileState(outcome.Action.Fid);
+            var anidb = outcome.Action.User is null ? fileState(outcome.Action.Fid) : null;
             var audit = new Dictionary<string, object?>
             {
                 ["anidb_state"] = anidb?.State,

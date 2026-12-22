@@ -21,8 +21,8 @@ public sealed class PxarLedgerDropIn(string directory, LedgerStore ledger, ILogg
 
     /// <summary>
     /// True while a dropped-in PXAR ledger has not been imported since Shoko started: the import failed, or the file
-    /// was put there after the start. Runs then write no watch date to Shoko. Removing the file gives up the import.
-    /// A file that was imported but could not be renamed does not count.
+    /// was put there after the start. Runs then write no watch date of the Plex owner to Shoko. Removing the file gives
+    /// up the import. A file that was imported but could not be renamed does not count.
     /// </summary>
     public bool Waiting => !_imported && File.Exists(DroppedPath);
 
@@ -42,7 +42,7 @@ public sealed class PxarLedgerDropIn(string directory, LedgerStore ledger, ILogg
             logger?.LogError(
                 ex,
                 "The PXAR ledger {File} could not be imported; it is left in place and tried again at the next start. "
-                + "Until it is imported, runs write no watch date to Shoko. Remove the file to give up the import",
+                + "Until it is imported, runs write no watch date of the Plex owner to Shoko. Remove the file to give up the import",
                 FileName);
             return;
         }

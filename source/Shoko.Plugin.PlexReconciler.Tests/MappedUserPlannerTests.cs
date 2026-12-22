@@ -177,6 +177,33 @@ public class MappedUserPlannerTests
     }
 
     [Fact]
+    public void AWatchedManualLinkGetsNoActionForALaterPlay()
+    {
+        var actions = Plan(
+            [Plans.Item("a", "/p/x.mkv")],
+            [File(1, null, [50], "/p/x.mkv", manual: true)],
+            Watches([(1, WatchedOn(3))]),
+            Plans.History(("a", [Day(8)])));
+
+        Assert.Empty(actions);
+    }
+
+    [Theory]
+    [InlineData(8, ActionKind.SetFileWatched, Reasons.RewatchNewRelease)]
+    [InlineData(2, ActionKind.Report, Reasons.NoPlayback)]
+    public void AWatchedMultiEpisodeFileCountsForEachOfItsEpisodes(int playedOn, ActionKind kind, string reason)
+    {
+        var actions = Plan(
+            [Plans.Item("b", "/p/y.mkv")],
+            [File(1, 100, [50, 51], "/p/x.mkv"), File(2, 200, [51], "/p/y.mkv")],
+            Watches([(1, WatchedOn(3))]),
+            Plans.History(("b", [Day(playedOn)])));
+
+        var action = Assert.Single(actions);
+        Assert.Equal((kind, Rule.R3, reason, 2), (action.Kind, action.Rule, action.Reason, action.FileId));
+    }
+
+    [Fact]
     public void MyListReasonsNeverAppear()
     {
         var actions = Plan(
