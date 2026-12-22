@@ -156,7 +156,7 @@ internal sealed class FakePlex : IPlexClient
 }
 
 /// <summary>Shoko double: the snapshot the run reads, the live videos the pre-write check reads, and the user stats.</summary>
-internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShokoGenericSync
+internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShokoUserReader, IShokoGenericSync
 {
     public Dictionary<int, ShokoVideoEntry> Files { get; } = [];
     public Dictionary<int, ShokoVideoEntry> Live { get; } = [];
@@ -167,7 +167,25 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShok
     /// <summary>When set, the snapshot read throws it.</summary>
     public Exception? ThrowOnRead { get; set; }
     public Dictionary<int, ShokoUserStats> Stats { get; } = [];
+
+    /// <summary>The owner's writes only; a mapped user's go to <see cref="UserWrites"/>.</summary>
     public List<(int FileId, DateTimeOffset When)> Writes { get; } = [];
+
+    public List<ShokoUserInfo> Users { get; } = [];
+    public int OwnerId { get; set; } = 1;
+    public Dictionary<(int User, int File), ShokoUserStats> UserStats { get; } = [];
+    public Dictionary<int, List<EpisodeWatch>> UserEpisodes { get; } = [];
+
+    /// <summary>The users whose watches cannot be read.</summary>
+    public HashSet<int> FailForUser { get; } = [];
+    public Exception? ThrowOnListUsers { get; set; }
+
+    /// <summary>How often a user's watches were read.</summary>
+    public int UserReads { get; private set; }
+
+    /// <summary>How often the users were listed.</summary>
+    public int UserListReads { get; private set; }
+    public List<(int User, int FileId, DateTimeOffset When)> UserWrites { get; } = [];
     public Action<int>? OnWrite { get; set; }
 
     /// <summary>Awaited inside the write, so a test can hold a run there.</summary>
@@ -219,21 +237,41 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShok
         return GoneAfterRead.Contains(videoId) ? null : Live.TryGetValue(videoId, out var v) ? v : Files.GetValueOrDefault(videoId);
     }
 
-    public ShokoUserStats ReadStats(int videoId)
+    public ShokoUserList ListUsers()
+    {
+        UserListReads++;
+        return ThrowOnListUsers is { } failure ? throw failure : new ShokoUserList([.. Users], OwnerId);
+    }
+
+    public ShokoUserWatches ReadWatches(int shokoUserId)
+    {
+        UserReads++;
+        if (FailForUser.Contains(shokoUserId))
+            throw new ShokoException("Shoko's watch data could not be read");
+        return new ShokoUserWatches(
+            UserStats.Where(s => s.Key.User == shokoUserId).ToDictionary(s => s.Key.File, s => s.Value),
+            UserEpisodes.GetValueOrDefault(shokoUserId) ?? []);
+    }
+
+    public ShokoUserStats ReadStats(int videoId, int? shokoUserId = null)
     {
         if (ThrowOnReadStats.TryGetValue(videoId, out var unexpected))
             throw unexpected;
-        return Stats.GetValueOrDefault(videoId) ?? new ShokoUserStats(0, null);
+        var stats = shokoUserId is { } user ? UserStats.GetValueOrDefault((user, videoId)) : Stats.GetValueOrDefault(videoId);
+        return stats ?? new ShokoUserStats(0, null);
     }
 
-    public async Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct)
+    public async Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct, int? shokoUserId = null)
     {
         OnWrite?.Invoke(videoId);
         if (OnWriteAsync is { } hold)
             await hold(videoId);
         if (ThrowOnWrite.TryGetValue(videoId, out var unexpected))
             throw unexpected;
-        Writes.Add((videoId, ShokoWatchWriter.TruncateToSeconds(when)));
+        if (shokoUserId is { } user)
+            UserWrites.Add((user, videoId, ShokoWatchWriter.TruncateToSeconds(when)));
+        else
+            Writes.Add((videoId, ShokoWatchWriter.TruncateToSeconds(when)));
     }
 }
 

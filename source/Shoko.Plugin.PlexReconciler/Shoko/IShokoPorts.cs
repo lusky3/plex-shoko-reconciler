@@ -34,15 +34,28 @@ public interface IShokoSnapshotReader
     ShokoVideoEntry? GetVideo(int videoId);
 }
 
-/// <summary>Write side of Shoko: the reconciled user's watch data of one video.</summary>
+/// <summary>Shoko's users and their watch data, for the pairs of Plex accounts and Shoko users.</summary>
+public interface IShokoUserReader
+{
+    /// <exception cref="ShokoException">The users could not be listed.</exception>
+    ShokoUserList ListUsers();
+
+    /// <exception cref="ShokoException">No such user, or the watch data could not be read.</exception>
+    ShokoUserWatches ReadWatches(int shokoUserId);
+}
+
+/// <summary>
+/// Write side of Shoko: one user's watch data of one video. A <c>shokoUserId</c> of <c>null</c> is the owner; any
+/// other names a mapped user, and is refused when it is the owner's or Shoko's AniDB user.
+/// </summary>
 public interface IShokoWatchWriter
 {
-    /// <exception cref="ShokoException">No such video or user.</exception>
-    ShokoUserStats ReadStats(int videoId);
+    /// <exception cref="ShokoException">No such video or user, or the user is refused.</exception>
+    ShokoUserStats ReadStats(int videoId, int? shokoUserId = null);
 
     /// <summary>Saves <paramref name="when"/> (whole seconds, UTC) as the video's last played time.</summary>
-    /// <exception cref="ShokoException">The save failed.</exception>
-    Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct);
+    /// <exception cref="ShokoException">No such video or user, the user is refused, or the save failed.</exception>
+    Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct, int? shokoUserId = null);
 }
 
 /// <summary>

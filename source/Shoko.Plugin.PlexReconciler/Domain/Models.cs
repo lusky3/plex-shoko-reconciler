@@ -43,6 +43,17 @@ public sealed record ShokoUserStats(int WatchedCount, DateTimeOffset? LastWatche
     public bool Watched => LastWatchedAt is not null || WatchedCount > 0;
 }
 
+/// <summary>An episode Shoko has as watched for a user, by AniDB episode id.</summary>
+/// <param name="When">When it was last played; <c>null</c> when Shoko has no date.</param>
+public sealed record EpisodeWatch(int Eid, DateTimeOffset? When);
+
+/// <summary>Everything Shoko has as watched data for one user.</summary>
+/// <param name="ByVideo">The user's record of each file that has one, by Shoko file id.</param>
+/// <param name="Episodes">The episodes Shoko says the user has watched.</param>
+public sealed record ShokoUserWatches(
+    IReadOnlyDictionary<int, ShokoUserStats> ByVideo,
+    IReadOnlyList<EpisodeWatch> Episodes);
+
 /// <summary>One Plex library item (an episode) with every file path of its media parts.</summary>
 /// <param name="Title">
 /// Report only: what a person calls the episode (see <see cref="DisplayTitle"/>), or null when Plex sent nothing

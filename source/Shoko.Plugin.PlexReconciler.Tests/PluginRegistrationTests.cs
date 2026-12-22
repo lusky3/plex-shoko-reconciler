@@ -80,6 +80,7 @@ public sealed class PluginRegistrationTests : IDisposable
         typeof(ReportReader),
         typeof(IShokoSnapshotReader),
         typeof(IShokoWatchWriter),
+        typeof(IShokoUserReader),
         typeof(ShokoWatchWriter),
         typeof(IShokoGenericSync),
         typeof(ShokoGenericSync),
@@ -92,6 +93,10 @@ public sealed class PluginRegistrationTests : IDisposable
     [Theory]
     [MemberData(nameof(RegisteredServices))]
     public void EveryRegisteredServiceResolves(Type service) => Assert.NotNull(_provider.GetRequiredService(service));
+
+    [Fact]
+    public void ShokosUsersAreReadThroughTheShokoUserReader() =>
+        Assert.IsType<ShokoUserReader>(_provider.GetRequiredService<IShokoUserReader>());
 
     [Fact]
     public void Pages_AreStatusRunsReportedLedger()

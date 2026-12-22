@@ -10,7 +10,7 @@ namespace Shoko.Plugin.PlexReconciler.Shoko;
 
 /// <summary>
 /// <see cref="IUserDataService"/> adapter: reads and writes one video's watch data for the configured user
-/// (<c>ShokoUserId</c>, else the first admin). Never overwrites: the runner reads <see cref="ReadStats"/> first and
+/// (<c>ShokoUserId</c>, else the first admin), or for a mapped user named by the caller. Never overwrites: the runner reads <see cref="ReadStats"/> first and
 /// skips a watched video, this class only writes what it is told.
 /// </summary>
 public sealed class ShokoWatchWriter(
@@ -32,16 +32,16 @@ public sealed class ShokoWatchWriter(
     /// </summary>
     public bool IsWriting(int videoId) => _writing.ContainsKey(videoId);
 
-    public ShokoUserStats ReadStats(int videoId)
+    public ShokoUserStats ReadStats(int videoId, int? shokoUserId = null)
     {
-        var (video, user) = Resolve(videoId);
+        var (video, user) = Resolve(videoId, shokoUserId);
         var data = userData.GetVideoUserData(video, user);
         return data is null ? new ShokoUserStats(0, null) : new ShokoUserStats(data.PlaybackCount, data.LastPlayedAt is { } at ? ShokoTime.FromServerLocal(at, _serverZone) : null);
     }
 
-    public async Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct)
+    public async Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct, int? shokoUserId = null)
     {
-        var (video, user) = Resolve(videoId);
+        var (video, user) = Resolve(videoId, shokoUserId);
         var update = new VideoUserDataUpdate
         {
             PlaybackCount = 1,
@@ -70,8 +70,25 @@ public sealed class ShokoWatchWriter(
         return new DateTimeOffset(utc.AddTicks(-(utc.Ticks % TimeSpan.TicksPerSecond)), TimeSpan.Zero);
     }
 
-    private (global::Shoko.Abstractions.Video.IVideo Video, IUser User) Resolve(int videoId) =>
-        Resolve(videos, users, settings, videoId);
+    private (global::Shoko.Abstractions.Video.IVideo Video, IUser User) Resolve(int videoId, int? shokoUserId)
+    {
+        if (shokoUserId is not { } id)
+            return Resolve(videos, users, settings, videoId);
+        var video = videos.GetVideoByID(videoId) ?? throw new ShokoException($"video {videoId} not found");
+        return (video, ResolveMappedUser(id));
+    }
+
+    /// <summary>
+    /// The last guard before a mapped user's data is touched, in case Shoko's users changed during a run: it is never
+    /// the owner's user, and never Shoko's AniDB user, whose watches Shoko sends on to AniDB.
+    /// </summary>
+    private IUser ResolveMappedUser(int id)
+    {
+        if (id == OwnerId(users, settings))
+            throw new ShokoException($"Shoko user {id} is the one the Plex owner syncs with");
+        var user = users.GetUserByID(id) ?? throw new ShokoException($"Shoko user {id} not found");
+        return user.IsAnidbUser ? throw new ShokoException($"Shoko user {id} is Shoko's AniDB user") : user;
+    }
 
     /// <summary>The video and the configured user (<c>ShokoUserId</c>, else the first admin), shared by the Shoko adapters.</summary>
     /// <exception cref="ShokoException">No such video or user.</exception>
@@ -86,7 +103,19 @@ public sealed class ShokoWatchWriter(
     {
         if (settings.Current.ShokoUserId is { } id)
             return users.GetUserByID(id) ?? throw new ShokoException($"Shoko user {id} not found");
+        return DefaultUser(users) ?? throw new ShokoException("no Shoko user");
+    }
+
+    /// <summary>
+    /// The id of the user the Plex owner syncs with: <c>ShokoUserId</c>, whether or not such a user exists, else the
+    /// first admin, else the first user; <c>null</c> when Shoko has none.
+    /// </summary>
+    internal static int? OwnerId(IUserService users, IReconcileSettings settings) =>
+        settings.Current.ShokoUserId ?? DefaultUser(users)?.LocalID;
+
+    private static IUser? DefaultUser(IUserService users)
+    {
         var all = users.GetUsers().OrderBy(u => u.LocalID).ToList();
-        return all.FirstOrDefault(u => u.IsAdmin) ?? all.FirstOrDefault() ?? throw new ShokoException("no Shoko user");
+        return all.FirstOrDefault(u => u.IsAdmin) ?? all.FirstOrDefault();
     }
 }
