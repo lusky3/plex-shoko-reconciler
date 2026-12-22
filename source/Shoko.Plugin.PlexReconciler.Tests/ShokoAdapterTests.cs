@@ -544,19 +544,53 @@ public sealed class ShokoAdapterTests
     }
 
     [Fact]
-    public void AnEpisodeRecordCountsOnlyWhenShokoSaysWatched()
+    public void AnEpisodeRecordCountsWhenShokoSaysWatchedOrItHasADate()
     {
         var data = new Mock<IUserDataService>();
         data.Setup(d => d.GetEpisodeUserDataForUser(It.IsAny<IUser>())).Returns(
         [
             EpisodeData(50, false, new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc)),
             EpisodeData(51, true, null),
+            EpisodeData(52, false, null),
             EpisodeData(null, true, null),
+            EpisodeData(null, false, new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc)),
         ]);
 
         var watches = UserReader(Users(User(2)), data).ReadWatches(2);
 
-        Assert.Equal([new EpisodeWatch(51, null)], watches.Episodes);
+        Assert.Equal(
+            [new EpisodeWatch(50, new DateTimeOffset(2026, 3, 1, 0, 0, 0, TimeSpan.Zero)), new EpisodeWatch(51, null)],
+            watches.Episodes);
+    }
+
+    [Theory]
+    [InlineData(2, false, ActionKind.Report, Reasons.NoPlayback)] // played before the episode's date
+    [InlineData(8, false, ActionKind.SetFileWatched, Reasons.RewatchNewRelease)]
+    [InlineData(8, true, ActionKind.Report, Reasons.NoPlayback)] // an undated watch still blocks R3
+    public void ADatedEpisodeRecordWithoutAPlayCountIsTheCutoff(int playedOn, bool undatedFile, ActionKind kind, string reason)
+    {
+        static DateTime Day(int day) => new(2026, 3, day, 0, 0, 0, DateTimeKind.Utc);
+        var old = new Mock<IVideoUserData>();
+        old.SetupGet(d => d.VideoID).Returns(2);
+        old.SetupGet(d => d.PlaybackCount).Returns(undatedFile ? 1 : 0);
+        var data = new Mock<IUserDataService>();
+        data.Setup(d => d.GetVideoUserDataForUser(It.IsAny<IUser>())).Returns([old.Object]);
+        data.Setup(d => d.GetEpisodeUserDataForUser(It.IsAny<IUser>())).Returns([EpisodeData(50, false, Day(3))]);
+        ShokoVideoEntry[] files =
+        [
+            Plans.Shoko(1, 100, [50], "/p/x.mkv", false, Day(1)),
+            Plans.Shoko(2, 200, [50], "/p/old.mkv", false, Day(1)),
+        ];
+
+        var action = Assert.Single(MappedUserPlanner.Plan(
+            new SyncUser(20, "partner", 2),
+            [Plans.Item("a", "/p/x.mkv")],
+            Plans.History(("a", [Day(playedOn)])),
+            new PathMatcher(files, []),
+            UserReader(Users(User(2)), data).ReadWatches(2),
+            R2bPolicy.Record));
+
+        Assert.Equal((kind, Rule.R3, reason), (action.Kind, action.Rule, action.Reason));
     }
 
     [Fact]

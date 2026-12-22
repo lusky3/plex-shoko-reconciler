@@ -307,6 +307,57 @@ public sealed class MappedUserRunTests : IDisposable
         Assert.Contains(("R3", "skipped", "rewatch_new_release", "prerequisite_not_applied"), Rows(result));
     }
 
+    /// <summary>
+    /// Three releases of episode 50, which was watched in January, played on 10, 20 and 15 February in the order of
+    /// their rating keys.
+    /// </summary>
+    private void ThreeRewatchedReleases(Action<string, string> addPlay)
+    {
+        string[] plays = ["2026-02-10T20:00:00+00:00", "2026-02-20T20:00:00+00:00", "2026-02-15T20:00:00+00:00"];
+        for (var id = 1; id <= plays.Length; id++)
+        {
+            _h.Shoko.MyList.Add(Ml(1000 + id, 50));
+            _h.AddFile(id, 1000 + id, 50, $"/shoko/u/r{id}.mkv");
+            _h.AddItem($"rk{id}", $"/plex/u/r{id}.mkv");
+            addPlay($"rk{id}", plays[id - 1]);
+        }
+    }
+
+    [Fact]
+    public async Task AMappedUsersRewatchesOfOneEpisodeAreWrittenOldestFirst()
+    {
+        // Shoko copies each file date to the episode, so the newest play has to be written last.
+        ThreeRewatchedReleases((key, when) => _h.AddUserPlay(key, when));
+        _h.MapUser();
+        _h.Shoko.UserEpisodes[2] = [new EpisodeWatch(50, Ts("2026-01-05T10:00:00+00:00"))];
+
+        var result = await _h.Run();
+
+        Assert.Equal(
+            [
+                (2, 1, Ts("2026-02-10T20:00:00+00:00")),
+                (2, 3, Ts("2026-02-15T20:00:00+00:00")),
+                (2, 2, Ts("2026-02-20T20:00:00+00:00")),
+            ],
+            _h.Shoko.UserWrites);
+        Assert.All(Rows(result), r => Assert.Equal(("R3", "applied", "rewatch_new_release", ""), r));
+        Assert.Empty(_h.Shoko.Writes);
+    }
+
+    [Fact]
+    public async Task TheOwnersRewatchesOfOneEpisodeKeepTheirOrder()
+    {
+        ThreeRewatchedReleases(_h.AddPlay);
+        for (var i = 0; i < _h.Plex.Items.Count; i++)
+            _h.Plex.Items[i] = _h.Plex.Items[i] with { ViewCount = 1 };
+        _h.Shoko.MyList.Add(Ml(999, 50, "2026-01-05T10:00:00+00:00"));
+
+        var result = await _h.Run();
+
+        Assert.Equal([1, 2, 3], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.All(Rows(result), r => Assert.Equal(("R3", "applied", "rewatch_new_release", ""), r));
+    }
+
     // ---- what holds back the owner ---------------------------------------------------------------------------
 
     [Fact]
