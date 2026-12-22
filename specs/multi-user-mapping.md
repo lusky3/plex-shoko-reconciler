@@ -60,8 +60,9 @@ Read in code or documentation, not tested on a live server unless stated.
 - `LedgerStore.AppliedSets` returns every applied `SetFileWatched` row and `SeenSuccess` matches on the file id alone.
   Neither knows about users. A second user's row in that form would count as the owner's watch, and could plan an R1.
 - `ReconcilePlanner` sends an item with no play to R1. For another user that must not happen.
-- Checked on a live server on 2026-12-22: with the owner token, `accountID` returned the plays of one other named
-  account, and its id matched `/accounts`. Whether that account is managed, Home or shared was not recorded.
+- Checked on a live server on 2026-12-22: with the owner token, `accountID` returned the plays of a managed
+  account and of one that is not managed, and both ids matched `/accounts`. Whether the second is a Home member or a
+  shared friend was not recorded.
 - The same server's `/accounts` lists about 60 accounts with an empty name next to 9 named ones.
 - The re-check schedule and its probe ask about the owner's view count only.
 
@@ -167,9 +168,9 @@ route, within the existing patterns.
 
 Before any code is written, because the whole approach rests on it:
 
-1. `accountID` returns another user's plays with the owner token. Passed for one account (see Findings); the other
-   kinds of account (managed, Home, shared) are still to be tried before release.
-2. Those ids match the ones `/accounts` lists. Passed for the same account.
+1. `accountID` returns another user's plays with the owner token. Passed for a managed account and for one that is not
+   managed (see Findings).
+2. Those ids match the ones `/accounts` lists. Passed for the same two accounts.
 
 If either fails for a kind of account, that kind is documented as unsupported. If it fails for all of them, this spec
 goes back for a new choice of approach.
