@@ -213,7 +213,17 @@ public static class Wire
 /// <param name="PlexAccountId">The server's Plex account id.</param>
 /// <param name="Name">Display only: the Plex account name (untrusted text, personal data, never logged).</param>
 /// <param name="ShokoUserId">The Shoko user this account's plays are saved for.</param>
-public sealed record SyncUser(long PlexAccountId, string Name, int ShokoUserId);
+public sealed record SyncUser(long PlexAccountId, string Name, int ShokoUserId)
+{
+    /// <summary>
+    /// What reports and pages call a mapped user: the account name, or the account id when there is none, so that
+    /// such a row is never read as the owner's.
+    /// </summary>
+    public static string Label(long plexAccountId, string? name) =>
+        string.IsNullOrWhiteSpace(name)
+            ? "Plex account " + plexAccountId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : name;
+}
 
 /// <summary>One planned action of a run.</summary>
 /// <param name="DependsOnFileId">

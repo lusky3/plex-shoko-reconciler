@@ -10,11 +10,13 @@ namespace Shoko.Plugin.PlexReconciler.Storage;
 /// <summary>One run listed by the web UI: its meta file plus what its CSV rows add up to.</summary>
 /// <param name="Counts">Rows per status wire value.</param>
 /// <param name="Reasons">Reported R4 and R3 rows per (rule, reason).</param>
+/// <param name="ReasonUsers">Whose rows each of those counts holds, as <see cref="ReasonCount.Users"/> names them.</param>
 public sealed record RunSummary(
     RunMeta Meta,
     int Rows,
     IReadOnlyDictionary<string, int> Counts,
-    IReadOnlyDictionary<(string Rule, string Reason), int> Reasons)
+    IReadOnlyDictionary<(string Rule, string Reason), int> Reasons,
+    IReadOnlyDictionary<(string Rule, string Reason), IReadOnlyList<string>>? ReasonUsers = null)
 {
     public string RunId => Meta.RunId;
 
@@ -157,6 +159,7 @@ public sealed partial class ReportReader(ReportWriter writer, ILogger<ReportRead
             return null;
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         var reasons = new Dictionary<(string, string), int>();
+        var users = new Dictionary<(string, string), SortedSet<string>>();
         foreach (var row in rows)
         {
             var status = row.Value("status");
@@ -166,9 +169,13 @@ public sealed partial class ReportReader(ReportWriter writer, ILogger<ReportRead
             {
                 var key = (rule, row.Value("reason"));
                 reasons[key] = reasons.GetValueOrDefault(key) + 1;
+                if (!users.TryGetValue(key, out var names))
+                    users[key] = names = new SortedSet<string>(StringComparer.Ordinal);
+                names.Add(row.Value("user"));
             }
         }
-        return new RunSummary(meta, rows.Count, counts, reasons);
+        return new RunSummary(
+            meta, rows.Count, counts, reasons, users.ToDictionary(u => u.Key, u => (IReadOnlyList<string>)[.. u.Value]));
     }
 
     /// <summary>The rows of a run's CSV, or <c>null</c> for an invalid id or a missing or unreadable file.</summary>
@@ -264,7 +271,8 @@ public sealed partial class ReportReader(ReportWriter writer, ILogger<ReportRead
                 k.Rule,
                 k.Reason,
                 latest.Reasons.GetValueOrDefault(k),
-                previous is null ? null : latest.Reasons.GetValueOrDefault(k) - before.GetValueOrDefault(k)))
+                previous is null ? null : latest.Reasons.GetValueOrDefault(k) - before.GetValueOrDefault(k),
+                latest.ReasonUsers?.GetValueOrDefault(k)))
             .OrderByDescending(r => r.Count)
             .ThenBy(r => r.Rule, StringComparer.Ordinal)
             .ThenBy(r => r.Reason, StringComparer.Ordinal)
@@ -273,4 +281,8 @@ public sealed partial class ReportReader(ReportWriter writer, ILogger<ReportRead
 }
 
 /// <param name="Change">Against the previous full run; <c>null</c> without one.</param>
-public sealed record ReasonCount(string Rule, string Reason, int Count, int? Change);
+/// <param name="Users">
+/// Whose rows <paramref name="Count"/> holds: distinct names in ordinal order, <c>""</c> for the owner. <c>null</c>
+/// when the latest run has no such row.
+/// </param>
+public sealed record ReasonCount(string Rule, string Reason, int Count, int? Change, IReadOnlyList<string>? Users = null);

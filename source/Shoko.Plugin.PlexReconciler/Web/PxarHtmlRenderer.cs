@@ -799,9 +799,14 @@ public static class PxarHtmlRenderer
         return string.Join(", ", parts);
     }
 
+    /// <summary>What the pages call the Plex owner, whose rows name no user.</summary>
+    private const string OwnerName = "owner";
+
+    private static string UserName(string stored) => stored.Length == 0 ? OwnerName : stored;
+
     private static readonly string[] RunHeaders =
     [
-        "Episode and file", "What", "Rule", "Result", "Reason", "Detail", "Plex item", "Shoko file", "AniDB file",
+        "Episode and file", "What", "User", "Rule", "Result", "Reason", "Detail", "Plex item", "Shoko file", "AniDB file",
         "AniDB episodes", "AniDB anime", "Release group", "AniDB state", "AniDB view date (UTC)",
     ];
 
@@ -827,6 +832,7 @@ public static class PxarHtmlRenderer
         [
             subject,
             what,
+            UserName(row.Value("user")),
             row.Value("rule"),
             Labelled(PxarLabels.ForStatus(status), status),
             Labelled(PxarLabels.ForReason(reason), reason),
@@ -916,10 +922,11 @@ public static class PxarHtmlRenderer
             ReasonLink(latest.RunId, c),
             Markup.Text(c.Count),
             c.Change is { } d ? (d > 0 ? "+" : "") + d.ToString(CultureInfo.InvariantCulture) : "n/a",
+            Markup.Text(string.Join(", ", (c.Users ?? []).Select(UserName))),
         });
         var body = "<h1>Reported items</h1>" + meaning + intro
             + Legend(counts.Select(c => c.Reason))
-            + Table(["Rule", "Reason", "Items", "Change"], rows, "Nothing reported.", "Reported items");
+            + Table(["Rule", "Reason", "Items", "Change", "Users"], rows, "Nothing reported.", "Reported items");
         return Layout("Reported", body, NavPage.Reported, isSectionPage: true);
     }
 
@@ -933,11 +940,12 @@ public static class PxarHtmlRenderer
 
     // ---- ledger --------------------------------------------------------------------------------------------------
 
-    public static string Ledger(IReadOnlyList<LedgerRow> rows, Paging paging)
+    /// <param name="userName">The name of the mapped user a row belongs to; not asked for an owner row.</param>
+    public static string Ledger(IReadOnlyList<LedgerRow> rows, Paging paging, Func<LedgerRow, string> userName)
     {
         var table = Table(
             [
-                "Entry", "Run", "Recorded (UTC)", "Rule", "Action", "Result", "Plex item", "Shoko file", "AniDB file",
+                "Entry", "Run", "Recorded (UTC)", "Rule", "User", "Action", "Result", "Plex item", "Shoko file", "AniDB file",
                 "Watch date written (UTC)", "Detail", "Attempts", "Before", "After",
             ],
             rows.Select(r => new[]
@@ -946,6 +954,7 @@ public static class PxarHtmlRenderer
                 ReportReader.IsValidRunId(r.RunId) ? RunLink(r.RunId) : r.RunId,
                 r.CreatedAt.Length > 0 ? Time(r.CreatedAt) : "",
                 r.Rule,
+                r.PlexAccountId is null ? OwnerName : userName(r),
                 PxarLabels.ForKind(r.Kind),
                 Labelled(PxarLabels.ForStatus(r.Status), r.Status),
                 r.RatingKey,

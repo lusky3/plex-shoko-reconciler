@@ -136,6 +136,10 @@ public sealed class PxarUiPartsTests
     public void AnUnexpectedFailureWithoutTextShowsItsStatus() =>
         Assert.Equal("error:Boom", RunProblem.From("error:Boom", null).Detail);
 
+    [Fact]
+    public void AMappedUsersLedgerKindReadsLikeAnyWatchSetInShoko() =>
+        Assert.Equal("Set watched in Shoko", PxarLabels.ForKind("set_user_file_watched"));
+
     // ---- labels --------------------------------------------------------------------------------------------
 
     [Theory]

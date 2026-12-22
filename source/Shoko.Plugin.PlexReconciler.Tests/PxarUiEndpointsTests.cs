@@ -235,6 +235,94 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("&lt;script&gt;", page);
     }
 
+    // ---- users ---------------------------------------------------------------------------------------------
+
+    private static ReconcileAction PartnerWatch(string name = "partner", string reason = "new_watch") =>
+        Act(Rule.R2, reason, "rk2", ActionKind.SetFileWatched) with { User = new SyncUser(20, name, 2) };
+
+    [Fact]
+    public async Task TheRunPageShowsWhoseRowItIs()
+    {
+        Publish(RunA, true, "ok",
+            new Outcome(PartnerWatch(), Status.DryRun),
+            new Outcome(Act(Rule.R2, "new_watch", "rk1", ActionKind.SetFileWatched), Status.DryRun));
+
+        var page = await Get($"/pxar/runs/{RunA}");
+
+        Assert.Contains("<th scope=\"col\">User</th>", page);
+        Assert.Contains("<td>partner</td>", page);
+        Assert.Contains("<td>owner</td>", page);
+    }
+
+    [Fact]
+    public async Task AnAccountNameIsEncodedOnEveryPageThatShowsIt()
+    {
+        const string name = "<b>x</b>";
+        const string encoded = "<td>&lt;b&gt;x&lt;/b&gt;</td>";
+        var action = PartnerWatch(name);
+        Publish(RunA, true, "ok", new Outcome(action with { Kind = ActionKind.Report, Rule = Rule.R4 }, Status.Reported));
+        _ledger.Record(RunA, action, Status.Applied);
+        _rules.UserMappings.Add(new UserMapping(20, name, 2));
+
+        foreach (var url in new[] { $"/pxar/runs/{RunA}", "/pxar/reported", "/pxar/ledger" })
+        {
+            var page = await Get(url);
+            Assert.Contains(encoded, page);
+            Assert.DoesNotContain(name, page);
+        }
+        var twin = await File.ReadAllTextAsync(Path.Combine(_h.ReportsPath, RunA + ".html"), Ct);
+        Assert.Contains(encoded, twin);
+        Assert.DoesNotContain(name, twin);
+    }
+
+    [Fact]
+    public async Task TheReportedPageNamesTheUsersBehindATotal()
+    {
+        var owners = Act(Rule.R4, "no_shoko_match");
+        PublishAs(RunA, "apply", null, new Outcome(owners, Status.Reported));
+        PublishAs(RunB, "apply", null,
+            new Outcome(owners, Status.Reported),
+            new Outcome(owners, Status.Reported),
+            new Outcome(owners with { User = new SyncUser(20, "partner", 2) }, Status.Reported));
+
+        var page = await Get("/pxar/reported");
+
+        Assert.Contains("<th scope=\"col\">Users</th>", page);
+        Assert.Contains("<td>3</td><td>+2</td><td>owner, partner</td>", page);
+    }
+
+    [Fact]
+    public async Task TheLedgerPageNamesTheUserOfEachRow()
+    {
+        _ledger.Record(RunA, Act(Rule.R2, "new_watch", "rk1", ActionKind.SetFileWatched), Status.Applied);
+        var owner = await Get("/pxar/ledger");
+        Assert.Contains("<th scope=\"col\">User</th>", owner);
+        Assert.Contains("<td>owner</td>", owner);
+
+        _ledger.Record(RunA, PartnerWatch(), Status.Applied);
+        _rules.UserMappings.Add(null!);
+        _rules.UserMappings.Add(new UserMapping(20, "partner", 2));
+
+        var paired = await Get("/pxar/ledger");
+        Assert.Contains("<td>partner</td><td>Set watched in Shoko</td>", paired);
+        Assert.Contains("<td>owner</td><td>Set watched in Shoko</td>", paired);
+
+        _rules.UserMappings.RemoveAll(pair => pair is not null);
+        Assert.Contains("<td>Plex account 20</td>", await Get("/pxar/ledger"));
+
+        _rules.UserMappings = null!;
+        Assert.Contains("<td>Plex account 20</td>", await Get("/pxar/ledger"));
+    }
+
+    [Fact]
+    public async Task TheLedgerPageStillOpensWhenThePairsCannotBeRead()
+    {
+        _ledger.Record(RunA, PartnerWatch(), Status.Applied);
+        _settings.Throw = new InvalidOperationException("stored rules are corrupt");
+
+        Assert.Contains("<td>Plex account 20</td>", await Get("/pxar/ledger"));
+    }
+
     [Fact]
     public async Task ServersSectionsStatusAndReportedLinksEscapeDynamicValues()
     {

@@ -98,6 +98,7 @@ public static class PxarLabels
     {
         [ActionKind.MarkPlexPlayed.Value()] = "Mark played in Plex",
         [ActionKind.SetFileWatched.Value()] = "Set watched in Shoko",
+        [Wire.UserSetWatched] = "Set watched in Shoko",
         [ActionKind.Report.Value()] = "Reported only",
     };
 
