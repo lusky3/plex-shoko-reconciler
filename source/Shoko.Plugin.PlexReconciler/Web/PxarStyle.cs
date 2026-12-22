@@ -100,6 +100,8 @@ public static partial class PxarStyle
 
         form{display:inline-block;margin:.25rem 0}
         .panel form,form:has(>.scroll){display:block}
+        td>select+div{margin-top:.35rem}
+        form:has(>.scroll) td{overflow-wrap:anywhere}
         td>input{width:100%;box-sizing:border-box}
         form[method=get]{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.75rem 1rem;margin:.9rem 0}
         label{display:inline-flex;flex-direction:column;gap:.25rem;font-size:.8rem;color:var(--muted)}
@@ -121,6 +123,7 @@ public static partial class PxarStyle
         @media (pointer:coarse){.actions a,button,select,input:not([type=checkbox],[type=hidden]){min-height:2.75rem}}
         @media (max-width:40rem){
         main{padding-top:1rem}
+        td>select,td>select+div{max-width:12rem}
         .kv,.kv tbody,.kv tr,.kv th,.kv td{display:block;width:auto}
         .kv th{padding-bottom:0;border-bottom:0}
         .stats{grid-template-columns:1fr 1fr}}

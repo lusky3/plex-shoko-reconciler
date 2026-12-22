@@ -384,7 +384,7 @@ public static class PxarHtmlRenderer
         sb.Append("<p>Webhook agent, trigger on Watched:</p>");
         sb.Append($"<p>URL: <code>{E(v.BaseUrl + "/pxar/trigger")}</code>, method POST</p>");
         sb.Append($"<p>JSON Headers: <code>{E("{\"X-Pxar-Token\": \"" + token + "\"}")}</code></p>");
-        sb.Append($"<p>JSON Data: <code>{E("{\"rating_key\": \"{rating_key}\"}")}</code></p>");
+        sb.Append($"<p>JSON Data: <code>{E("{\"rating_key\": \"{rating_key}\", \"account_id\": \"{user_id}\"}")}</code></p>");
         sb.Append("<p class=\"note\">Test Notifications sends the header and data fields of the dialog itself, not the saved ones, "
             + "so fill the header in there too. A test with empty data queues a full apply run.</p>");
         sb.Append("<h3>Plex</h3>");

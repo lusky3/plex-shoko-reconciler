@@ -1722,7 +1722,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var page = await Get("/pxar");
         Assert.Contains("<code>http://localhost/pxar/trigger</code>", page);
         Assert.Contains("X-Pxar-Token", page);
-        Assert.Contains("{&quot;rating_key&quot;: &quot;{rating_key}&quot;}", page);
+        Assert.Contains("<code>{&quot;rating_key&quot;: &quot;{rating_key}&quot;, &quot;account_id&quot;: &quot;{user_id}&quot;}</code>", page);
         Assert.Contains("/pxar/webhook/plex?token=YOUR_WEBHOOK_TOKEN", page);
         Assert.Contains("Test Notifications", page);
         Assert.DoesNotContain("Addresses for Plex and Tautulli", page);

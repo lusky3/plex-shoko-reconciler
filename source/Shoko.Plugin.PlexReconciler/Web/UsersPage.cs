@@ -3,7 +3,6 @@ using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Primitives;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
@@ -46,7 +45,7 @@ public static class UsersPage
     /// <summary><c>user_20</c> holds the Shoko user id chosen for Plex account 20, or nothing for "not synced".</summary>
     private const string UserField = "user_";
 
-    /// <summary><c>shown_20</c> repeats what <c>user_20</c> was when the page was made, so a choice nobody touched is told apart.</summary>
+    /// <summary><c>shown_20</c> repeats what <c>user_20</c> was when the page was made, so that a page that is out of date is noticed.</summary>
     private const string ShownField = "shown_";
 
     private const string What = "the user pairs";
@@ -101,7 +100,7 @@ public static class UsersPage
             // Both checks and the change are one step, on the rules and the users as they are now: the page may have
             // been open for a while, and another admin may have saved since. A refusal leaves the step by exception,
             // so nothing is written.
-            settings.UpdateRules(r => r.UserMappings = Apply(Stored(r), choices, names, users.ListUsers()));
+            settings.UpdateRules(r => r.UserMappings = Apply(Stored(r), form, choices, names, users.ListUsers()));
         }
         catch (RefusedException ex)
         {
@@ -124,8 +123,7 @@ public static class UsersPage
     /// <summary>The form cannot be saved. The message is for the admin and may name an account, so it is never logged.</summary>
     private sealed class RefusedException(string message) : Exception(message);
 
-    /// <param name="Changed">False when the admin left the field as the page showed it.</param>
-    private sealed record Choice(long PlexAccountId, int? ShokoUserId, bool Changed);
+    private sealed record Choice(long PlexAccountId, int? ShokoUserId);
 
     /// <summary>The stored pairs. A file edited by hand can hold no list at all, or null entries.</summary>
     internal static List<UserMapping> Stored(ReconcileRules rules) => [.. (rules.UserMappings ?? []).Where(pair => pair is not null)];
@@ -146,7 +144,7 @@ public static class UsersPage
                 throw new RefusedException(problem);
             if (values.Count != 1)
                 throw new RefusedException("A Plex account can be paired only once.");
-            choices.Add(new Choice(account, ParseShokoUser(values.ToString()), Changed: !WasShown(form, account, values)));
+            choices.Add(new Choice(account, ParseShokoUser(values.ToString())));
         }
 
         return choices.Count > 0 ? choices : throw new RefusedException("The form names no Plex account.");
@@ -157,39 +155,48 @@ public static class UsersPage
         : int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var user) ? user
         : throw new RefusedException("The Shoko user of a Plex account must be a whole number.");
 
-    private static bool WasShown(IFormCollection form, long account, StringValues value) =>
-        form.TryGetValue(ShownField + Number(account), out var shown) && shown == value;
+    /// <summary>
+    /// Whether a pair the page showed is stored differently now. Then no choice of the form can be trusted, not even an
+    /// untouched one: "not synced" may be the pair the admin meant to undo. A form without these fields is never out of date.
+    /// </summary>
+    private static bool IsOutOfDate(IFormCollection form, IReadOnlyList<UserMapping> stored)
+    {
+        var now = stored.DistinctBy(pair => pair.PlexAccountId)
+            .ToDictionary(pair => Number(pair.PlexAccountId), pair => Number(pair.ShokoUserId), StringComparer.Ordinal);
+        return form.Where(f => f.Key.StartsWith(ShownField, StringComparison.OrdinalIgnoreCase))
+            .Any(f => f.Value.ToString() != now.GetValueOrDefault(f.Key[ShownField.Length..], ""));
+    }
 
     /// <summary>
     /// The pairs to save: the stored ones in their order with the form's choices applied, then the new ones. A pair the
-    /// form does not name, or whose field was left as shown, stays as it is stored.
+    /// form does not name stays. Every pair takes the name Plex gives its account now.
     /// </summary>
     /// <param name="names">The accounts Plex lists, with the names it gives them.</param>
-    /// <exception cref="RefusedException">The result cannot be saved.</exception>
+    /// <exception cref="RefusedException">The form is out of date, or the result cannot be saved.</exception>
     private static List<UserMapping> Apply(
-        List<UserMapping> stored, List<Choice> choices, Dictionary<long, string> names, ShokoUserList shoko)
+        List<UserMapping> stored, IFormCollection form, List<Choice> choices, Dictionary<long, string> names, ShokoUserList shoko)
     {
-        var changed = choices.Where(c => c.Changed).ToDictionary(c => c.PlexAccountId);
+        if (IsOutOfDate(form, stored))
+            throw new RefusedException("The pairs were changed since this page was opened. Open the page again and repeat your changes.");
         var paired = stored.Select(pair => pair.PlexAccountId).ToHashSet();
-        if (changed.Keys.Where(id => !paired.Contains(id) && !names.ContainsKey(id)).Select(id => (long?)id).FirstOrDefault() is { } unknown)
-            throw new RefusedException($"Plex does not list account {Number(unknown)} and it is not paired.");
+        if (choices.Find(c => !paired.Contains(c.PlexAccountId) && !names.ContainsKey(c.PlexAccountId)) is { } unknown)
+            throw new RefusedException($"Plex does not list account {Number(unknown.PlexAccountId)} and it is not paired.");
 
+        var chosen = choices.ToDictionary(c => c.PlexAccountId, c => c.ShokoUserId);
         var result = new List<UserMapping>();
         foreach (var pair in stored)
         {
-            if (!changed.TryGetValue(pair.PlexAccountId, out var choice))
-                result.Add(pair);
-            else if (choice.ShokoUserId is { } user)
+            if (chosen.GetValueOrDefault(pair.PlexAccountId, pair.ShokoUserId) is { } user)
                 result.Add(new UserMapping(pair.PlexAccountId, NameOf(pair, names), user));
         }
-        foreach (var choice in choices.Where(c => c.Changed && !paired.Contains(c.PlexAccountId)))
+        foreach (var choice in choices.Where(c => !paired.Contains(c.PlexAccountId)))
         {
             if (choice.ShokoUserId is { } user)
                 result.Add(new UserMapping(choice.PlexAccountId, names[choice.PlexAccountId], user));
         }
 
         if (UserMappingCheck.ProblemWithList(result) is { } problem)
-            throw new RefusedException(problem);
+            throw new RefusedException(Clashing(result) + problem);
         foreach (var pair in result)
         {
             if (UserMappingCheck.ProblemWithShokoUser(pair, shoko) is { } reason)
@@ -198,6 +205,16 @@ public static class UsersPage
 
         return result;
     }
+
+    /// <summary>
+    /// The accounts of the first Shoko user that is chosen more than once, to put before the problem, whose own text
+    /// names nobody. The ids tell accounts of one name apart.
+    /// </summary>
+    private static string Clashing(IEnumerable<UserMapping> pairs) =>
+        pairs.GroupBy(pair => pair.ShokoUserId).FirstOrDefault(user => user.Count() > 1) is { } clash
+            ? string.Join(", ", clash.Select(pair => SyncUser.Label(pair.PlexAccountId, pair.PlexAccountName)
+                + (string.IsNullOrWhiteSpace(pair.PlexAccountName) ? "" : $" (id {Number(pair.PlexAccountId)})"))) + ": "
+            : "";
 
     /// <summary>The name Plex gives a paired account now, else the one it was paired under.</summary>
     private static string NameOf(UserMapping pair, IReadOnlyDictionary<long, string> names) =>
@@ -263,7 +280,7 @@ public static class UsersPage
         }
 
         var rows = v.Others
-            .Select(row => new[] { Account(row), editable ? Dropdown(row, v, offered) : ShokoUser(row.ShokoUserId, v), Direction(row, v) })
+            .Select(row => new[] { Account(row), editable ? Dropdown(row, v, offered) : ShokoUser(row.ShokoUserId, v) + LeftOut(row, v), Direction(row, v) })
             .Prepend([Owner(v.OwnerName), OwnersShokoUser(v), "both ways"]);
         var table = PxarHtmlRenderer.Table(["Plex account", "Shoko user", "Direction"], rows, "", "Users");
         var notes = Notes(v);
@@ -319,21 +336,35 @@ public static class UsersPage
         var label = SyncUser.Label(row.PlexAccountId, row.Name) + (string.IsNullOrWhiteSpace(row.Name) ? "" : ", id " + Number(row.PlexAccountId));
         var stored = row.ShokoUserId is { } id ? Number(id) : "";
         var options = offered.Select(user => (Value: Number(user.Id), Text: ShokoName(user.Id, v))).Prepend((Value: "", Text: "not synced")).ToList();
+        var describedBy = "";
         if (row.ShokoUserId is { } paired && ProblemWith(paired, v) is not null)
+        {
             options.Add((stored, ShokoName(paired, v) + " (not available)"));
+            describedBy = $" aria-describedby=\"{ProblemId(row)}\"";
+        }
+
         return Markup.Trusted(
             $"<input type=\"hidden\" name=\"{ShownField}{Number(row.PlexAccountId)}\" value=\"{stored}\">"
-            + $"<select name=\"{UserField}{Number(row.PlexAccountId)}\" aria-label=\"{Markup.Encode("Shoko user for " + label)}\">"
+            + $"<select name=\"{UserField}{Number(row.PlexAccountId)}\" aria-label=\"{Markup.Encode("Shoko user for " + label)}\"{describedBy}>"
             + string.Concat(options.Select(o =>
                 $"<option value=\"{o.Value}\"{(o.Value == stored ? " selected" : "")}>{Markup.Encode(o.Text)}</option>"))
-            + "</select>");
+            + "</select>") + LeftOut(row, v, $" id=\"{ProblemId(row)}\"");
     }
+
+    private static string ProblemId(UserRow row) => "problem_" + Number(row.PlexAccountId);
+
+    /// <summary>
+    /// Why a run leaves the pair out; empty when it does not. It stands under the Shoko user, not in a column of its
+    /// own, so that a narrow screen shows it without scrolling sideways.
+    /// </summary>
+    private static Markup LeftOut(UserRow row, UsersView v, string attributes = "") =>
+        row.ShokoUserId is { } user && ProblemWith(user, v) is { } problem
+            ? Markup.Trusted($"<div{attributes}>") + PxarHtmlRenderer.Span("warn", "left out") + " " + problem + Markup.Trusted("</div>")
+            : Markup.Trusted("");
 
     /// <summary>What a run does with the pair as it is stored.</summary>
     private static Markup Direction(UserRow row, UsersView v) =>
-        row.ShokoUserId is not { } user ? "-"
-        : ProblemWith(user, v) is { } problem ? PxarHtmlRenderer.Span("warn", "left out") + " " + problem
-        : "Plex to Shoko";
+        row.ShokoUserId is { } user && ProblemWith(user, v) is null ? "Plex to Shoko" : "-";
 
     private static string Number(long value) => value.ToString(CultureInfo.InvariantCulture);
 }

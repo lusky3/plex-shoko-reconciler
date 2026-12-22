@@ -27,6 +27,8 @@ public sealed class UsersPageTests : IAsyncDisposable
     private const string NotOffered =
         "Shoko's AniDB user and the user the Plex owner syncs with cannot be chosen, because another person's watches would then count as the owner's.";
 
+    private const string OutOfDate = "The pairs were changed since this page was opened. Open the page again and repeat your changes.";
+
     private sealed class CapturingLogs : ILoggerProvider, ILogger
     {
         public List<string> Lines { get; } = [];
@@ -276,7 +278,10 @@ public sealed class UsersPageTests : IAsyncDisposable
         var page = await Get();
 
         Assert.Equal(option, SelectedOption(Dropdown(page, 20)));
-        Assert.Contains($"<td><span class=\"warn\">left out</span> {Markup.Encode(reason)}</td>", page);
+        // The reason is in the dropdown's own cell, so a narrow screen shows it, and is read out with the dropdown.
+        Assert.Contains(" aria-describedby=\"problem_20\"", Dropdown(page, 20));
+        Assert.Contains($"</select><div id=\"problem_20\"><span class=\"warn\">left out</span> {Markup.Encode(reason)}</div></td><td>-</td>", page);
+        Assert.DoesNotContain("aria-describedby", Dropdown(page, 30));
         Assert.DoesNotContain("not available", Dropdown(page, 30));
     }
 
@@ -368,14 +373,83 @@ public sealed class UsersPageTests : IAsyncDisposable
     public async Task APairSavedWhileTheFormWasOpenIsKept()
     {
         var open = await Get();
-        Pair(new UserMapping(30, "kid", 4));
-        _rules.PlexSections = [4, 7];
+        var kid = new UserMapping(30, "kid", 4);
+        Pair(kid);
 
-        // The form still says "not synced" for kid, but the admin did not choose that.
-        await AssertSaved(await Save(Submit(open, ("user_20", "3"))));
+        await AssertRefused(await Save(Submit(open, ("user_20", "3"))), OutOfDate, kid);
+        Assert.Equal([4], _rules.PlexSections);
+    }
 
-        Assert.Equal([new UserMapping(30, "kid", 4), new UserMapping(20, "partner", 3)], _rules.UserMappings);
-        Assert.Equal([4, 7], _rules.PlexSections);
+    [Fact]
+    public async Task AnOldTabThatLeavesAnAccountUnpairedDoesNotReportThatAsSaved()
+    {
+        var oldTab = await Get();
+        await AssertSaved(await Save(Submit(await Get(), ("user_20", "3"))));
+
+        await AssertRefused(await Save(Submit(oldTab)), OutOfDate, new UserMapping(20, "partner", 3));
+    }
+
+    [Theory]
+    [InlineData("4")]
+    [InlineData("")]
+    public async Task AChoiceMadeOnAnOldPageIsRefusedWhenThePairChanged(string choice)
+    {
+        _shoko.Users.Add(new ShokoUserInfo(5, "five", false));
+        Pair(new UserMapping(20, "partner", 3));
+        var open = await Get();
+        Pair(new UserMapping(20, "partner", 5));
+
+        await AssertRefused(await Save(Submit(open, ("user_20", choice))), OutOfDate, new UserMapping(20, "partner", 5));
+    }
+
+    [Fact]
+    public async Task AFormThatShowsAPairThatWasRemovedIsRefused()
+    {
+        Pair(new UserMapping(20, "partner", 3));
+        var open = await Get();
+        Pair();
+
+        await AssertRefused(await Save(Submit(open)), OutOfDate);
+    }
+
+    [Fact]
+    public async Task AnOpenFormIsComparedWithThePairsAtTheMomentOfSaving()
+    {
+        var open = await Get();
+        var kid = new UserMapping(30, "kid", 4);
+        _onAccounts = () => Pair(kid);
+
+        await AssertRefused(await Save(Submit(open, ("user_20", "3"))), OutOfDate, kid);
+    }
+
+    [Fact]
+    public async Task ASaveTakesOverTheNamesPlexGivesNow()
+    {
+        Pair(new UserMapping(20, "old name", 3), new UserMapping(30, "kid", 4), new UserMapping(40, "gone", 5));
+        _shoko.Users.AddRange([new ShokoUserInfo(5, "five", false), new ShokoUserInfo(6, "six", false)]);
+        _accounts[2] = new PlexAccount(30, " ");
+        _accounts.Add(new PlexAccount(50, "friend"));
+
+        // Accounts 20, 30 and 40 are not in the form at all.
+        await AssertSaved(await Save(("user_50", "6")));
+        Assert.Equal(
+            [new UserMapping(20, "partner", 3), new UserMapping(30, "kid", 4), new UserMapping(40, "gone", 5), new UserMapping(50, "friend", 6)],
+            _rules.UserMappings);
+
+        _accounts[1] = new PlexAccount(20, "newer name");
+        await AssertSaved(await Save(Submit(await Get())));
+        Assert.Equal("newer name", _rules.UserMappings[0].PlexAccountName);
+    }
+
+    [Fact]
+    public async Task ARefusalOverOneShokoUserNamesTheAccountsThatClash()
+    {
+        _accounts[1] = new PlexAccount(20, "<b>partner");
+        _accounts.AddRange([new PlexAccount(31, ""), new PlexAccount(40, "guest")]);
+
+        await AssertRefused(
+            await Save(("user_20", "3"), ("user_30", "3"), ("user_31", "3"), ("user_40", "4")),
+            "<b>partner (id 20), kid (id 30), Plex account 31: A Shoko user can be paired only once.");
     }
 
     [Fact]
@@ -396,7 +470,7 @@ public sealed class UsersPageTests : IAsyncDisposable
         // Another admin gives the same Shoko user away while this save waits for Plex.
         _onAccounts = () => Pair(new UserMapping(30, "kid", 3));
 
-        await AssertRefused(await Save(("user_20", "3")), "A Shoko user can be paired only once.", new UserMapping(30, "kid", 3));
+        await AssertRefused(await Save(("user_20", "3")), "kid (id 30), partner (id 20): A Shoko user can be paired only once.", new UserMapping(30, "kid", 3));
     }
 
     [Fact]
@@ -414,7 +488,7 @@ public sealed class UsersPageTests : IAsyncDisposable
     [InlineData("user_20", "9", "partner: The Shoko user no longer exists.")]
     [InlineData("user_20", "1", "partner: The Shoko user is the one the Plex owner syncs with.")]
     [InlineData("user_20", "2", "partner: The Shoko user is Shoko's AniDB user.")]
-    [InlineData("user_20", "4", "A Shoko user can be paired only once.")]
+    [InlineData("user_20", "4", "kid (id 30), partner (id 20): A Shoko user can be paired only once.")]
     [InlineData("user_20", "x", "The Shoko user of a Plex account must be a whole number.")]
     [InlineData("user_20", "-3", "The Shoko user of a Plex account must be a whole number.")]
     [InlineData("user_20", " ", "The Shoko user of a Plex account must be a whole number.")]
@@ -507,7 +581,7 @@ public sealed class UsersPageTests : IAsyncDisposable
 
         Assert.Contains("Plex could not be reached", page);
         Assert.Contains("<td>partner <small>id 20</small></td><td>shoko-partner</td><td>Plex to Shoko</td>", page);
-        Assert.Contains("<td>Plex account 30</td><td>Shoko user 9</td><td><span class=\"warn\">left out</span> The Shoko user no longer exists.</td>", page);
+        Assert.Contains("<td>Plex account 30</td><td>Shoko user 9<div><span class=\"warn\">left out</span> The Shoko user no longer exists.</div></td><td>-</td>", page);
         Assert.DoesNotContain("<form", page);
         Assert.DoesNotContain("guest", page);
         Assert.DoesNotContain(PlexSecret, page);
