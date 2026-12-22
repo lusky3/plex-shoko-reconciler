@@ -818,7 +818,8 @@ public sealed class ReconcileWorkerTests : IDisposable
         _h.NewWatch();
         var worker = Worker();
         await worker.StartAsync(Ct);
-        await Until(worker, s => s.LoopRunning);
+        // Not LoopRunning: that is set before the loop decides whether to poll, and the heartbeat does not wait for it.
+        await Until(worker, s => s.EffectivePollMinutes == 0);
 
         _time.Advance(TimeSpan.FromDays(2));
         await Until(worker, s => s.Heartbeat == Start + TimeSpan.FromDays(2)); // the timers were serviced
