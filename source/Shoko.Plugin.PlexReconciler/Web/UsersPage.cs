@@ -157,14 +157,23 @@ public static class UsersPage
 
     /// <summary>
     /// Whether a pair the page showed is stored differently now. Then no choice of the form can be trusted, not even an
-    /// untouched one: "not synced" may be the pair the admin meant to undo. A form without these fields is never out of date.
+    /// untouched one: "not synced" may be the pair the admin meant to undo. An account whose choice is what is stored now
+    /// does not count, so that the same form can be sent twice. A form without these fields is never out of date.
     /// </summary>
-    private static bool IsOutOfDate(IFormCollection form, IReadOnlyList<UserMapping> stored)
+    private static bool IsOutOfDate(IFormCollection form, IReadOnlyList<Choice> choices, IReadOnlyList<UserMapping> stored)
     {
         var now = stored.DistinctBy(pair => pair.PlexAccountId)
             .ToDictionary(pair => Number(pair.PlexAccountId), pair => Number(pair.ShokoUserId), StringComparer.Ordinal);
+        var chosen = choices.ToDictionary(
+            c => Number(c.PlexAccountId), c => c.ShokoUserId is { } user ? Number(user) : "", StringComparer.Ordinal);
         return form.Where(f => f.Key.StartsWith(ShownField, StringComparison.OrdinalIgnoreCase))
-            .Any(f => f.Value.ToString() != now.GetValueOrDefault(f.Key[ShownField.Length..], ""));
+            .Any(f => Differs(f.Key[ShownField.Length..], f.Value.ToString()));
+
+        bool Differs(string account, string shown)
+        {
+            var current = now.GetValueOrDefault(account, "");
+            return shown != current && chosen.GetValueOrDefault(account) != current;
+        }
     }
 
     /// <summary>
@@ -176,10 +185,10 @@ public static class UsersPage
     private static List<UserMapping> Apply(
         List<UserMapping> stored, IFormCollection form, List<Choice> choices, Dictionary<long, string> names, ShokoUserList shoko)
     {
-        if (IsOutOfDate(form, stored))
+        if (IsOutOfDate(form, choices, stored))
             throw new RefusedException("The pairs were changed since this page was opened. Open the page again and repeat your changes.");
         var paired = stored.Select(pair => pair.PlexAccountId).ToHashSet();
-        if (choices.Find(c => !paired.Contains(c.PlexAccountId) && !names.ContainsKey(c.PlexAccountId)) is { } unknown)
+        if (choices.Find(c => c.ShokoUserId is not null && !paired.Contains(c.PlexAccountId) && !names.ContainsKey(c.PlexAccountId)) is { } unknown)
             throw new RefusedException($"Plex does not list account {Number(unknown.PlexAccountId)} and it is not paired.");
 
         var chosen = choices.ToDictionary(c => c.PlexAccountId, c => c.ShokoUserId);

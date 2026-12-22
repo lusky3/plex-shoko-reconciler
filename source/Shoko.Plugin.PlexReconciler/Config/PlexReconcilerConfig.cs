@@ -66,8 +66,8 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     /// <summary>A new webhook token: 16 random bytes from a cryptographic generator, as 32 lowercase hex characters.</summary>
     public static string NewWebhookToken() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 
-    /// <summary>Shoko user whose watch data is read and written; <c>null</c> means the first admin user.</summary>
-    [Display(Name = "Shoko user id", Description = "Shoko user whose watch data is read and written. Empty uses the first admin user.")]
+    /// <summary>The Plex owner's Shoko user, whose watch data is read and written; <c>null</c> means the first admin user.</summary>
+    [Display(Name = "Shoko user id", Description = "The Shoko user the Plex owner syncs with: its watch data is read and written. Empty uses the first admin user. Other people are paired on the plugin's Users page.")]
     public int? ShokoUserId { get; set; }
 
     /// <summary>

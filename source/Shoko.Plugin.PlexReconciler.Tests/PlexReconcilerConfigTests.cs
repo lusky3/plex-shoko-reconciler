@@ -138,6 +138,12 @@ public sealed class PlexReconcilerConfigTests
     }
 
     [Fact]
+    public void TheShokoUserDescriptionIsAboutThePlexOwner() =>
+        Assert.Equal(
+            "The Shoko user the Plex owner syncs with: its watch data is read and written. Empty uses the first admin user. Other people are paired on the plugin's Users page.",
+            Prop(nameof(PlexReconcilerConfig.ShokoUserId)).GetCustomAttribute<DisplayAttribute>()!.Description);
+
+    [Fact]
     public void ThePollIntervalDescriptionNamesTheEffectiveLimit() =>
         Assert.Contains(
             "above 7 days are treated as 7 days",

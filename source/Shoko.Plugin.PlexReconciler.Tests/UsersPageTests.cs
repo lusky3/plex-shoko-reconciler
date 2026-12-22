@@ -412,6 +412,49 @@ public sealed class UsersPageTests : IAsyncDisposable
         await AssertRefused(await Save(Submit(open)), OutOfDate);
     }
 
+    [Theory]
+    [InlineData("4")]
+    [InlineData("")]
+    public async Task SendingTheSameFormTwiceIsSavedBothTimes(string choice)
+    {
+        Pair(new UserMapping(20, "partner", 3));
+        var form = Submit(await Get(), ("user_20", choice));
+        UserMapping[] expected = choice.Length == 0 ? [] : [new UserMapping(20, "partner", 4)];
+
+        await AssertSaved(await Save(form));
+        await AssertSaved(await Save(form));
+
+        Assert.Equal(expected, _rules.UserMappings);
+    }
+
+    [Fact]
+    public async Task ARepeatedFormIsRefusedWhenAnotherPairItShowedChanged()
+    {
+        var form = Submit(await Get(), ("user_20", "3"));
+        await AssertSaved(await Save(form));
+        UserMapping[] stored = [new(20, "partner", 3), new(30, "kid", 4)];
+        Pair(stored);
+
+        await AssertRefused(await Save(form), OutOfDate, stored);
+    }
+
+    [Fact]
+    public async Task AShownPairWithoutAChoiceIsStillComparedWithTheStoredOne() =>
+        await AssertRefused(await Save(("shown_30", "4"), ("user_20", "3")), OutOfDate);
+
+    [Fact]
+    public async Task RemovingAnAccountPlexNoLongerListsCanBeRepeated()
+    {
+        _accounts.RemoveAll(a => a.Id == 20);
+        Pair(new UserMapping(20, "partner", 3), new UserMapping(30, "kid", 4));
+        var form = Submit(await Get(), ("user_20", ""));
+
+        await AssertSaved(await Save(form));
+        await AssertSaved(await Save(form));
+
+        Assert.Equal([new UserMapping(30, "kid", 4)], _rules.UserMappings);
+    }
+
     [Fact]
     public async Task AnOpenFormIsComparedWithThePairsAtTheMomentOfSaving()
     {

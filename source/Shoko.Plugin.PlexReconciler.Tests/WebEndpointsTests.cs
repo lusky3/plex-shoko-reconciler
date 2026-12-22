@@ -554,6 +554,36 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         Assert.Null(Dequeued());
     }
 
+    // \uD800 alone is half a character: valid JSON syntax, but not text. A name that holds one is only read when the
+    // search for another name reaches it.
+    [Theory]
+    [InlineData("""{"event":"\uD800"}""")]
+    [InlineData("""{"event":"media.scrobble","Metadata":{"ratingKey":"\uD800","librarySectionID":4}}""")]
+    [InlineData("""{"event":"media.scrobble","Metadata":{"ratingKey":"555","librarySectionID":"\uD800"}}""")]
+    [InlineData("""{"\uD800 a long name":1}""")]
+    [InlineData("""{"event":"media.scrobble","Metadata":{"ratingKey":"555","librarySectionID":4},"\uD800 a long name":1}""")]
+    [InlineData("""{"\uD800 a long name":1,"event":"media.scrobble"}""")]
+    [InlineData("""{"event":"media.scrobble","Metadata":{"ratingKey":"555","librarySectionID":4,"\uD800 a long name":1}}""")]
+    [InlineData("""{"event":"media.scrobble","Metadata":{"\uD800 a long name":1,"ratingKey":"555"}}""")]
+    public async Task APayloadWithTextThatIsNotValidIsRejected(string payload)
+    {
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload));
+
+        await AssertError(response, HttpStatusCode.BadRequest, "payload_invalid");
+        Assert.Null(Dequeued());
+    }
+
+    [Theory]
+    [InlineData("""{"\uD800 a long name":1,"event":"media.scrobble","Metadata":{"ratingKey":"555","librarySectionID":4}}""")]
+    [InlineData("""{"event":"media.scrobble","Metadata":{"\uD800 a long name":1,"ratingKey":"555","librarySectionID":4}}""")]
+    public async Task AScrobbleWhoseWantedNamesAreFoundBeforeTheBadOneCounts(string payload)
+    {
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(["555"], Dequeued()!.RatingKeys);
+    }
+
     [Fact]
     public async Task MissingPayloadFieldAndNonFormBodiesAreRejected()
     {
@@ -600,6 +630,9 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     [InlineData(null, null)]
     [InlineData("""{"id":"abc"}""", null)]
     [InlineData("""{"id":"\uD800"}""", null)]
+    [InlineData("""{"id":20,"\uD800 a long name":1}""", null)]
+    [InlineData("""{"\uD800 a long name":1,"id":20}""", 20L)] // the id is found before the bad name is read
+    [InlineData("""{"\uD800 a long name":1}""", null)]
     [InlineData("""{"id":-20}""", null)]
     [InlineData("""{"id":20.5}""", null)]
     [InlineData("""{"id":123456789012345678901234567890}""", null)]
@@ -795,6 +828,12 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     [Theory]
     [InlineData("not json", "invalid_json")]
     [InlineData("{\"rating_key\":", "invalid_json")]
+    [InlineData("""{"rating_key":"\uD800"}""", "invalid_json")]
+    [InlineData("""{"rating_keys":["5","\uD800"]}""", "invalid_json")]
+    [InlineData("""{"rating_key":"5","\uD800 a long name":1}""", "invalid_json")]
+    [InlineData("""{"\uD800 a long name":1,"rating_key":"5"}""", "invalid_json")]
+    [InlineData("""{"\uD800 a long name":1,"rating_key":"5","rating_keys":["6"]}""", "invalid_json")]
+    [InlineData("""{"rating_key":"5","rating_keys":["6"],"account_id":20,"\uD800 a long name":1}""", "invalid_json")]
     [InlineData("[1]", "invalid_body")]
     [InlineData("\"5\"", "invalid_body")]
     [InlineData("""{"rating_key":"12abc"}""", "invalid_rating_key")]

@@ -60,7 +60,7 @@ public sealed class ApplyChangesAction(ReconcileWorker worker, IReconcileSetting
     public override bool RequiresConfirmation => true;
 
     public override string? ConfirmationMessage =>
-        "This marks items played on Plex and files watched on AniDB, up to the Max writes per run setting.";
+        "This marks items played on Plex and files watched on AniDB for the Plex owner, and saves the plays of paired users in Shoko, all up to the Max writes per run setting.";
 }
 
 /// <summary>Plans the same changes as Apply and writes nothing.</summary>

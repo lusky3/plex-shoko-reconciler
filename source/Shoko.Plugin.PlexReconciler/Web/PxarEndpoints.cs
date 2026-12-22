@@ -285,18 +285,27 @@ public static class PxarEndpoints
                 ? new WebhookEvent.Scrobble(ratingKey, ScalarKey(meta, "librarySectionID"), WebhookAccountId(root))
                 : new WebhookEvent.Invalid("rating_key_missing", "Metadata.ratingKey is missing");
         }
-        catch (JsonException)
+        catch (Exception ex) when (IsBadJson(ex))
         {
             return new WebhookEvent.Invalid("payload_invalid", "payload is not valid JSON");
         }
     }
 
     /// <summary>Never an error: a scrobble counts whatever its <c>Account</c> looks like.</summary>
-    private static long? WebhookAccountId(JsonElement root) =>
-        root.TryGetProperty("Account", out var account) && account.ValueKind == JsonValueKind.Object
-        && account.TryGetProperty("id", out var id)
-            ? AccountId(AccountText(id))
-            : null;
+    private static long? WebhookAccountId(JsonElement root)
+    {
+        try
+        {
+            return root.TryGetProperty("Account", out var account) && account.ValueKind == JsonValueKind.Object
+                && account.TryGetProperty("id", out var id)
+                    ? AccountId(ScalarText(id))
+                    : null;
+        }
+        catch (InvalidOperationException) // text that is not valid; see IsBadJson
+        {
+            return null;
+        }
+    }
 
     /// <summary>Only a scrobble that names one of the selected libraries counts.</summary>
     private static bool InConfiguredSections(ReconcileRules rules, string? section) =>
@@ -534,7 +543,7 @@ public static class PxarEndpoints
                 return accountError;
             return null;
         }
-        catch (JsonException)
+        catch (Exception ex) when (IsBadJson(ex))
         {
             return BadRequest("invalid_json", "body is not valid JSON");
         }
@@ -611,6 +620,13 @@ public static class PxarEndpoints
         if (feature is { IsReadOnly: false })
             feature.MaxRequestBodySize = max;
     }
+
+    /// <summary>
+    /// What reading a caller's JSON throws when it is not usable: it does not parse, or a string or property name in
+    /// it is not valid text (an unpaired surrogate). The second is only found when that text is read, and looking up
+    /// one property can read the names of others.
+    /// </summary>
+    private static bool IsBadJson(Exception ex) => ex is JsonException or InvalidOperationException;
 
     private static string? ScalarText(JsonElement e) => e.ValueKind switch
     {

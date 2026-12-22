@@ -174,6 +174,12 @@ public sealed class PxarUiPartsTests
     }
 
     [Fact]
+    public void TheStaleMyListLabelIsAboutThePlexOwner() =>
+        Assert.Equal(
+            "The Plex owner's watch date is held back until the MyList is available. Run 'Sync MyList' in Shoko.",
+            PxarLabels.ForReason(Domain.Reasons.StaleSnapshot)!.Description);
+
+    [Fact]
     public void ThePartlyHeldMultiEpisodeFileLabelSaysNothingWasWrittenAndAFreshReadSettlesIt()
     {
         var label = PxarLabels.ForReason("snapshot_incomplete_multi_episode");

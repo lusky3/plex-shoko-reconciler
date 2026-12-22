@@ -682,9 +682,13 @@ public sealed class PlexClient : IPlexClient
         throw new InvalidDataException("Timestamp is not a finite number");
     }
 
-    /// <summary>What the parsers throw for a body that is JSON but not the shape Plex documents.</summary>
+    /// <summary>
+    /// What the parsers throw for a body that is JSON but not the shape Plex documents. An
+    /// <see cref="InvalidOperationException"/> is a string or name that is not valid text (an unpaired surrogate).
+    /// </summary>
     private static bool IsMalformedBody(Exception ex) =>
-        ex is InvalidDataException or FormatException or OverflowException or ArgumentOutOfRangeException;
+        ex is InvalidDataException or FormatException or OverflowException or ArgumentOutOfRangeException
+            or InvalidOperationException;
 
     private static PlexException BadBody(string path, Exception ex) =>
         new($"Plex GET {path} returned an unexpected body ({ex.GetType().Name})", ex);

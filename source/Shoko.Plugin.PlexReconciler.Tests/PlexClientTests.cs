@@ -652,6 +652,32 @@ public sealed class PlexClientTests
     }
 
     [Theory]
+    [InlineData("""{"MediaContainer":{"Account":[{"id":20,"name":"partner\uD800"}]}}""")]
+    [InlineData("""{"MediaContainer":{"Account":[{"id":20,"name":"partner","\uD800 a long name":1}]}}""")]
+    [InlineData("""{"MediaContainer":{"Account":[{"\uD800 a long name":1,"name":"partner"}]}}""")]
+    public async Task AnAccountWithTextThatIsNotValidRaisesPlexException(string body)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(body));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).GetAccountsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /accounts returned an unexpected body (InvalidOperationException)", ex.Message);
+        Assert.DoesNotContain("partner", ex.ToString());
+    }
+
+    [Fact]
+    public async Task TheRefusalOfAnotherAccountsPlayKeepsItsOwnMessage()
+    {
+        var handler = new FakeHttpMessageHandler(HistPage(new object[] { new { ratingKey = "100", viewedAt = 1000, accountID = 1 } }));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).GetAccountHistoryAsync(4, 20, TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /status/sessions/history/all returned a play of another account", ex.Message);
+    }
+
+    [Theory]
     [InlineData("""{"MediaContainer":{"Account":[{"name":"partner"}]}}""")]
     [InlineData("""{"MediaContainer":{"Account":[{"id":"abc","name":"partner"}]}}""")]
     public async Task AnAccountWithoutANumericIdRaisesPlexException(string body)
