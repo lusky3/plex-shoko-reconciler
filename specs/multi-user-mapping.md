@@ -60,6 +60,9 @@ Read in code or documentation, not tested on a live server unless stated.
 - `LedgerStore.AppliedSets` returns every applied `SetFileWatched` row and `SeenSuccess` matches on the file id alone.
   Neither knows about users. A second user's row in that form would count as the owner's watch, and could plan an R1.
 - `ReconcilePlanner` sends an item with no play to R1. For another user that must not happen.
+- Checked on a live server on 2026-12-22: with the owner token, `accountID` returned the plays of one other named
+  account, and its id matched `/accounts`. Whether that account is managed, Home or shared was not recorded.
+- The same server's `/accounts` lists about 60 accounts with an empty name next to 9 named ones.
 - The re-check schedule and its probe ask about the owner's view count only.
 
 ## Acceptance criteria
@@ -131,7 +134,8 @@ Read in code or documentation, not tested on a live server unless stated.
 
 - **U-1** A Users page, linked from Status, shows accounts from `/accounts` that have at least one play on the server,
   plus every account already paired. It asks Plex for one history row per account, not the full history. The owner is
-  shown first and cannot be edited.
+  shown first and cannot be edited. Accounts without a name are not asked about or offered, unless already paired; the
+  page says how many were left out.
 
 ```
 Plex account         Shoko user         Direction
@@ -163,8 +167,9 @@ route, within the existing patterns.
 
 Before any code is written, because the whole approach rests on it:
 
-1. `accountID` returns another user's plays with the owner token, for a managed, a Home and a shared account.
-2. Those ids match the ones `/accounts` lists.
+1. `accountID` returns another user's plays with the owner token. Passed for one account (see Findings); the other
+   kinds of account (managed, Home, shared) are still to be tried before release.
+2. Those ids match the ones `/accounts` lists. Passed for the same account.
 
 If either fails for a kind of account, that kind is documented as unsupported. If it fails for all of them, this spec
 goes back for a new choice of approach.
