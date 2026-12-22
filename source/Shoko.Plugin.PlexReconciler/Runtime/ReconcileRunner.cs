@@ -363,12 +363,18 @@ public sealed class ReconcileRunner(
         return (items, history.Sorted());
     }
 
-    /// <summary>One user's writes: R1 (Plex only) first, then every R2 before any R3: an R3 may depend on an R2 of this run.</summary>
+    /// <summary>
+    /// One user's writes: R1 (Plex only) first, then every R2 before any R3: an R3 may depend on an R2 of this run.
+    /// A mapped user's R3s go oldest play first, because Shoko gives the episode the date of the file written last.
+    /// The owner's stay in the planner's order.
+    /// </summary>
     internal static List<ReconcileAction> ExecutionOrder(IReadOnlyList<ReconcileAction> actions, RunScope scope)
     {
         var marks = actions.Where(a => a.Kind == ActionKind.MarkPlexPlayed);
         var sets = actions.Where(a => a.Kind == ActionKind.SetFileWatched).ToList();
-        return [.. marks.Concat(sets.Where(a => a.Rule != Rule.R3)).Concat(sets.Where(a => a.Rule == Rule.R3)).Where(scope.Executes)];
+        // the sort is stable, so the owner's actions, which all get the same key, are not moved
+        var rewatches = sets.Where(a => a.Rule == Rule.R3).OrderBy(a => a.User is null ? null : a.When);
+        return [.. marks.Concat(sets.Where(a => a.Rule != Rule.R3)).Concat(rewatches).Where(scope.Executes)];
     }
 
     private static int WriteBudget(PlexReconcilerConfig config, int? limit) =>

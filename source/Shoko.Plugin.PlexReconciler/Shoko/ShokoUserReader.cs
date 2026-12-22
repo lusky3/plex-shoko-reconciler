@@ -43,7 +43,8 @@ public sealed class ShokoUserReader(
                 d => d.VideoID,
                 d => new ShokoUserStats(d.PlaybackCount, Utc(d.LastPlayedAt)));
             var episodes = userData.GetEpisodeUserDataForUser(user)
-                .Where(d => d.IsWatched && d.Episode is not null)
+                // Shoko can hold a date with a play count of 0, and does not call that watched.
+                .Where(d => (d.IsWatched || d.LastPlayedAt is not null) && d.Episode is not null)
                 .Select(d => new EpisodeWatch(d.Episode!.AnidbEpisodeID, Utc(d.LastPlayedAt)))
                 .ToList();
             return new ShokoUserWatches(byVideo, episodes);
