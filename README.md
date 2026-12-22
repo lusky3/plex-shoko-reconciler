@@ -8,7 +8,9 @@ A Shoko Server 6 plugin that keeps Plex and AniDB watch state in step, in both d
 
 It never marks anything unwatched on Plex, Shoko or AniDB, and it never overwrites a watch date Shoko already has.
 
-The plugin writes to Shoko, not to AniDB directly: it saves the file's watch data for one Shoko user through Shoko's plugin API. Passing that on to the AniDB MyList is Shoko's own job and follows Shoko's AniDB settings.
+The plugin writes to Shoko, not to AniDB directly: it saves the file's watch data for a Shoko user through Shoko's plugin API. Passing that on to the AniDB MyList is Shoko's own job and follows Shoko's AniDB settings.
+
+This is about the owner of the Plex server and one Shoko user. Other people who watch on the server can be synced too, each to their own Shoko user and from Plex to Shoko only. See [Other Plex users](#other-plex-users).
 
 "PXAR" is the name of the earlier standalone Python tool (`plex-anidb-reconciler`) that this plugin replaces. It survives as the short name in the plugin's URLs (`/pxar/...`) and in the `X-Pxar-Token` header.
 
@@ -16,7 +18,7 @@ The plugin writes to Shoko, not to AniDB directly: it saves the file's watch dat
 
 - Shoko Server 6. The plugin targets .NET 10 and `Shoko.Abstractions` 6.0.0; Shoko 5 is not supported.
 - A Shoko admin account. The plugin page and its API need Shoko's Admin policy. Open the page from Shoko's web UI while signed in: it picks up your Shoko session by itself and keeps its own sign-in until it has been idle for an hour, and for 12 hours at most. Shoko's web UI gives embedded pages no credentials of their own, so opening `/pxar` directly in a browser tab without going through the web UI sends you to the plugin's sign-in page, which signs you in only if it finds the web UI's sign-in in that browser tab (a script or `curl` gets a 401). When the sign-in expires, the next page you open signs in again by itself, and a form you submit after it expired tells you nothing was saved.
-- A Plex Media Server that the Shoko host can reach over HTTP or HTTPS, and the Plex account that owns it. Play history is read for the server owner's account only.
+- A Plex Media Server that the Shoko host can reach over HTTP or HTTPS, and the Plex account that owns it. Play history is read for the server owner's account and for the accounts you pair with a Shoko user.
 - Plex Pass, only if you want Plex webhooks. Everything else works without it.
 
 ## Install
@@ -48,22 +50,61 @@ Under Settings > Scheduled Actions, Shoko lists two actions for this plugin:
 - "Apply Plex and AniDB changes" plans and writes. It asks you to confirm first.
 - "Preview Plex and AniDB changes" is a dry run and writes nothing.
 
-Both are manual only: they never run on a timer (automatic runs use the poll interval below) and they show up in the Runs page with the source `scheduled_action`. While one runs, the Status page shows it as the current run, and its result counts in Last run and in the failed-run count `/pxar/healthz` reports, like any other run. If Plex isn't linked, the Plex URL is empty, no library is chosen or the settings can't be read, the run is refused and says why. A scheduled action waits for Shoko to finish starting first. If Shoko's database is still not ready, the run fails with "Shoko is still starting" and is marked failed in the Scheduled Actions list; run it again later. A run that can't read Shoko's data for any other reason is marked failed there too, and so is a run in which a write failed or watch dates were held back because a ledger row can't be read. The message names the run and says why. A run you cancel is reported to Shoko as cancelled, not as finished. The Status page has the same Dry run and Apply buttons.
+Both are manual only: they never run on a timer (automatic runs use the poll interval below) and they show up in the Runs page with the source `scheduled_action`. While one runs, the Status page shows it as the current run, and its result counts in Last run and in the failed-run count `/pxar/healthz` reports, like any other run. If Plex isn't linked, the Plex URL is empty, no library is chosen or the settings can't be read, the run is refused and says why. A scheduled action waits for Shoko to finish starting first. If Shoko's database is still not ready, the run fails with "Shoko is still starting" and is marked failed in the Scheduled Actions list; run it again later. A run that can't read Shoko's data for any other reason is marked failed there too, and so is a run in which a write failed or the Plex owner's watch dates were held back because a ledger row can't be read. The message names the run and says why. A run you cancel is reported to Shoko as cancelled, not as finished. The Status page has the same Dry run and Apply buttons.
 
 ## Quick actions
 
 Shoko can list an action on a series, an episode and a file. The plugin adds one to each, named "Sync with Plex" (`SyncSeriesWithPlexAction`, `SyncEpisodeWithPlexAction` and `SyncVideoWithPlexAction`):
 
-- It runs the normal comparison, but only acts on the AniDB episodes of that series, episode or file. A series covers all its episodes, an episode covers itself, and a file covers the episodes it is linked to.
+- It runs the normal comparison, but only acts on the AniDB episodes of that series, episode or file. A series covers all its episodes, an episode covers itself, and a file covers the episodes it is linked to. It covers the Plex owner and every paired user.
 - It is for Shoko admins only and always applies: there is no preview and no confirmation prompt. For a preview, use "Preview Plex and AniDB changes" (see above). There is no action on a group.
 - It appears wherever Shoko lists actions for those entities. This has not been confirmed in Shoko's web UI yet; if you don't see it there, please report it.
 - Planning covers every Plex item whatever the scope, so a quick action costs about as much as one normal run. Only what is listed and written is narrowed.
 - The run is recorded on the Runs page with the source `quick_action`, and a quick action waits its turn behind a run in progress like any other run.
 - When it has nothing to change (the episodes are already in sync, or they are not in the chosen Plex libraries), it logs one Information line in Shoko's log that names the kind, the id and the run id. A series, episode or file with no AniDB episode logs one line too and starts no run. A run that wrote nothing but has rows (reported only, capped by `MaxWrites`, or skipped) logs one line with the number of rows per status. A run that ends not cleanly (a failed write, an unreadable ledger row, an unavailable MyList) fails the job in Shoko's queue with the run id in its message; other failures, such as a Plex read error, surface the underlying error without a run id.
 
+## Other Plex users
+
+Other people who watch on your Plex server can have their plays saved in Shoko, each for their own Shoko user. You pair a Plex account with a Shoko user on the plugin's Users page. Without pairs, only the Plex owner is synced.
+
+1. Make sure the person has a Shoko user of their own.
+2. On the Status page, follow "Pair users". The link is there once Plex is linked and a server is chosen.
+3. Choose a Shoko user for each Plex account you want to sync and press "Save users". "not synced" removes a pair.
+4. Do a dry run and read the rows with the person's name in the User column. The first apply run after pairing also writes the person's past plays, not only new ones.
+
+What is synced for a paired user:
+
+- Plex to Shoko only. Nothing is written to Plex for them and nothing is sent to AniDB.
+- Only plays in Plex's play history count, and only in the libraries you selected. A play that was removed from the history is not seen, and neither is an episode marked as played by hand, unless Plex lists it in the history.
+- R2 and R3 apply as for the owner, but they compare with what Shoko has as watched for that Shoko user, not with the AniDB MyList. R1 never applies.
+- The plugin uses the linked token of the Plex owner only. It never asks for a token of another person.
+- Each run syncs the owner first and then the paired users in the order of their pairs. "Max writes per run" counts all of them together, so a long play history can take several runs.
+- An empty MyList, an unreadable ledger row or a PXAR ledger that waits to be imported holds back the owner's watch dates only. A MyList that can't be read at all stops the run for everyone.
+- Removing a pair leaves the watches that were already saved. If you move a pair to another Shoko user, the next apply run saves the plays for the new user too, and the old one keeps theirs.
+
+About the Users page (`/pxar/users`):
+
+- Accounts that have not played anything are not shown, and neither are accounts without a name. The page says how many have no name. An account that is already paired is always shown.
+- Shoko's AniDB user and the Shoko user of the Plex owner can't be chosen, because another person's watches would then count as the owner's. A Shoko user can be paired only once.
+- If the pairs were changed since you opened the page, for example in another tab, your save is refused and nothing changes. Open the page again and repeat your changes.
+- A pair is marked "left out" when its Shoko user no longer exists, or is now the owner's or Shoko's AniDB user. Runs skip it. Choose another Shoko user for it or set it to "not synced": until then, nothing else on the page can be saved either.
+- When Plex or Shoko's user list can't be read, the page shows the saved pairs but you can't change them.
+
+If a pair can't be used, or reading that person's data fails, the run leaves that person out and goes on with the others. The report then has one row with `user_mapping_invalid` or `user_read_failed`. The Status page shows how many users are synced and names the ones the last run left out. Reports contain the Plex account names of paired users.
+
+To save a person's play soon after they watched, use a webhook or Tautulli; see [Triggers and API](#triggers-and-api).
+
+Limits you may run into:
+
+- If you change the Plex URL while a run is reading from Plex, the run can combine the episodes of one server with the plays of another, and a paired user can get wrong watches in Shoko. The same can happen to the owner's watches. Change it while no run is active.
+- When Plex is slow, the re-check of a paired user's play can wait a few minutes behind the owner's (see [Webhook timing](#webhook-timing)).
+- If two files in Shoko have the same AniDB file id and one of them is watched, a play of the other is skipped and gets no row in the report. This also applies to the owner.
+
+If you go back to `0.1.0-rc.7`, paired users are no longer synced. That version does not take their ledger rows for the owner's, and the watches already saved stay in Shoko. It drops the pairs when it saves the libraries, the path map or the re-watch rule, so check the Users page after you upgrade again.
+
 ## Settings
 
-Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI can't draw lists or choices there, so three settings live on the plugin's own pages instead: the Plex libraries, the path map and the re-watch rule. The libraries are chosen with "Choose libraries" on the Status page, and the path map and the re-watch rule are edited in the Rules panel on the Status page (press "Save rules"). On the first start after an upgrade from `0.1.0-rc.3`, the values you had are copied across and a backup of those three settings (and nothing else, so no token) is kept as `plex-reconciler.legacy-rules.json` next to the plugin's configuration. Shoko keeps each plugin's configuration files in `configuration/<plugin id>/` under its data directory, so for this plugin that is `configuration/d043353b-3a04-449b-9dd8-71d7c039987b/`.
+Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI can't draw lists or choices there, so four settings live on the plugin's own pages instead: the Plex libraries, the path map, the re-watch rule and the user pairs. The libraries are chosen with "Choose libraries" on the Status page, the path map and the re-watch rule are edited in the Rules panel on the Status page (press "Save rules"), and the user pairs on the Users page ("Pair users" on the Status page). On the first start after an upgrade from `0.1.0-rc.3`, the libraries, path map and re-watch rule you had are copied across and a backup of those three settings (and nothing else, so no token) is kept as `plex-reconciler.legacy-rules.json` next to the plugin's configuration. Shoko keeps each plugin's configuration files in `configuration/<plugin id>/` under its data directory, so for this plugin that is `configuration/d043353b-3a04-449b-9dd8-71d7c039987b/`.
 
 | Setting | Property | Default | What it does |
 | --- | --- | --- | --- |
@@ -72,15 +113,18 @@ Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI
 | Plex client identifier | `PlexClientIdentifier` | a new GUID | Sent to plex.tv and the Plex server as `X-Plex-Client-Identifier`. No need to change it. |
 | Plex libraries | `PlexSections` | none | Ids of the Plex libraries to scan, each at least 1. Not in Shoko's settings form: set by "Choose libraries" on the Status page. Nothing runs while it is empty. |
 | Path map | `PathMap` | none | Not in Shoko's settings form: edited in the Rules panel on the Status page. Pairs of a Plex path prefix and the Shoko prefix it stands for. The longest matching Plex prefix wins, and only on a folder boundary. `\` and `/` count as the same separator, repeated separators as one, and names are compared in the same Unicode form. An entry with an empty prefix on either side is ignored. |
-| Re-watch of a newer release | `R2bPolicy` | `Record` | Not in Shoko's settings form: set in the Rules panel on the Status page. `Record`: a re-watch of a different release gets its own watch date (R3). `Ignore`: such re-watches are only listed in the report. |
-| Snapshot max age (hours) | `SnapshotMaxAgeHours` | 26 | Currently has no effect. Shoko doesn't expose when it fetched the MyList, so the plugin can't measure its age. What holds back R2 and R3 writes is an empty MyList. Accepts 1 or more. |
-| Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko together. The rest are reported as `capped` and wait for the next run. 0 allows none. |
+| Re-watch of a newer release | `R2bPolicy` | `Record` | Not in Shoko's settings form: set in the Rules panel on the Status page. `Record`: a re-watch of a different release gets its own watch date (R3). `Ignore`: such re-watches are only listed in the report. Applies to paired users too. |
+| User pairs | `UserMappings` | none | Not in Shoko's settings form: set on the Users page. Pairs of a Plex account and the Shoko user its plays are saved for. The Plex owner needs no pair. See [Other Plex users](#other-plex-users). |
+| Snapshot max age (hours) | `SnapshotMaxAgeHours` | 26 | Currently has no effect. Shoko doesn't expose when it fetched the MyList, so the plugin can't measure its age. What holds back the Plex owner's R2 and R3 writes is an empty MyList. Accepts 1 or more. |
+| Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko and all users together. The rest are reported as `capped` and wait for the next run. 0 allows none. |
 | Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs. 0 turns polling off. Values above 10080 (7 days) are treated as 7 days. When on, a run also starts once Shoko has finished starting, and waits until then. A change needs a Shoko restart. |
 | Run when Shoko marks a file watched | `EnableR1EventTrigger` | off | Queues a full apply run whenever a file is saved as watched in Shoko. The plugin's own writes don't trigger it. |
 | Webhook token | `WebhookToken` | random, 32 hex characters | Shared secret for the Plex webhook and `/pxar/trigger`. Empty or only spaces: the webhook is disabled and `/pxar/trigger` accepts only a Shoko admin API key. Masked in the settings page, so you can't read it there. The "Webhook token" panel on the Status page generates a new one and shows it once, with a Copy button and the Tautulli and Plex settings to paste it into. |
-| Shoko user id | `ShokoUserId` | empty | The Shoko user whose watch data is read and written. Empty uses the first admin user. |
+| Shoko user id | `ShokoUserId` | empty | The Shoko user the Plex owner syncs with: its watch data is read and written. Empty uses the first admin user. |
 
 ## Rules
+
+The rules are described for the Plex owner. For what differs for paired users, see [Other Plex users](#other-plex-users).
 
 R3 was called R2b before 0.1.0-rc.6, in PXAR and in older ledgers and reports. Those still read correctly.
 
@@ -108,7 +152,7 @@ In the `reason` column of a reported row:
 - `partial_episode`: the file covers several episodes and AniDB has only some of them as watched.
 - `snapshot_incomplete_multi_episode`: the file covers several episodes, but the MyList Shoko returned has rows for only some of them, so whether AniDB has the rest as watched is not known. Nothing is written for the item, and the same goes for any other item that shares one of those episodes. The admin sees it as "Snapshot incomplete" on the Runs page, with a note that the next fresh read of the AniDB list should settle it. See [Known limitation](#known-limitation-the-mylist-cache).
 - `not_in_snapshot`: the file is not in the AniDB MyList that Shoko holds.
-- `stale_snapshot`: the MyList Shoko returned was empty, so nothing is written from Plex to Shoko. Get Shoko to sync the MyList, then run again.
+- `stale_snapshot`: the MyList Shoko returned was empty, so nothing is written from Plex to Shoko for the Plex owner. Get Shoko to sync the MyList, then run again.
 - `plex_marked_by_reconciler`: the item has no play in Plex's history and the plugin marked it played itself, so its "last viewed" date is not a real watch.
 - `no_date`, `unknown_file_age`, `predates_file`: Plex has no usable date for the watch, Shoko has no import date for the file, or the only date is older than the file's import.
 - `ignore_policy`: a re-watch that the "Re-watch of a newer release" setting says to ignore.
@@ -116,6 +160,8 @@ In the `reason` column of a reported row:
 - `multiple_prerequisites`: a re-watch that needs several other writes of the same run first. It is decided on a later run.
 - `deferred_not_played_yet`: a webhook or trigger named the item, but Plex has not recorded a play yet. The plugin checks again after 90 seconds, 2 minutes and 5 minutes (see Webhook timing).
 - `recheck_gave_up`: the item was still not played after the last of those re-checks. A later run looks at it again: the poll, if `PollMinutes` is on, otherwise the next manual or triggered run.
+- `user_mapping_invalid`: a paired user was left out of the run because the pair's Shoko user no longer exists, is the Plex owner's or is Shoko's AniDB user. The detail says which. Fix the pair on the Users page.
+- `user_read_failed`: a paired user was left out of the run because Plex or Shoko failed while that person's plays or watches were read. The detail names the error. The next run tries again.
 
 A row that plans a write has the reason `anidb_episode_watched` (R1), `new_watch` (R2) or `rewatch_new_release` (R3).
 
@@ -133,15 +179,15 @@ In the `status` and `detail` columns:
 - `skipped` with `prerequisite_not_applied`: a re-watch whose first watch was not written in this run.
 - `skipped` with `shutdown`: Shoko was stopping. Planned again on the next run.
 - `skipped` with `plex_server_changed`: the Plex URL or token was changed while the run was marking episodes played, so the rest were not sent. Planned again on the next run.
-- `skipped` with `ledger_row_unreadable`: a row of the plugin's ledger can't be read, so the run wrote no watch date to Shoko at all. The Status page names the row. See [Safety notes](#safety-notes).
-- `skipped` with `pxar_ledger_not_imported`: `pxar-ledger.sqlite` is in the plugin's folder and was not imported, so the run wrote no watch date to Shoko. See [Moving over from the PXAR container](#moving-over-from-the-pxar-container).
+- `skipped` with `ledger_row_unreadable`: a row of the plugin's ledger can't be read, so the run wrote no watch date of the Plex owner to Shoko. The Status page names the row. See [Safety notes](#safety-notes).
+- `skipped` with `pxar_ledger_not_imported`: `pxar-ledger.sqlite` is in the plugin's folder and was not imported, so the run wrote no watch date of the Plex owner to Shoko. See [Moving over from the PXAR container](#moving-over-from-the-pxar-container).
 - `applied` with `ledger_write_failed`: the change was made, then the ledger failed and the run stopped. The ledger has no row for this change.
 
 ### Manually linked files
 
-A file you linked to its episode by hand in Shoko has no AniDB file id. The plugin plans it by episode, so R1 and R2 apply as for any other file. R3 never applies, because AniDB's generic entry belongs to the episode, not the file, so there is no newer release to compare.
+A file you linked to its episode by hand in Shoko has no AniDB file id. The plugin plans it by episode, so R1 and R2 apply as for any other file. R3 never applies, because AniDB's generic entry belongs to the episode, not the file, so there is no newer release to compare. If its episodes are already watched through another file, a play of the manually linked file is skipped and gets no row in the report.
 
-After the plugin saves a watch date on a manually linked file, it asks Shoko to sync that file's episodes to AniDB as generic entries. It does the same when Shoko already has the watch date. For this to work:
+After the plugin saves a watch date of the Plex owner on a manually linked file, it asks Shoko to sync that file's episodes to AniDB as generic entries. It does the same when Shoko already has the watch date. It never does this for a paired user. For this to work:
 
 - Shoko's `AddFiles` MyList setting must be on. The plugin doesn't change it.
 - The Shoko user in "Shoko user id" must be the AniDB user.
@@ -166,25 +212,33 @@ For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/
 
 - Needs the token. With an empty "Webhook token" setting the route answers 401 to everything: the webhook is disabled, not open.
 - Only `media.scrobble` events for a selected library queue a run: an apply run scoped to that one item. Other events are accepted and ignored.
+- The run covers the Plex owner and every paired user. If the webhook's `Account.id` is the Plex account id of a paired user, the plugin also checks the item again for that person when Plex has not recorded the play yet (see [Webhook timing](#webhook-timing)). With any other id, or none, it checks again for the owner.
 - Answers 202 with `{ "queued": ..., "coalesced": ... }`, or `{ "queued": false, "ignored": true, "reason": "..." }`. The reason is `not_a_scrobble`, `other_library` (a library that is not selected), or `not_configured` (no library is selected yet, so nothing is queued).
 - 400 for a body that is not the multipart form Plex sends, 413 for one over 2 MiB, 429 (with `Retry-After`) when the run queue is full.
 
 ### `POST /pxar/trigger`
 
-For Tautulli and scripts. In Tautulli, add a Webhook notification agent with the URL `<shoko-address>/pxar/trigger`, method POST, trigger on Watched, JSON Headers `{"X-Pxar-Token": "<token>"}` and JSON Data `{"rating_key": "{rating_key}"}`. The Status page shows these lines with your address and, right after you generate a token, the token.
+For Tautulli and scripts. In Tautulli, add a Webhook notification agent with the URL `<shoko-address>/pxar/trigger`, method POST, trigger on Watched, JSON Headers `{"X-Pxar-Token": "<token>"}` and JSON Data `{"rating_key": "{rating_key}", "account_id": "{user_id}"}`. The Status page shows these lines with your address and, right after you generate a token, the token.
 
 Tautulli's Test Notifications button sends the header and data fields of the dialog itself, not the saved ones, so fill the header in there too. A test with empty data queues a full apply run.
+
+`account_id` tells the plugin whose play it was. It matters only if you paired other Plex users. An agent you set up without it keeps working, but then the plugin checks only whether the owner has played the item. A play of another person that Plex records after the trigger can then wait for a later run.
+
+Not yet confirmed on a live server: that Plex's webhook and Tautulli's `{user_id}` use the same account ids as the plugin's Users page, which shows the id next to each name. If they differ, nothing wrong is written, but the play is not checked again for that person and waits for a later run.
 
 #### Webhook timing
 
 Tautulli's default "watched" point for TV episodes is 85%, but Plex records a play at about 90%. A webhook can therefore reach the plugin a minute before Plex lists the play, and the item still looks unplayed. When an apply run started by a webhook or `/pxar/trigger` finds a requested item not played yet, the plugin reports it as `deferred_not_played_yet` and checks that item again after 90 seconds, then after 2 minutes, then after 5 minutes, in runs with the source `recheck`. Before the first and the second of these checks the plugin asks Plex for just those items; an item Plex still shows unplayed waits for its next check without a run and without a report row. The third check always runs in full. If the third check still finds no play it reports `recheck_gave_up` and stops. In the rare case that the run queue is full when a check comes due, that check counts as missed; an item given up that way shows only in Shoko's log, not in a report or in the Status notice. The waiting checks are kept in memory only, so a restart drops them. A play that Plex records after the last check, or after a restart, is picked up by the poll if `PollMinutes` is on, otherwise by the next manual or triggered run. Dry runs never re-check. The Status page shows a notice when webhooks named items Plex had no play for. If those were watched episodes, raise Watched Percent for TV Episodes in Tautulli to 90 or higher. A trigger that fires for an item that was not watched, such as Playback Stop on a half-watched episode, is deferred and counted in the same way, and ends as `recheck_gave_up`.
 
+When the webhook or trigger names a paired user, the same checks are made for that person: not played yet then means that this account has no play of the item, whatever the owner has played. All three of these checks run in full. If the person is left out of one of these runs, that check counts as missed. The checks of a paired user can start a few minutes late when Plex is slow to answer the question about the owner's items.
+
 - Auth: the token, or a Shoko admin API key sent the way Shoko's own API takes it. No credentials: 401. A valid key of a non-admin user: 403.
 - A request authorised as a Shoko admin (not by the token) is refused with 403 `cross_origin` when a browser says another site started it: `Sec-Fetch-Site: cross-site`, or an `Origin` or `Referer` on another host or port (or with `http` when the request came over HTTPS). Scripts and `curl` send none of these headers and are not affected.
 - `apply=false` in the query queues a dry run. The default is an apply run.
 - Scope: `rating_key` in the query (repeatable), or a JSON body with `rating_key` and/or `rating_keys` (an array). With no rating key, or an empty one, it queues a full run. At most 200 different rating keys per request; reading stops at the first one over the limit.
+- `account_id` (optional), in the query or in the JSON body: the Plex account whose play it was, as one plain number. If that account is paired, the item is checked again for that person; any other number changes nothing. An empty value counts as none, and a full run ignores it.
 - Answers 202 with `{ "queued", "coalesced", "scope", "apply", "ratingKeys" }`. `scope` is `full` or `scoped`. `coalesced` is true when a waiting request already covers this one.
-- 400 for an invalid `apply`, a rating key that is not a plain number, more than 200 rating keys (`too_many_rating_keys`), or a body that is not valid JSON or not a JSON object; 413 for a body over 1 MiB; 429 (with `Retry-After`) when the run queue is full.
+- 400 for an invalid `apply`, a rating key that is not a plain number, an `account_id` that is not one plain number (`invalid_account_id`), more than 200 rating keys (`too_many_rating_keys`), or a body that is not valid JSON or not a JSON object; 413 for a body over 1 MiB; 429 (with `Retry-After`) when the run queue is full.
 
 Example of a scripted dry run:
 
@@ -233,7 +287,7 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
 ```
 
 - `reports/` gets three files per run: the rows as CSV, a small JSON file describing the run (it also records `mylist_rows` and `mylist_ids`, how many MyList rows and distinct MyList ids the run read, and the Run page shows them as "MyList read"), and a static HTML copy of the rows. Run ids look like `20261207T180411Z-ab12cd`. Only the newest 200 runs are kept. Other files you put in the folder are left alone.
-- The CSV columns are `rule`, `kind`, `status`, `rating_key`, `file_id`, `fid`, `eids`, `when`, `reason`, `detail`, `aid`, `release_group`, `anidb_state`, `anidb_viewdate`, `title`, `path`. Cells that a spreadsheet would run as a formula are prefixed with an apostrophe.
+- The CSV columns are `rule`, `kind`, `status`, `rating_key`, `file_id`, `fid`, `eids`, `when`, `reason`, `detail`, `aid`, `release_group`, `anidb_state`, `anidb_viewdate`, `title`, `path`, `user`. `user` is the Plex account name of a paired user (`Plex account <id>` when it has no name) and empty for the Plex owner. `anidb_state` and `anidb_viewdate` are empty for a paired user. Cells that a spreadsheet would run as a formula are prefixed with an apostrophe.
 - `ledger.sqlite` records every write the plugin made or tried: one row per applied or failed write, with the state before and after. A write that fails the same way again is counted on its existing row. Planned, skipped and reported items are only in the reports.
 
 ## Safety notes
@@ -243,7 +297,7 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
 - Before each Shoko write the plugin reads the file again. If its AniDB file, its episodes or its path changed since planning, or it is now linked by hand, the write is dropped. If Shoko already has a watch date for it, the write is skipped.
 - The ledger is what stops a write from being repeated, and what stops a date the plugin itself put on Plex from coming back as a watch. An item the plugin marked played, or may have, is remembered even when the Plex call failed or timed out.
 - If the ledger file can't be opened (corrupt, locked, read-only or inaccessible), no run starts: nothing is read from Plex, nothing is written and no report is made. The plugin never recreates or replaces the file. Shoko still starts, and runs work again once the file can be opened.
-- If one of the ledger's applied watch rows can't be read (a hand-edited or carried-over ledger), runs still start but write no watch date to Shoko: without that row the plugin can't tell a re-watch of a newer release from a first watch. Those rows are listed as `skipped` with `ledger_row_unreadable`, the run counts as failed, and the Status page names the row id. Marking Plex items played (R1) goes on. Repair or delete the row in `ledger.sqlite` to resume.
+- If one of the ledger's applied watch rows can't be read (a hand-edited or carried-over ledger), runs still start but write no watch date of the Plex owner to Shoko: without that row the plugin can't tell a re-watch of a newer release from a first watch. Those rows are listed as `skipped` with `ledger_row_unreadable`, the run counts as failed, and the Status page names the row id. Marking Plex items played (R1) goes on, and so do paired users. Repair or delete the row in `ledger.sqlite` to resume.
 - If the plugin's settings can't be loaded, the worker keeps running, reports that on the Status page and tries again on the next request. Until they load, the webhook and `/pxar/trigger` answer 503.
 - Runs never overlap. Requests wait in a bounded queue and run one at a time.
 - Webhooks, the poll timer and the Shoko event trigger start apply runs. Leave them off until a dry run looks right.
@@ -264,7 +318,7 @@ Bring PXAR's ledger across before the first Apply. Otherwise every Plex item PXA
 
 1. Stop the PXAR container, so its ledger isn't being written.
 2. Copy its `ledger.sqlite` into the plugin's folder (see "Where things live") as `pxar-ledger.sqlite`. Make sure Shoko can read it. If a `ledger.sqlite-wal` or `ledger.sqlite-journal` file sits beside the original, the copy may miss recent rows; make it with `sqlite3 ledger.sqlite ".backup pxar-ledger.sqlite"` instead. Skip this if you already copied PXAR's file in as the plugin's own `ledger.sqlite`: its rows are there already.
-3. Restart Shoko. While the plugin starts, it imports the file and renames it to `pxar-ledger.sqlite.imported`. The Shoko log says how many marks and watches it took over. If the import fails, the log says why and the file stays where it is for the next start. While it waits there, runs write no watch date to Shoko (those rows say "Held back: PXAR ledger not imported"); marking Plex items played goes on. Fix the file and restart Shoko, or remove the file to give up the import.
+3. Restart Shoko. While the plugin starts, it imports the file and renames it to `pxar-ledger.sqlite.imported`. The Shoko log says how many marks and watches it took over. If the import fails, the log says why and the file stays where it is for the next start. While it waits there, runs write no watch date of the Plex owner to Shoko (those rows say "Held back: PXAR ledger not imported"); marking Plex items played and syncing paired users go on. Fix the file and restart Shoko, or remove the file to give up the import.
 4. Run a dry run. The items PXAR marked played now report `plex_marked_by_reconciler` instead of an R2.
 
 The import takes the Plex items PXAR marked played (R1, including scrobbles that failed or never finished, since Plex may have applied them) and the watches it applied (R2 and R3, which PXAR called R2b). Failed watches and rows that can't be read are left out. Imported rows show on the Ledger page with run ids starting with `pxar:`, and importing the same file again adds nothing. Imported PXAR rows keep the name R2b for the re-watch rule. The Shoko file ids in PXAR's watches are only right when Shoko kept its database across the move, as an in-place upgrade from Shoko 5 to 6 does. If Shoko was set up afresh, remove them before the first Apply with `DELETE FROM actions WHERE run_id LIKE 'pxar:%' AND kind = 'set_file_watched'` on `ledger.sqlite`; the log repeats this whenever watches are imported. If you copied PXAR's file in as the plugin's own `ledger.sqlite` instead, PXAR's rows kept their run ids; they are the watch rows with no attempt count, so remove them with `DELETE FROM actions WHERE kind = 'set_file_watched' AND attempts IS NULL`, which leaves the plugin's own writes alone.

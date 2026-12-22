@@ -1,6 +1,6 @@
 # Multi-user mapping: other Plex users to their own Shoko users
 
-Status: approved on 2026-12-22. Not implemented yet.
+Status: approved on 2026-12-22 and implemented. The live checks before a release are open (see "To check on a live server").
 
 ## Intent
 
@@ -159,6 +159,18 @@ kid                  [ not synced v ]   -
   pairing writes the person's past plays too, so do a dry run first.
 - **D-2** SPEC: the user model, ledger columns and new reasons.
 
+## Added while building
+
+- A save from an out-of-date Users page is refused and changes nothing: when a pair the page showed is stored
+  differently by then, the admin has to open the page again and repeat the change.
+- Saving checks every pair, not only the changed ones. A pair whose Shoko user is gone, or is now the owner's or
+  Shoko's AniDB user, must be changed or set to "not synced" before anything else on the page can be saved.
+- The Tautulli data on Status always shows `account_id`, also without pairs. An existing setup without it keeps
+  working, but another person's play is then not re-checked for them.
+- A history row that names another account fails that user's read (P-6), so that nobody's plays are saved for
+  somebody else.
+- The wire value of the new ledger kind is `set_user_file_watched`, and the page is `/pxar/users`.
+
 ## Left to the builder
 
 Type and method names, how the user is carried on actions and requests, the wire value of the new kind, and the page's
@@ -166,7 +178,7 @@ route, within the existing patterns.
 
 ## To check on a live server
 
-Before any code is written, because the whole approach rests on it:
+Checked before any code was written, because the whole approach rests on it:
 
 1. `accountID` returns another user's plays with the owner token. Passed for a managed account and for one that is not
    managed (see Findings).
@@ -177,10 +189,21 @@ goes back for a new choice of approach.
 
 Before release:
 
-3. The ids match the webhook's `Account.id` and Tautulli's `{user_id}`. A mismatch writes nothing wrong: the play is
-   picked up by the next run instead of by a re-check.
+3. The ids match the webhook's `Account.id`. Open: not verified yet.
+4. The ids match Tautulli's `{user_id}`. Open: not verified yet.
+5. A dry run lists another person's plays under their name, an apply run writes them to their Shoko user, and AniDB
+   does not change. Open: not verified yet.
+
+If 3 or 4 fails, nothing wrong is written: the play is not re-checked for that person and is picked up by a later run.
 
 ## Known limitations
 
 - Plays removed from Plex's history cannot be synced.
 - If the MyList cannot be read, the whole run stops, mapped users included, as today.
+- When two Shoko videos have the same AniDB file id and one of them is watched, a play of the other is skipped without
+  a report row, as for the owner.
+- When the episodes of a manually linked file are already watched through another file, a play of the manually linked
+  file is skipped without a report row, as for the owner.
+- If the Plex address changes while a run is reading, a mapped user can get watches based on two servers. The owner's
+  reads have the same window.
+- A mapped account's re-check can wait a few minutes behind the owner's check when Plex is slow. It is not lost.
