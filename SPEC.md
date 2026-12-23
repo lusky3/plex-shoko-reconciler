@@ -73,7 +73,7 @@ Users. The owner is Plex account 1, the account that owns the server, with the S
     │   │   └── PlexServiceCollectionExtensions.cs  # HttpClient registration
     │   ├── Runtime/
     │   │   ├── MappedUsers.cs                   # reads and plans the mapped users of a run
-    │   │   ├── RecheckCoordinator.cs            # runs the re-checks and records what each run saw of them
+    │   │   ├── RecheckCoordinator.cs            # waiting keys per account; queues the due re-checks and records what each run saw
     │   │   ├── RecheckSchedule.cs               # the in-memory re-check queue of the webhook (section 5.6)
     │   │   ├── ReconcileRunner.cs               # one run: read, plan, write under the cap, report
     │   │   ├── ReconcileWorker.cs               # background loop, start-up wait, run recording
