@@ -184,7 +184,8 @@ public static class PxarUiEndpoints
     /// What the last form did, as a fixed sentence. Only known values of known parameters are mapped, so no text
     /// from the query string is ever shown.
     /// </summary>
-    internal static string? Notice(IQueryCollection query) =>
+    /// <param name="hasPairs">Whether other Plex accounts are paired, whose ids mean the chosen server's accounts.</param>
+    internal static string? Notice(IQueryCollection query, bool hasPairs = false) =>
         query["queued"].ToString() switch
         {
             "dry" => "Dry run queued.",
@@ -197,6 +198,8 @@ public static class PxarUiEndpoints
                     + $"To stop it working, remove the \"{PlexOAuthClient.Product}\" device under authorised devices in your Plex account. Library choices are kept for linking again."
                 : query["unlinked"] == UnlinkedNothingStored ? "No Plex token was stored. The server address was removed. Library choices are kept for linking again."
                 : query["saved"] == "libraries" ? "Libraries saved."
+                    // The libraries are saved last after choosing a server, and nothing here knows whether one was chosen.
+                    + (hasPairs ? " If you chose another server, check the user pairs: another server may use different account ids." : "")
                 : query["saved"] == "rules" ? "Rules saved."
                 : query["saved"] == "users" ? "Users saved. The first apply run also saves the past plays of a newly paired account, so do a dry run first."
                 : null,
@@ -247,9 +250,10 @@ public static class PxarUiEndpoints
         var rules = settings.Rules;
         var s = worker.Status;
         var last = LastRun(s, reports);
+        var mapped = UsersPage.Stored(rules).Count;
         return PxarHtmlRenderer.Status(new StatusView
         {
-            Notice = notice ?? Notice(request.Query),
+            Notice = notice ?? Notice(request.Query, hasPairs: mapped > 0),
             Rules = rulesForm ?? new RulesView(
                 rules.R2bPolicy.ToString(), [.. (rules.PathMap ?? []).Select(e => new PathMapRow(e.PlexPrefix ?? "", e.ShokoPrefix ?? ""))]),
             PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),
@@ -259,7 +263,7 @@ public static class PxarUiEndpoints
             NewWebhookToken = newWebhookToken,
             PathMapEntries = rules.PathMap?.Count ?? 0,
             ShokoUserId = config.ShokoUserId,
-            MappedUsers = UsersPage.Stored(rules).Count,
+            MappedUsers = mapped,
             LeftOutUsers = LeftOutUsers(s, last, reports),
             BaseUrl = request.Scheme + "://" + request.Host.Value,
             LoopRunning = s.LoopRunning,
@@ -615,11 +619,11 @@ public static class PxarUiEndpoints
             ? PxarHtmlRenderer.PlexTokenRejected()
             : PxarHtmlRenderer.PlexTvUnavailable(RetryLink("/pxar/link/servers", "Try again")));
 
-    internal static IResult PlexServerFailure(PlexException ex, string plexUrl) => BadGateway(ex.Kind switch
+    internal static IResult PlexServerFailure(PlexException ex, string plexUrl, params Markup[] back) => BadGateway(ex.Kind switch
     {
-        PlexFailureKind.TokenRejected => PxarHtmlRenderer.PlexTokenRejected(),
-        PlexFailureKind.Redirect => PxarHtmlRenderer.PlexServerRedirects(plexUrl),
-        _ => PxarHtmlRenderer.PlexServerUnreachable(plexUrl),
+        PlexFailureKind.TokenRejected => PxarHtmlRenderer.PlexTokenRejected(back),
+        PlexFailureKind.Redirect => PxarHtmlRenderer.PlexServerRedirects(plexUrl, back),
+        _ => PxarHtmlRenderer.PlexServerUnreachable(plexUrl, back),
     });
 
     private static async Task<IResult> LinkServersAsync(

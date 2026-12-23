@@ -123,7 +123,12 @@ public static partial class PxarStyle
         @media (pointer:coarse){.actions a,button,select,input:not([type=checkbox],[type=hidden]){min-height:2.75rem}}
         @media (max-width:40rem){
         main{padding-top:1rem}
-        td>select,td>select+div{max-width:12rem}
+        .panel label,.panel select{max-width:100%}
+        form>.scroll table{table-layout:fixed}
+        form>.scroll :is(th,td){padding-left:.5rem;padding-right:.5rem}
+        form>.scroll th:nth-child(1){width:29%}
+        form>.scroll th:nth-child(3){width:25%}
+        form>.scroll td>select{width:100%}
         .kv,.kv tbody,.kv tr,.kv th,.kv td{display:block;width:auto}
         .kv th{padding-bottom:0;border-bottom:0}
         .stats{grid-template-columns:1fr 1fr}}

@@ -92,7 +92,7 @@ About the Users page (`/pxar/users`):
 - If the pairs were changed since you opened the page, for example in another tab, your save is refused and nothing changes. Open the page again and repeat your changes. Sending the same form twice, for example with a double click, is fine.
 - A pair is marked "left out" when its Shoko user no longer exists, or is now the owner's or Shoko's AniDB user. Runs skip it. Choose another Shoko user for it or set it to "not synced": until then, nothing else on the page can be saved either.
 - When Plex or Shoko's user list can't be read, the page shows the saved pairs but you can't change them.
-- Unlinking Plex and linking again keeps the pairs, and so does choosing another server. The other server may use different account ids, so check the page after you choose one.
+- Unlinking Plex and linking again keeps the pairs, and so does choosing another server. The other server may use different account ids, so check the page after you choose one. The notice after you save the libraries says so too.
 
 If a pair can't be used, or reading that person's data fails, the run leaves that person out and goes on with the others. The report then has one row with `user_mapping_invalid` or `user_read_failed`. "Synced users" on the Status page counts the owner and every saved pair, including pairs that are left out. The ones the last run left out are named below it. Reports contain the Plex account names of paired users.
 

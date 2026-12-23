@@ -230,17 +230,19 @@ public static class PxarHtmlRenderer
         NavPage.Status,
         Link("/pxar/link/pending", "Open the newest request"), PostButton("/pxar/link/start", "Start over"), BackToStatus);
 
-    public static string PlexTokenRejected() => Message(
+    /// <param name="back">Links to put before the one to Status, for a page the admin came from.</param>
+    public static string PlexTokenRejected(params Markup[] back) => Message(
         "Plex rejected the token",
         "Plex rejected the stored token. Unlink and link with Plex again.",
         NavPage.Status,
-        Link("/pxar/link/unlink", "Unlink Plex…"), BackToStatus);
+        [Link("/pxar/link/unlink", "Unlink Plex…"), .. back, BackToStatus]);
 
-    public static string PlexServerUnreachable(string plexUrl) => Message(
+    /// <inheritdoc cref="PlexTokenRejected"/>
+    public static string PlexServerUnreachable(string plexUrl, params Markup[] back) => Message(
         "Plex server not reachable",
         $"Shoko could not reach your Plex server at {plexUrl}. Pick a different address.",
         NavPage.Status,
-        Link("/pxar/link/servers", "Choose a server"), BackToStatus);
+        [Link("/pxar/link/servers", "Choose a server"), .. back, BackToStatus]);
 
     public static string AddressNotReachable(string uri) => Message(
         "Plex server not reachable",
@@ -251,11 +253,12 @@ public static class PxarHtmlRenderer
     /// <summary>Why a redirect is a dead end, in the words every page about it uses.</summary>
     private const string RedirectNotFollowed = "The Plex token is not sent along a redirect.";
 
-    public static string PlexServerRedirects(string plexUrl) => Message(
+    /// <inheritdoc cref="PlexTokenRejected"/>
+    public static string PlexServerRedirects(string plexUrl, params Markup[] back) => Message(
         "Plex URL redirects",
         $"The Plex URL {plexUrl} redirects to another address. {RedirectNotFollowed} Choose the address the server answers on itself.",
         NavPage.Status,
-        Link("/pxar/link/servers", "Choose a server"), BackToStatus);
+        [Link("/pxar/link/servers", "Choose a server"), .. back, BackToStatus]);
 
     public static string AddressRedirects(string uri) => Message(
         "Plex URL redirects",

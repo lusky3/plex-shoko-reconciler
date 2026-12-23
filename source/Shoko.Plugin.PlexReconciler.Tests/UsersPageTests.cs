@@ -644,8 +644,24 @@ public sealed class UsersPageTests : IAsyncDisposable
         var response = await Save(("user_20", ""));
 
         Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
-        Assert.Contains($"<h1>{title}</h1>", await Body(response));
+        var page = await Body(response);
+        Assert.Contains($"<h1>{title}</h1>", page);
+        Assert.Contains("<a href=\"/pxar/users\">Back to users</a> <a href=\"/pxar\">Back to status</a>", page);
         Assert.Equal([stored], _rules.UserMappings);
+    }
+
+    [Theory]
+    [InlineData(PlexFailureKind.NoAnswer)]
+    [InlineData(PlexFailureKind.TokenRejected)]
+    [InlineData(PlexFailureKind.Redirect)]
+    public async Task APlexFailureOnTheLibraryPageDoesNotLinkToTheUsers(PlexFailureKind kind)
+    {
+        _plex.Setup(p => p.GetSectionsAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new PlexException("failed", null, kind));
+
+        var response = await Send(HttpMethod.Get, "/pxar/link/sections");
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.DoesNotContain("/pxar/users", await Body(response));
     }
 
     [Fact]
@@ -725,6 +741,22 @@ public sealed class UsersPageTests : IAsyncDisposable
     }
 
     // ---- status --------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task SavedLibrariesAskToCheckThePairsOnlyWhenThereAreAny()
+    {
+        const string alone = "<p class=\"notice\" role=\"status\">Libraries saved.</p>";
+        Assert.Contains(alone, await Get("/pxar?saved=libraries"));
+        _rules.UserMappings = [null!];
+        Assert.Contains(alone, await Get("/pxar?saved=libraries"));
+
+        Pair(new UserMapping(20, "partner", 3));
+
+        Assert.Contains(
+            "<p class=\"notice\" role=\"status\">Libraries saved. If you chose another server, check the user pairs: another server may use different account ids.</p>",
+            await Get("/pxar?saved=libraries"));
+        Assert.DoesNotContain("user pairs", await Get("/pxar?saved=rules"));
+    }
 
     private static RunResult LeftOut(params SyncUser[] users) =>
         new(NewestRun, new Dictionary<string, int>(), "unused", SnapshotState.Ok)

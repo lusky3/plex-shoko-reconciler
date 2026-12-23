@@ -108,7 +108,7 @@ public static class UsersPage
         }
         catch (PlexException ex)
         {
-            return PxarUiEndpoints.PlexServerFailure(ex, config.PlexUrl);
+            return PxarUiEndpoints.PlexServerFailure(ex, config.PlexUrl, Back);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
