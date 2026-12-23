@@ -850,7 +850,14 @@ public sealed class ReconcileRunnerTests : IDisposable
     public async Task APlexServerChangedBeforeTheFirstMarkMakesNoCallAtAll()
     {
         ThreeMarksOnALinkedServer();
-        _h.Plex.OnList = () => _h.Config.PlexUrl = "http://plex-b:32400"; // after the run read its settings
+        // Settings reads of a run with one library: its start (two), after the library, after all planning reads,
+        // then before each mark. The server changes when planning is done.
+        var reads = 0;
+        _h.Settings.OnRead = () =>
+        {
+            if (++reads == 5)
+                _h.Config.PlexUrl = "http://plex-b:32400";
+        };
 
         var result = await _h.Run();
 
@@ -895,6 +902,124 @@ public sealed class ReconcileRunnerTests : IDisposable
 
         Assert.Equal(3, _h.Plex.Scrobbles.Count);
         Assert.Equal(2, next.Counts["applied"]);
+    }
+
+    /// <summary>Two libraries on a linked server, with marks and a watch date to write for the owner and one for a mapped user.</summary>
+    private void WritesForEveryoneOnALinkedServer()
+    {
+        ThreeMarksOnALinkedServer();
+        _h.Rules.PlexSections = [4, 5];
+        _h.NewWatch(shokoId: 4, fid: 3004, eid: 74, key: "rk4");
+        _h.MapUser();
+        _h.AddUserPlay("rk4", "2026-02-12T20:00:00+00:00");
+    }
+
+    private void ChangeServer(string what)
+    {
+        if (what == "url")
+            _h.Config.PlexUrl = "http://plex-b:32400";
+        else if (what == "token")
+            _h.Config.PlexToken = "token-b";
+        else
+            _h.Settings.Throw = new InvalidOperationException("settings gone");
+    }
+
+    private async Task AssertStopsBeforeAnyWrite(bool apply)
+    {
+        var ex = await Assert.ThrowsAsync<PlexException>(() => _h.Run(apply));
+
+        Assert.Equal(
+            "The Plex address or token changed while the run was reading. Nothing was written; the next run uses the new settings.",
+            ex.Message);
+        Assert.Empty(_h.Plex.Scrobbles);
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Empty(_h.Shoko.UserWrites);
+        Assert.Empty(_h.LedgerRows());
+        Assert.False(Directory.Exists(_h.ReportsPath) && Directory.EnumerateFiles(_h.ReportsPath).Any());
+        Assert.DoesNotContain(_h.Log.Entries, e => e.Message.Contains("token-") || e.Message.Contains("plex-"));
+    }
+
+    [Theory]
+    [InlineData("url", true)]
+    [InlineData("url", false)]
+    [InlineData("token", true)]
+    [InlineData("token", false)]
+    [InlineData("unreadable", true)]
+    [InlineData("unreadable", false)]
+    public async Task APlexServerChangedBetweenTheItemsAndTheHistoryStopsTheRun(string changed, bool apply)
+    {
+        WritesForEveryoneOnALinkedServer();
+        _h.Plex.OnHistory = () => ChangeServer(changed);
+
+        await AssertStopsBeforeAnyWrite(apply);
+
+        Assert.Equal(1, _h.Plex.Reads); // the second library is not asked for
+        Assert.Empty(_h.Plex.AccountReads);
+        Assert.Equal(
+            changed == "unreadable"
+                ? ["the plugin settings could not be read to check the Plex address and token; they count as changed"]
+                : [],
+            _h.Log.Entries.Select(e => e.Message));
+    }
+
+    [Theory]
+    [InlineData("url")]
+    [InlineData("token")]
+    public async Task APlexServerChangedBetweenTwoLibrariesStopsTheRun(string changed)
+    {
+        WritesForEveryoneOnALinkedServer();
+        _h.Plex.OnList = () =>
+        {
+            if (_h.Plex.Reads == 2)
+                ChangeServer(changed);
+        };
+
+        await AssertStopsBeforeAnyWrite(apply: true);
+
+        Assert.Equal(2, _h.Plex.Reads);
+    }
+
+    [Theory]
+    [InlineData("url", false)]
+    [InlineData("token", false)]
+    [InlineData("unreadable", false)]
+    [InlineData("token", true)] // the new server refuses the read, which would only leave the user out
+    public async Task APlexServerChangedWhileAMappedUserIsReadStopsTheRun(string changed, bool readFails)
+    {
+        WritesForEveryoneOnALinkedServer();
+        _h.Plex.OnAccountRead = _ => ChangeServer(changed);
+        if (readFails)
+            _h.Plex.FailForAccount.Add(20);
+
+        await AssertStopsBeforeAnyWrite(apply: true);
+
+        Assert.NotEmpty(_h.Plex.AccountReads);
+    }
+
+    [Fact]
+    public async Task AnotherSettingSavedWhileTheRunReadsDoesNotStopIt()
+    {
+        WritesForEveryoneOnALinkedServer();
+        _h.Plex.OnHistory = () => _h.Config.PollMinutes = 30;
+
+        var result = await _h.Run();
+
+        Assert.Equal(5, result.Counts["applied"]);
+        Assert.Equal(3, _h.Plex.Scrobbles.Count);
+        Assert.Single(_h.Shoko.Writes);
+        Assert.Single(_h.Shoko.UserWrites);
+    }
+
+    [Fact]
+    public async Task TheRunAfterAStoppedOneWritesEverything()
+    {
+        WritesForEveryoneOnALinkedServer();
+        _h.Plex.OnHistory = () => ChangeServer("url");
+        await AssertStopsBeforeAnyWrite(apply: true);
+
+        var next = await _h.Run(); // starts with the new address, so nothing changes under it
+
+        Assert.Equal(5, next.Counts["applied"]);
     }
 
     [Fact]

@@ -94,6 +94,9 @@ internal sealed class FakePlex : IPlexClient
     /// <summary>Runs at the start of every episode listing.</summary>
     public Action? OnList { get; set; }
 
+    /// <summary>Runs at the start of every read of the owner's history.</summary>
+    public Action? OnHistory { get; set; }
+
     /// <summary>
     /// When set, a scrobble changes the item the way Plex does: viewCount goes up and lastViewedAt becomes this
     /// clock's time (whole seconds), with no history row. Later runs then see the item as played.
@@ -113,6 +116,7 @@ internal sealed class FakePlex : IPlexClient
 
     public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct)
     {
+        OnHistory?.Invoke();
         var inSection = Items.Where(i => i.Section == section).Select(i => i.RatingKey).ToHashSet();
         return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>>(
             History.Where(kv => inSection.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => (IReadOnlyList<DateTimeOffset>)kv.Value));

@@ -306,6 +306,7 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
 - If the ledger file can't be opened (corrupt, locked, read-only or inaccessible), no run starts: nothing is read from Plex, nothing is written and no report is made. The plugin never recreates or replaces the file. Shoko still starts, and runs work again once the file can be opened.
 - If one of the ledger's applied watch rows can't be read (a hand-edited or carried-over ledger), runs still start but write no watch date of the Plex owner to Shoko: without that row the plugin can't tell a re-watch of a newer release from a first watch. Those rows are listed as `skipped` with `ledger_row_unreadable`, the run counts as failed, and the Status page names the row id. Marking Plex items played (R1) goes on, and so do paired users. Repair or delete the row in `ledger.sqlite` to resume.
 - If the plugin's settings can't be loaded, the worker keeps running, reports that on the Status page and tries again on the next request. Until they load, the webhook and `/pxar/trigger` answer 503.
+- If the Plex URL or token is changed while a run is reading, the run stops and counts as failed: nothing is written and there is no report, because its data could come from two servers. This goes for a dry run too. The next run uses the new settings.
 - Runs never overlap. Requests wait in a bounded queue and run one at a time.
 - Webhooks, the poll timer and the Shoko event trigger start apply runs. Leave them off until a dry run looks right.
 
