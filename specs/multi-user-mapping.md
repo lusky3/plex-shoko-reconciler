@@ -171,8 +171,8 @@ kid                  [ not synced v ]   -
   Shoko's AniDB user, must be changed or set to "not synced" before anything else on the page can be saved.
 - The Tautulli data on Status always shows `account_id`, also without pairs. An existing setup without it keeps
   working, but another person's play is then not re-checked for them.
-- A history row that names another account fails that user's read (P-6), so that nobody's plays are saved for
-  somebody else.
+- A history row that names another account, or none that can be read, fails that user's read (P-6), so that nobody's
+  plays are saved for somebody else. Such a row does not make an account count as having a play on the Users page (U-1).
 - The wire value of the new ledger kind is `set_user_file_watched`, and the page is `/pxar/users`.
 
 ## Left to the builder

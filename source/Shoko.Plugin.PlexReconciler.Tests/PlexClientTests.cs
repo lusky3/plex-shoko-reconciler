@@ -607,12 +607,56 @@ public sealed class PlexClientTests
 
         Assert.Contains("/status/sessions/history/all", ex.Message);
         Assert.DoesNotContain(Token, ex.ToString());
+    }
 
-        var unmarked = new FakeHttpMessageHandler(HistPage(new object[] { new { ratingKey = "100", viewedAt = 1000 } }));
+    [Theory]
+    [InlineData("""{"ratingKey":"100","viewedAt":1000}""")]
+    [InlineData("""{"viewedAt":1000}""")]
+    [InlineData("""{"ratingKey":"100","viewedAt":1000,"accountID":null}""")]
+    [InlineData("""{"ratingKey":"100","viewedAt":1000,"accountID":"abc"}""")]
+    [InlineData("""{"ratingKey":"100","viewedAt":1000,"accountID":""}""")]
+    [InlineData("""{"ratingKey":"100","viewedAt":1000,"accountID":20.5}""")]
+    [InlineData("""{"ratingKey":"100","viewedAt":1000,"accountID":{"name":"partner"}}""")]
+    [InlineData("""{"ratingKey":"100","viewedAt":1000,"accountID":"partner\uD800"}""")]
+    public async Task AHistoryRowWithoutAReadableAccountFailsTheRead(string row)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(
+            "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"99\",\"viewedAt\":900,\"accountID\":20}," + row + "]}}"));
 
-        var hist = await MakeClient(unmarked).GetAccountHistoryAsync(4, 20, TestContext.Current.CancellationToken);
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).GetAccountHistoryAsync(4, 20, TestContext.Current.CancellationToken));
 
-        Assert.Single(hist["100"]);
+        Assert.Equal("Plex GET /status/sessions/history/all returned a play without a readable account id", ex.Message);
+        Assert.DoesNotContain("partner", ex.ToString());
+    }
+
+    [Theory]
+    [InlineData("20", true)]
+    [InlineData("1", false)]
+    public async Task AnAccountIdGivenAsTextIsCompared(string id, bool accepted)
+    {
+        var handler = new FakeHttpMessageHandler(HistPage(new object[] { new { ratingKey = "100", viewedAt = 1000, accountID = id } }));
+        var read = MakeClient(handler).GetAccountHistoryAsync(4, 20, TestContext.Current.CancellationToken);
+
+        if (accepted)
+        {
+            Assert.Single((await read)["100"]);
+            return;
+        }
+        var ex = await Assert.ThrowsAsync<PlexException>(() => read);
+        Assert.Equal("Plex GET /status/sessions/history/all returned a play of another account", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(",\"accountID\":null")]
+    [InlineData(",\"accountID\":\"abc\"")]
+    public async Task OwnerHistoryAcceptsARowWithoutAReadableAccount(string account)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(
+            "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"100\",\"viewedAt\":1000" + account + "}]}}"));
+
+        Assert.Single((await MakeClient(handler).GetHistoryAsync(4, TestContext.Current.CancellationToken))["100"]);
     }
 
     [Fact]
@@ -694,6 +738,12 @@ public sealed class PlexClientTests
     [Theory]
     [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"100","viewedAt":1000,"accountID":20}]}}""", true)]
     [InlineData("""{"MediaContainer":{"size":0}}""", false)]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"100","viewedAt":1000,"accountID":"20"}]}}""", true)]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"100","viewedAt":1000,"accountID":1}]}}""", false)]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"100","viewedAt":1000,"accountID":"abc"}]}}""", false)]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"100","viewedAt":1000,"accountID":null}]}}""", false)]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"100","viewedAt":1000}]}}""", false)]
+    [InlineData("""{"MediaContainer":{"Metadata":["100"]}}""", false)]
     public async Task HasPlaysAsksForOneRow(string body, bool expected)
     {
         var handler = new FakeHttpMessageHandler(JsonResponse(body));
