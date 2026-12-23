@@ -75,9 +75,10 @@ Users. The owner is Plex account 1, the account that owns the server, with the S
     │   │   ├── MappedUsers.cs                   # reads and plans the mapped users of a run
     │   │   ├── RecheckSchedule.cs               # the in-memory re-check queue of the webhook (section 5.6)
     │   │   ├── ReconcileRunner.cs               # one run: read, plan, write under the cap, report
-    │   │   ├── ReconcileWorker.cs               # background loop, start-up wait, run recording, WorkerStatus
+    │   │   ├── ReconcileWorker.cs               # background loop, start-up wait, run recording
     │   │   ├── RunModels.cs                     # RunScope, RunResult, LeftOutUser, TriggerRequest
-    │   │   └── TriggerQueue.cs                  # bounded queue of run requests, coalescing, closing
+    │   │   ├── TriggerQueue.cs                  # bounded queue of run requests, coalescing, closing, EnqueueOutcome
+    │   │   └── WorkerStatus.cs                  # the worker's health snapshot
     │   ├── Shoko/
     │   │   ├── IShokoPorts.cs                   # IShokoSnapshotReader, IShokoUserReader, IShokoWatchWriter, ShokoSnapshot, ShokoException
     │   │   ├── ShokoReadiness.cs                # ShokoNotReadyException and the "database not ready" check

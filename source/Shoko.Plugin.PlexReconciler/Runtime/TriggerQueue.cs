@@ -1,5 +1,18 @@
 namespace Shoko.Plugin.PlexReconciler.Runtime;
 
+/// <summary>What <see cref="ReconcileWorker.TryEnqueue"/> did with a request.</summary>
+public enum EnqueueOutcome
+{
+    /// <summary>A new queue entry was added.</summary>
+    Queued,
+
+    /// <summary>A waiting request already covers this one, or took over its rating keys.</summary>
+    Coalesced,
+
+    /// <summary>The queue is full, or the request names too many rating keys. Nothing was queued.</summary>
+    Rejected,
+}
+
 /// <summary>
 /// The bounded queue of trigger requests that <see cref="ReconcileWorker"/>'s single reader drains. It owns the
 /// waiting requests, their coalescing and limits, and closing; it knows nothing about runs or the worker's status.
