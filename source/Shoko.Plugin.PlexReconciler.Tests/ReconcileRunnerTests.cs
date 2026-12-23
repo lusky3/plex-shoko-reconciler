@@ -472,6 +472,50 @@ public sealed class ReconcileRunnerTests : IDisposable
             [(2, Ts("2026-02-10T20:00:00+00:00")), (1, Ts("2026-02-20T20:00:00+00:00"))], _h.Shoko.Writes);
     }
 
+    /// <summary>Two releases (files 1 and 2) of episode 50, which was watched in January, each played again.</summary>
+    private void TwoRewatchedReleases(string firstPlay, string secondPlay)
+    {
+        _h.Shoko.MyList.Add(Ml(999, 50, "2026-01-05T10:00:00+00:00"));
+        foreach (var (id, play) in new[] { (1, firstPlay), (2, secondPlay) })
+        {
+            _h.Shoko.MyList.Add(Ml(1000 + id, 50));
+            _h.AddFile(id, 1000 + id, 50, $"/shoko/a/r{id}.mkv");
+            _h.AddItem($"rk{id}", $"/plex/a/r{id}.mkv", views: 1);
+            _h.AddPlay($"rk{id}", play);
+        }
+    }
+
+    // A known limit (SPEC.md, section 5.4): only a play after the latest known watch counts as a re-watch.
+    [Fact]
+    public async Task ARewatchWithTheDateOfAWrittenOneIsNotPlannedAgainAfterTheCap()
+    {
+        TwoRewatchedReleases("2026-02-10T20:00:00+00:00", "2026-02-10T20:00:00+00:00");
+        _h.Config.MaxWrites = 1;
+
+        var first = await _h.Run();
+        var second = await _h.Run();
+
+        Assert.Equal((1, 1), (first.Counts["applied"], first.Counts["capped"]));
+        Assert.Equal([1], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.Contains(("R3", "reported", "no_playback", ""), Reasons(second));
+    }
+
+    // The same limit, reached by a failed write.
+    [Fact]
+    public async Task AFailedRewatchIsNotPlannedAgainOnceANewerOneIsWritten()
+    {
+        TwoRewatchedReleases("2026-02-10T20:00:00+00:00", "2026-02-20T20:00:00+00:00");
+        _h.Shoko.ThrowOnWrite[1] = new ShokoException("saving failed");
+
+        var first = await _h.Run();
+        _h.Shoko.ThrowOnWrite.Clear();
+        var second = await _h.Run();
+
+        Assert.Equal((1, 1), (first.Counts["applied"], first.Counts["failed"]));
+        Assert.Equal([2], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.Contains(("R3", "reported", "no_playback", ""), Reasons(second));
+    }
+
     [Fact]
     public async Task LimitLowersTheCapButNeverRaisesIt()
     {
