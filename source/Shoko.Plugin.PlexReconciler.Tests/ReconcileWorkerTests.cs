@@ -1658,6 +1658,28 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task AReCheckStoppedByAPlexServerChangeIsAFailedRunAndUsesOneAttempt()
+    {
+        Unplayed(1, "rk1");
+        var worker = Worker();
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
+        _time.Advance(RecheckSchedule.Delays[0]);
+        Assert.Equal(["rk1"], worker.Rechecks.Owner.TakeDue());
+
+        PlexRecordsThePlay("rk1"); // seen by this run, but it cannot be trusted
+        _h.Plex.OnHistory = () => _h.Config.PlexToken = "other-token";
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.Recheck), Ct);
+
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Equal("error:PlexException", worker.Status.LastStatus);
+        Assert.StartsWith("The Plex address or token changed while the run was reading.", worker.Status.LastError);
+        Assert.Equal(PlexFailureKind.ServerChanged, worker.Status.LastPlexFailure);
+        Assert.Equal(1, worker.Status.ConsecutiveFailures);
+        Assert.Equal(1, worker.Rechecks.Owner.Attempt("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.Owner.NextDueAt);
+    }
+
+    [Fact]
     public async Task AReCheckRunThatFailsCountsAsAMiss()
     {
         Unplayed(1, "rk1");
@@ -1850,6 +1872,7 @@ public sealed class ReconcileWorkerTests : IDisposable
     [Theory]
     [InlineData("left out")]
     [InlineData("run failed")]
+    [InlineData("server changed")]
     [InlineData("no snapshot")]
     [InlineData("not configured")]
     public async Task AReCheckThatDidNotSeeTheMappedAccountUsesOneAttempt(string why)
@@ -1861,6 +1884,8 @@ public sealed class ReconcileWorkerTests : IDisposable
             _h.Plex.FailForAccount.Add(20);
         else if (why == "run failed")
             _plex.Throw = new PlexException("boom");
+        else if (why == "server changed")
+            _h.Plex.OnAccountRead = _ => _h.Config.PlexUrl = "http://other-plex:32400";
         else if (why == "no snapshot")
             _h.Shoko.Unavailable = true;
         else
@@ -1868,6 +1893,8 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         await worker.RunOneAsync(RecheckOf(20), Ct);
 
+        if (why is "run failed" or "server changed")
+            Assert.Equal("error:PlexException", worker.Status.LastStatus);
         Assert.Equal(1, worker.Rechecks.For(20).Attempt("rk1"));
         Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.For(20).NextDueAt);
         Assert.Equal(0, worker.Rechecks.Owner.Count);

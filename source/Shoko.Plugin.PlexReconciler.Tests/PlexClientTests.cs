@@ -957,6 +957,40 @@ public sealed class PlexClientTests
         Assert.DoesNotContain(Token, ex.ToString());
     }
 
+    [Theory]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"private\uD800"}]}}""")]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"1","\uD800 a long name":"private"}]}}""")]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"\uD800 a long name":"private"}]}}""")]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"1"}],"totalSize":"private\uD800"}}""")]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"1"}],"\uD800 a long name":"private"}}""")]
+    public async Task AnEpisodeListWithTextThatIsNotValidRaisesPlexException(string body)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(body));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).ListEpisodesAsync(4, TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /library/sections/4/all returned an unexpected body (InvalidOperationException)", ex.Message);
+        Assert.DoesNotContain("private", ex.ToString());
+    }
+
+    [Theory]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"historyKey":"private\uD800","ratingKey":"1","viewedAt":1000}]}}""")]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"private\uD800","viewedAt":1000}]}}""")]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"1","viewedAt":"private\uD800"}]}}""")]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"historyKey":"/h/1","ratingKey":"1","viewedAt":1000,"\uD800 a long name":"private"}]}}""")]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"1","viewedAt":1000}],"totalSize":"private\uD800"}}""")]
+    public async Task AHistoryWithTextThatIsNotValidRaisesPlexException(string body)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(body));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).GetHistoryAsync(4, TestContext.Current.CancellationToken));
+
+        Assert.Equal("Plex GET /status/sessions/history/all returned an unexpected body (InvalidOperationException)", ex.Message);
+        Assert.DoesNotContain("private", ex.ToString());
+    }
+
     [Fact]
     public async Task MarkPlayedSendsScrobbleQueryAndHeaders()
     {

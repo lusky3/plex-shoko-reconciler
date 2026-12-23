@@ -322,8 +322,15 @@ public sealed class PlexClient : IPlexClient
                 return output;
 
             var pageSig = new string?[items.Count];
-            for (var i = 0; i < items.Count; i++)
-                pageSig[i] = items[i].ValueKind == JsonValueKind.Object ? signature(items[i]) : null;
+            try
+            {
+                for (var i = 0; i < items.Count; i++)
+                    pageSig[i] = items[i].ValueKind == JsonValueKind.Object ? signature(items[i]) : null;
+            }
+            catch (Exception ex) when (IsMalformedBody(ex))
+            {
+                throw BadBody(path, ex);
+            }
 
             if (previous is not null && pageSig.AsSpan().SequenceEqual(previous))
                 throw new PlexException($"Plex GET {path} pagination did not advance");

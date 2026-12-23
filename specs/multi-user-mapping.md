@@ -165,7 +165,11 @@ kid                  [ not synced v ]   -
   differently by then, the admin has to open the page again and repeat the change. An account whose choice is already
   what is stored does not count, so the same form can be sent twice.
 - A mapped user's R3 actions of one run are written oldest play first. Shoko gives an episode the date of the file that
-  was written last, so the newest play has to come last.
+  was written last, so the newest play has to come last. The owner's R3 actions, first left in rating-key order, are
+  now written the same way. This is a later fix to the owner's sync, outside P-7.
+- If the Plex address or token changes while a run is reading, the owner's data or a mapped user's, the whole run ends
+  as failed before any write, because its plan could mix two servers. P-6 does not apply to this: no user is left out.
+  This is a later fix, outside P-7.
 - For P-2, a date on Shoko's episode record counts as a watch even when the record's play count is 0.
 - Saving checks every pair, not only the changed ones. A pair whose Shoko user is gone, or is now the owner's or
   Shoko's AniDB user, must be changed or set to "not synced" before anything else on the page can be saved.
@@ -213,11 +217,7 @@ If 3 or 4 fails, nothing wrong is written: the play is not re-checked for that p
   a report row, as for the owner.
 - When the episodes of a manually linked file are already watched through another file, a play of the manually linked
   file is skipped without a report row, as for the owner.
-- If the Plex address changes while a run is reading, a mapped user can get watches based on two servers. The owner's
-  reads have the same window.
 - A mapped account's re-check can wait a few minutes behind the owner's check when Plex is slow. It is not lost.
-- The owner's R3 actions of one episode in one run are still written in rating-key order, so the owner's episode date in
-  Shoko can end at an older play. This feature does not change that (P-7).
 - When a mapped user marks an episode as unwatched in Shoko, Shoko keeps the play count, which leaves a watch without a
   date. A later Plex play of the same file then writes nothing and gives no report row. A later play of another file of
   the episode is not written either (P-3) and gives a `no_playback` row.

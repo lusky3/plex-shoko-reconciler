@@ -345,7 +345,7 @@ public sealed class MappedUserRunTests : IDisposable
     }
 
     [Fact]
-    public async Task TheOwnersRewatchesOfOneEpisodeKeepTheirOrder()
+    public async Task TheOwnersRewatchesOfOneEpisodeAreWrittenOldestFirst()
     {
         ThreeRewatchedReleases(_h.AddPlay);
         for (var i = 0; i < _h.Plex.Items.Count; i++)
@@ -354,7 +354,7 @@ public sealed class MappedUserRunTests : IDisposable
 
         var result = await _h.Run();
 
-        Assert.Equal([1, 2, 3], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.Equal([1, 3, 2], _h.Shoko.Writes.Select(w => w.FileId));
         Assert.All(Rows(result), r => Assert.Equal(("R3", "applied", "rewatch_new_release", ""), r));
     }
 

@@ -100,7 +100,6 @@ To save a person's play soon after they watched, use a webhook or Tautulli; see 
 
 Limits you may run into:
 
-- If you change the Plex URL while a run is reading from Plex, the run can combine the episodes of one server with the plays of another, and a paired user can get wrong watches in Shoko. The same can happen to the owner's watches. Change it while no run is active.
 - When Plex is slow, the re-check of a paired user's play can wait a few minutes behind the owner's (see [Webhook timing](#webhook-timing)).
 - If two files in Shoko have the same AniDB file id and one of them is watched, a play of the other is skipped and gets no row in the report. This also applies to the owner.
 - If a paired person marks an episode as unwatched in Shoko, Shoko keeps its play count. The plugin still sees the file as watched, now without a date, so a later Plex play of the same file writes nothing and gets no row in the report. A later play of another file of the episode is not written either; it gets a `no_playback` row.
@@ -306,6 +305,7 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
 - If the ledger file can't be opened (corrupt, locked, read-only or inaccessible), no run starts: nothing is read from Plex, nothing is written and no report is made. The plugin never recreates or replaces the file. Shoko still starts, and runs work again once the file can be opened.
 - If one of the ledger's applied watch rows can't be read (a hand-edited or carried-over ledger), runs still start but write no watch date of the Plex owner to Shoko: without that row the plugin can't tell a re-watch of a newer release from a first watch. Those rows are listed as `skipped` with `ledger_row_unreadable`, the run counts as failed, and the Status page names the row id. Marking Plex items played (R1) goes on, and so do paired users. Repair or delete the row in `ledger.sqlite` to resume.
 - If the plugin's settings can't be loaded, the worker keeps running, reports that on the Status page and tries again on the next request. Until they load, the webhook and `/pxar/trigger` answer 503.
+- If the Plex URL or token is changed while a run is reading, the run stops and counts as failed: nothing is written and there is no report, because its data could come from two servers. This goes for a dry run too. The next run uses the new settings.
 - Runs never overlap. Requests wait in a bounded queue and run one at a time.
 - Webhooks, the poll timer and the Shoko event trigger start apply runs. Leave them off until a dry run looks right.
 

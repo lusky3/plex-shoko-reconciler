@@ -40,9 +40,11 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// </para>
 /// <para>
 /// The Plex client takes its address and token from the settings on every request, while a run reads them once. So
-/// before each R1 mark the run compares the two: once either differs from what it started with, that mark and the
-/// later ones are listed as skipped with <c>plex_server_changed</c> and no call is made, because the items were
-/// read from another server. Watch dates go to Shoko and are not affected.
+/// the run compares the two after each library's reads and after the last planning read: once either differs from what
+/// it started with, the plan may mix two servers and the run ends with a <see cref="PlexException"/> before any write.
+/// It compares them again before each R1 mark: after a change, that mark and the later ones are listed as skipped with
+/// <c>plex_server_changed</c> and no call is made, because the items were read from another server. Watch dates go to
+/// Shoko and are not affected by a change after the reads.
 /// </para>
 /// </summary>
 public sealed class ReconcileRunner(
@@ -101,7 +103,7 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var (actions, unplayed, titles, mapped) = await PlanAsync(rules, snapshot, written, scope, ct).ConfigureAwait(false);
+        var (actions, unplayed, titles, mapped) = await PlanAsync(rules, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, genericSync, _resyncs, ledger, logger, runId, apply, WriteBudget(config, limit),
             snapshot.Index.FileState, ct, HoldBackReason(written), plexServerChanged);
@@ -163,7 +165,8 @@ public sealed class ReconcileRunner(
 
     /// <summary>
     /// Tells whether the Plex address or token in the settings differs from the given ones, which the run started
-    /// with. Settings that cannot be read count as changed: the run then cannot know where a mark would go.
+    /// with. Settings that cannot be read count as changed: the run then cannot know which server it reads from or
+    /// where a mark would go.
     /// </summary>
     private Func<bool> PlexServerChangedSince(string? url, string? token) => () =>
     {
@@ -175,10 +178,21 @@ public sealed class ReconcileRunner(
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "the plugin settings could not be read before a Plex mark; the mark is not made");
+            logger.LogWarning(ex, "the plugin settings could not be read to check the Plex address and token; they count as changed");
             return true;
         }
     };
+
+    /// <summary>Ends the run while it is still planning, so that nothing is written from the data of two servers.</summary>
+    private static void StopIfPlexServerChanged(Func<bool> plexServerChanged)
+    {
+        if (plexServerChanged())
+        {
+            throw new PlexException(
+                "The Plex address or token changed while the run was reading. Nothing was written; the next run uses the new settings.",
+                kind: PlexFailureKind.ServerChanged);
+        }
+    }
 
     /// <summary>What earlier runs wrote, as the planner needs it.</summary>
     /// <param name="UnreadableRows">Ids of applied watches missing from <paramref name="AppliedSets"/>.</param>
@@ -216,10 +230,11 @@ public sealed class ReconcileRunner(
     /// owner has not played (<see cref="RunResult.UnplayedRequested"/>), and the same for every mapped user. The owner
     /// comes first, so a failure to read the owner's data ends the run before anything else is asked.
     /// </summary>
+    /// <exception cref="PlexException">The owner's data could not be read, or the Plex server changed during the reads.</exception>
     private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items, MappedUsersPlan Mapped)> PlanAsync(
-        ReconcileRules rules, ShokoSnapshot snapshot, LedgerState written, RunScope scope, CancellationToken ct)
+        ReconcileRules rules, ShokoSnapshot snapshot, LedgerState written, RunScope scope, Func<bool> plexServerChanged, CancellationToken ct)
     {
-        var (items, history) = await FetchPlexAsync(rules, ct).ConfigureAwait(false);
+        var (items, history) = await FetchPlexAsync(rules, plexServerChanged, ct).ConfigureAwait(false);
         var matcher = new PathMatcher(snapshot.Files, rules.PathMap);
         var listed = ReconcilePlanner.Plan(
             items,
@@ -236,6 +251,8 @@ public sealed class ReconcileRunner(
         var requested = scope.PlexAccountId is null ? scope.RatingKeys ?? scope.PendingRechecks : null;
         var unplayed = UnplayedRequested(requested, items, history, listed);
         var mapped = await _mappedUsers.PlanAsync(rules, items, matcher, scope, ct).ConfigureAwait(false);
+        // Not inside the mapped users' reads: a failure there only leaves that user out.
+        StopIfPlexServerChanged(plexServerChanged);
         return (listed, unplayed, byKey, mapped);
     }
 
@@ -379,7 +396,7 @@ public sealed class ReconcileRunner(
     }
 
     private async Task<(IReadOnlyList<PlexItem> Items, IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>> History)>
-        FetchPlexAsync(ReconcileRules rules, CancellationToken ct)
+        FetchPlexAsync(ReconcileRules rules, Func<bool> plexServerChanged, CancellationToken ct)
     {
         var items = new List<PlexItem>();
         var history = new PlayHistory();
@@ -387,21 +404,21 @@ public sealed class ReconcileRunner(
         {
             items.AddRange(await plex.ListEpisodesAsync(section, ct).ConfigureAwait(false));
             history.Add(await plex.GetHistoryAsync(section, ct).ConfigureAwait(false));
+            StopIfPlexServerChanged(plexServerChanged);
         }
         return (items, history.Sorted());
     }
 
     /// <summary>
     /// One user's writes: R1 (Plex only) first, then every R2 before any R3: an R3 may depend on an R2 of this run.
-    /// A mapped user's R3s go oldest play first, because Shoko gives the episode the date of the file written last.
-    /// The owner's stay in the planner's order.
+    /// The R3s go oldest play first: Shoko gives the episode the date of the file written last, and a later run only
+    /// plans the plays after the ones already written, so the ones the cap cuts off must be the newest.
     /// </summary>
     internal static List<ReconcileAction> ExecutionOrder(IReadOnlyList<ReconcileAction> actions, RunScope scope)
     {
         var marks = actions.Where(a => a.Kind == ActionKind.MarkPlexPlayed);
         var sets = actions.Where(a => a.Kind == ActionKind.SetFileWatched).ToList();
-        // the sort is stable, so the owner's actions, which all get the same key, are not moved
-        var rewatches = sets.Where(a => a.Rule == Rule.R3).OrderBy(a => a.User is null ? null : a.When);
+        var rewatches = sets.Where(a => a.Rule == Rule.R3).OrderBy(a => a.When); // stable: equal dates keep the planner's order
         return [.. marks.Concat(sets.Where(a => a.Rule != Rule.R3)).Concat(rewatches).Where(scope.Executes)];
     }
 

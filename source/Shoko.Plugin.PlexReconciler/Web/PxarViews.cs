@@ -21,6 +21,7 @@ public enum ProblemKind
     PlexTokenRejected,
     PlexUnreachable,
     PlexRedirect,
+    PlexServerChanged,
     PlexError,
     NotConfigured,
     LedgerUnavailable,
@@ -35,6 +36,7 @@ public sealed record RunProblem(ProblemKind Kind, string Detail)
 {
     public static readonly RunProblem None = new(ProblemKind.None, "");
 
+    /// <summary>Plex itself needs attention. A changed server does not: the next run uses the new settings.</summary>
     public bool IsPlex =>
         Kind is ProblemKind.PlexTokenRejected or ProblemKind.PlexUnreachable or ProblemKind.PlexRedirect or ProblemKind.PlexError;
 
@@ -65,6 +67,7 @@ public static class PlexFailures
         PlexFailureKind.TokenRejected => ProblemKind.PlexTokenRejected,
         PlexFailureKind.NoAnswer => ProblemKind.PlexUnreachable,
         PlexFailureKind.Redirect => ProblemKind.PlexRedirect,
+        PlexFailureKind.ServerChanged => ProblemKind.PlexServerChanged,
         _ => ProblemKind.PlexError,
     };
 }

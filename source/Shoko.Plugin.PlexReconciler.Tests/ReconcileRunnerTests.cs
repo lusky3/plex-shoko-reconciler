@@ -441,6 +441,81 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Contains(("R3", "capped"), Rows(result).Select(r => (r["rule"], r["status"])));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // the newer release also covers episode 51
+    public async Task ARewatchTheCapCutsOffIsWrittenByTheNextRun(bool newerCoversTwoEpisodes)
+    {
+        int[] newerEids = newerCoversTwoEpisodes ? [50, 51] : [50];
+        _h.Shoko.MyList.Add(Ml(999, 50, "2026-01-05T10:00:00+00:00"));
+        _h.Shoko.MyList.Add(Ml(998, 51, "2026-01-06T10:00:00+00:00"));
+        _h.Shoko.MyList.AddRange(newerEids.Select(eid => Ml(1001, eid)));
+        _h.Shoko.MyList.Add(Ml(1002, 50));
+        _h.AddFile(1, 1001, 50, "/shoko/a/newer.mkv");
+        _h.Shoko.Files[1] = _h.Shoko.Files[1] with { EpisodeIds = newerEids };
+        _h.AddFile(2, 1002, 50, "/shoko/a/older.mkv");
+        // The rating keys sort the other way round than the plays.
+        _h.AddItem("rk1", "/plex/a/newer.mkv", views: 1);
+        _h.AddItem("rk2", "/plex/a/older.mkv", views: 1);
+        _h.AddPlay("rk1", "2026-02-20T20:00:00+00:00");
+        _h.AddPlay("rk2", "2026-02-10T20:00:00+00:00");
+        _h.Config.MaxWrites = 1;
+
+        var first = await _h.Run();
+
+        Assert.Equal([(2, Ts("2026-02-10T20:00:00+00:00"))], _h.Shoko.Writes);
+        Assert.Equal(1, first.Counts["capped"]);
+
+        await _h.Run(); // the MyList does not show the first write yet; the ledger does
+
+        Assert.Equal(
+            [(2, Ts("2026-02-10T20:00:00+00:00")), (1, Ts("2026-02-20T20:00:00+00:00"))], _h.Shoko.Writes);
+    }
+
+    /// <summary>Two releases (files 1 and 2) of episode 50, which was watched in January, each played again.</summary>
+    private void TwoRewatchedReleases(string firstPlay, string secondPlay)
+    {
+        _h.Shoko.MyList.Add(Ml(999, 50, "2026-01-05T10:00:00+00:00"));
+        foreach (var (id, play) in new[] { (1, firstPlay), (2, secondPlay) })
+        {
+            _h.Shoko.MyList.Add(Ml(1000 + id, 50));
+            _h.AddFile(id, 1000 + id, 50, $"/shoko/a/r{id}.mkv");
+            _h.AddItem($"rk{id}", $"/plex/a/r{id}.mkv", views: 1);
+            _h.AddPlay($"rk{id}", play);
+        }
+    }
+
+    // A known limit (SPEC.md, section 5.4): only a play after the latest known watch counts as a re-watch.
+    [Fact]
+    public async Task ARewatchWithTheDateOfAWrittenOneIsNotPlannedAgainAfterTheCap()
+    {
+        TwoRewatchedReleases("2026-02-10T20:00:00+00:00", "2026-02-10T20:00:00+00:00");
+        _h.Config.MaxWrites = 1;
+
+        var first = await _h.Run();
+        var second = await _h.Run();
+
+        Assert.Equal((1, 1), (first.Counts["applied"], first.Counts["capped"]));
+        Assert.Equal([1], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.Contains(("R3", "reported", "no_playback", ""), Reasons(second));
+    }
+
+    // The same limit, reached by a failed write.
+    [Fact]
+    public async Task AFailedRewatchIsNotPlannedAgainOnceANewerOneIsWritten()
+    {
+        TwoRewatchedReleases("2026-02-10T20:00:00+00:00", "2026-02-20T20:00:00+00:00");
+        _h.Shoko.ThrowOnWrite[1] = new ShokoException("saving failed");
+
+        var first = await _h.Run();
+        _h.Shoko.ThrowOnWrite.Clear();
+        var second = await _h.Run();
+
+        Assert.Equal((1, 1), (first.Counts["applied"], first.Counts["failed"]));
+        Assert.Equal([2], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.Contains(("R3", "reported", "no_playback", ""), Reasons(second));
+    }
+
     [Fact]
     public async Task LimitLowersTheCapButNeverRaisesIt()
     {
@@ -588,7 +663,7 @@ public sealed class ReconcileRunnerTests : IDisposable
     }
 
     [Fact]
-    public void ExecutionOrderSortsOnlyAMappedUsersRewatchesByDate()
+    public void ExecutionOrderSortsEveryUsersRewatchesByDate()
     {
         static List<int?> Order(SyncUser? user)
         {
@@ -601,7 +676,7 @@ public sealed class ReconcileRunnerTests : IDisposable
         }
 
         Assert.Equal([3, 5, 2, 4, 1], Order(new SyncUser(20, "partner", 2)));
-        Assert.Equal([3, 5, 1, 2, 4], Order(null));
+        Assert.Equal([3, 5, 2, 4, 1], Order(null));
     }
 
     // snapshot --------------------------------------------------------------------------------------------------
@@ -819,7 +894,14 @@ public sealed class ReconcileRunnerTests : IDisposable
     public async Task APlexServerChangedBeforeTheFirstMarkMakesNoCallAtAll()
     {
         ThreeMarksOnALinkedServer();
-        _h.Plex.OnList = () => _h.Config.PlexUrl = "http://plex-b:32400"; // after the run read its settings
+        // Settings reads of a run with one library: its start (two), after the library, after all planning reads,
+        // then before each mark. The server changes when planning is done.
+        var reads = 0;
+        _h.Settings.OnRead = () =>
+        {
+            if (++reads == 5)
+                _h.Config.PlexUrl = "http://plex-b:32400";
+        };
 
         var result = await _h.Run();
 
@@ -864,6 +946,124 @@ public sealed class ReconcileRunnerTests : IDisposable
 
         Assert.Equal(3, _h.Plex.Scrobbles.Count);
         Assert.Equal(2, next.Counts["applied"]);
+    }
+
+    /// <summary>Two libraries on a linked server, with marks and a watch date to write for the owner and one for a mapped user.</summary>
+    private void WritesForEveryoneOnALinkedServer()
+    {
+        ThreeMarksOnALinkedServer();
+        _h.Rules.PlexSections = [4, 5];
+        _h.NewWatch(shokoId: 4, fid: 3004, eid: 74, key: "rk4");
+        _h.MapUser();
+        _h.AddUserPlay("rk4", "2026-02-12T20:00:00+00:00");
+    }
+
+    private void ChangeServer(string what)
+    {
+        if (what == "url")
+            _h.Config.PlexUrl = "http://plex-b:32400";
+        else if (what == "token")
+            _h.Config.PlexToken = "token-b";
+        else
+            _h.Settings.Throw = new InvalidOperationException("settings gone");
+    }
+
+    private async Task AssertStopsBeforeAnyWrite(bool apply)
+    {
+        var ex = await Assert.ThrowsAsync<PlexException>(() => _h.Run(apply));
+
+        Assert.Equal(
+            "The Plex address or token changed while the run was reading. Nothing was written; the next run uses the new settings.",
+            ex.Message);
+        Assert.Empty(_h.Plex.Scrobbles);
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Empty(_h.Shoko.UserWrites);
+        Assert.Empty(_h.LedgerRows());
+        Assert.False(Directory.Exists(_h.ReportsPath) && Directory.EnumerateFiles(_h.ReportsPath).Any());
+        Assert.DoesNotContain(_h.Log.Entries, e => e.Message.Contains("token-") || e.Message.Contains("plex-"));
+    }
+
+    [Theory]
+    [InlineData("url", true)]
+    [InlineData("url", false)]
+    [InlineData("token", true)]
+    [InlineData("token", false)]
+    [InlineData("unreadable", true)]
+    [InlineData("unreadable", false)]
+    public async Task APlexServerChangedBetweenTheItemsAndTheHistoryStopsTheRun(string changed, bool apply)
+    {
+        WritesForEveryoneOnALinkedServer();
+        _h.Plex.OnHistory = () => ChangeServer(changed);
+
+        await AssertStopsBeforeAnyWrite(apply);
+
+        Assert.Equal(1, _h.Plex.Reads); // the second library is not asked for
+        Assert.Empty(_h.Plex.AccountReads);
+        Assert.Equal(
+            changed == "unreadable"
+                ? ["the plugin settings could not be read to check the Plex address and token; they count as changed"]
+                : [],
+            _h.Log.Entries.Select(e => e.Message));
+    }
+
+    [Theory]
+    [InlineData("url")]
+    [InlineData("token")]
+    public async Task APlexServerChangedBetweenTwoLibrariesStopsTheRun(string changed)
+    {
+        WritesForEveryoneOnALinkedServer();
+        _h.Plex.OnList = () =>
+        {
+            if (_h.Plex.Reads == 2)
+                ChangeServer(changed);
+        };
+
+        await AssertStopsBeforeAnyWrite(apply: true);
+
+        Assert.Equal(2, _h.Plex.Reads);
+    }
+
+    [Theory]
+    [InlineData("url", false)]
+    [InlineData("token", false)]
+    [InlineData("unreadable", false)]
+    [InlineData("token", true)] // the new server refuses the read, which would only leave the user out
+    public async Task APlexServerChangedWhileAMappedUserIsReadStopsTheRun(string changed, bool readFails)
+    {
+        WritesForEveryoneOnALinkedServer();
+        _h.Plex.OnAccountRead = _ => ChangeServer(changed);
+        if (readFails)
+            _h.Plex.FailForAccount.Add(20);
+
+        await AssertStopsBeforeAnyWrite(apply: true);
+
+        Assert.NotEmpty(_h.Plex.AccountReads);
+    }
+
+    [Fact]
+    public async Task AnotherSettingSavedWhileTheRunReadsDoesNotStopIt()
+    {
+        WritesForEveryoneOnALinkedServer();
+        _h.Plex.OnHistory = () => _h.Config.PollMinutes = 30;
+
+        var result = await _h.Run();
+
+        Assert.Equal(5, result.Counts["applied"]);
+        Assert.Equal(3, _h.Plex.Scrobbles.Count);
+        Assert.Single(_h.Shoko.Writes);
+        Assert.Single(_h.Shoko.UserWrites);
+    }
+
+    [Fact]
+    public async Task TheRunAfterAStoppedOneWritesEverything()
+    {
+        WritesForEveryoneOnALinkedServer();
+        _h.Plex.OnHistory = () => ChangeServer("url");
+        await AssertStopsBeforeAnyWrite(apply: true);
+
+        var next = await _h.Run(); // starts with the new address, so nothing changes under it
+
+        Assert.Equal(5, next.Counts["applied"]);
     }
 
     [Fact]

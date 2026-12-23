@@ -1447,6 +1447,23 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task AChangedPlexServerIsExplainedInTheRunsPanelAndLeavesPlexNormal()
+    {
+        const string message = "The Plex address or token changed <while> the run was reading.";
+        _worker.Update(s => s with { LastRunAt = Start, LastStatus = "error:PlexException", LastError = message, LastPlexFailure = PlexFailureKind.ServerChanged, ConsecutiveFailures = 1 });
+
+        var page = await Get("/pxar");
+
+        var shown = $"<div class=\"problem\">{WebUtility.HtmlEncode(message)}</div>"; // no prefix, encoded
+        var plex = page[page.IndexOf("<h2 id=\"panel-plex\">", StringComparison.Ordinal)..page.IndexOf("<h2 id=\"panel-anidb-mylist\">", StringComparison.Ordinal)];
+        Assert.DoesNotContain("class=\"problem\"", plex);
+        Assert.Contains(shown, page[page.IndexOf("<h2 id=\"panel-runs\">", StringComparison.Ordinal)..]);
+        Assert.DoesNotContain("needs attention", page);
+        Assert.DoesNotContain("Plex answered with an error", page);
+        Assert.Contains("<th scope=\"row\">Last run counts</th><td>none (run failed)</td>", page);
+    }
+
+    [Fact]
     public async Task APlexFailureIsShownInThePlexSectionWithItsNextStep()
     {
         _worker.Update(s => s with { LastRunAt = Start, LastStatus = "error:PlexException", LastError = "Plex GET /x returned HTTP 401", LastPlexFailure = PlexFailureKind.TokenRejected });
