@@ -100,7 +100,6 @@ To save a person's play soon after they watched, use a webhook or Tautulli; see 
 
 Limits you may run into:
 
-- If you change the Plex URL while a run is reading from Plex, the run can combine the episodes of one server with the plays of another, and a paired user can get wrong watches in Shoko. The same can happen to the owner's watches. Change it while no run is active.
 - When Plex is slow, the re-check of a paired user's play can wait a few minutes behind the owner's (see [Webhook timing](#webhook-timing)).
 - If two files in Shoko have the same AniDB file id and one of them is watched, a play of the other is skipped and gets no row in the report. This also applies to the owner.
 - If a paired person marks an episode as unwatched in Shoko, Shoko keeps its play count. The plugin still sees the file as watched, now without a date, so a later Plex play of the same file writes nothing and gets no row in the report. A later play of another file of the episode is not written either; it gets a `no_playback` row.
