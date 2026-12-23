@@ -479,13 +479,40 @@ public static class PxarUiEndpoints
     private static int QueryInt(HttpRequest request, string name, int fallback) =>
         int.TryParse(request.Query[name], NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : fallback;
 
-    private static IResult Ledger(HttpRequest request, [FromServices] LedgerStore ledger)
+    /// <summary>
+    /// The name each ledger row's account is paired under now, else its id. The settings are read once, and only
+    /// when a row of a mapped user is shown; when they cannot be read the page still opens, with ids.
+    /// </summary>
+    private static Func<LedgerRow, string> UserNames(IReconcileSettings settings, ILogger logger)
+    {
+        var names = new Lazy<Dictionary<long, string>>(() =>
+        {
+            try
+            {
+                // A file edited by hand can hold no list at all, null entries or one account twice.
+                return (settings.Rules.UserMappings ?? [])
+                    .Where(pair => pair is not null)
+                    .DistinctBy(pair => pair.PlexAccountId)
+                    .ToDictionary(pair => pair.PlexAccountId, pair => pair.PlexAccountName);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning("The Ledger page cannot name its users: the settings cannot be read ({Error})", ex.GetType().Name);
+                return [];
+            }
+        });
+        return row => SyncUser.Label(row.PlexAccountId!.Value, names.Value.GetValueOrDefault(row.PlexAccountId.Value));
+    }
+
+    private static IResult Ledger(
+        HttpRequest request, [FromServices] LedgerStore ledger, [FromServices] IReconcileSettings settings,
+        [FromServices] ILogger<ReconcileWorker> logger)
     {
         try
         {
             var paging = Paging.For(
                 ledger.Count(), QueryInt(request, "page", 1), QueryInt(request, "pageSize", DefaultPageSize), MaxPageSize);
-            return Page(PxarHtmlRenderer.Ledger(ledger.Page(paging.Offset, paging.PageSize), paging));
+            return Page(PxarHtmlRenderer.Ledger(ledger.Page(paging.Offset, paging.PageSize), paging, UserNames(settings, logger)));
         }
         catch (LedgerUnavailableException ex)
         {

@@ -39,6 +39,14 @@ public static class Reasons
     /// <summary>The third re-check also found the item unplayed in Plex; no more follow.</summary>
     public const string RecheckGaveUp = "recheck_gave_up";
 
+    // ---- why a mapped user was left out of a run (CSV reason) ----
+
+    /// <summary>The pair's Shoko user is gone, is the owner's, or is Shoko's AniDB user.</summary>
+    public const string UserMappingInvalid = "user_mapping_invalid";
+
+    /// <summary>Plex or Shoko failed while the user's data was read.</summary>
+    public const string UserReadFailed = "user_read_failed";
+
     // ---- why the planner plans a write (CSV reason) ----
 
     public const string AniDbEpisodeWatched = "anidb_episode_watched";
@@ -54,10 +62,10 @@ public static class Reasons
     /// <summary>The Plex address or token changed during the run, so the R1 mark was not sent to another server.</summary>
     public const string PlexServerChanged = "plex_server_changed";
 
-    /// <summary>An applied ledger row cannot be read, so no watch date is written in the run.</summary>
+    /// <summary>An applied ledger row cannot be read, so no watch date of the Plex owner is written in the run.</summary>
     public const string LedgerRowUnreadable = "ledger_row_unreadable";
 
-    /// <summary>A PXAR ledger dropped into the data directory has not been imported, so no watch date is written in the run.</summary>
+    /// <summary>A PXAR ledger dropped into the data directory has not been imported, so no watch date of the Plex owner is written in the run.</summary>
     public const string PxarLedgerNotImported = "pxar_ledger_not_imported";
 
     // ---- the outcome of the AniDB generic-entry sync of a manually linked video (CSV and ledger detail) ----

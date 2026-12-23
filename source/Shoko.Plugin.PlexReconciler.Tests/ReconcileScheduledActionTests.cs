@@ -251,7 +251,7 @@ public sealed class ReconcileScheduledActionTests : IDisposable
         Assert.Equal(WorkerStatus.LedgerUnreadable, status.LastStatus);
         Assert.Contains(status.LastRun!.RunId, failure.Message);
         Assert.Contains("Ledger row 1 cannot be read", failure.Message);
-        Assert.Contains("no watch date", failure.Message);
+        Assert.Contains("no watch date of the Plex owner", failure.Message);
         Assert.DoesNotContain(100m, reports.Values);
     }
 

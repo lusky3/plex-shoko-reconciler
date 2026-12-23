@@ -154,7 +154,7 @@ public static class PxarHtmlRenderer
     /// <summary>What a run with no rows means: a clean library is not the same as a run that could not compare.</summary>
     private static string NothingToShow(string? snapshot, bool full) =>
         snapshot == SnapshotState.Unavailable.Value() ? "Nothing was compared: Shoko could not load the AniDB MyList."
-        : snapshot == SnapshotState.Stale.Value() ? "Nothing to change. The MyList was stale or empty, so watch dates from Plex were not written to Shoko."
+        : snapshot == SnapshotState.Stale.Value() ? "Nothing to change. The MyList was stale or empty, so the Plex owner's watch dates were not written to Shoko."
         : full ? "Nothing to change."
         : "Nothing to change for the items this run covered.";
 
@@ -556,7 +556,7 @@ public static class PxarHtmlRenderer
             : Markup.Text("not known yet (no run has finished since Shoko started)");
         var html = $"<p>MyList at last run: {shown.Html}</p>";
         if (state == SnapshotState.Stale.Value())
-            html += $"<p>{E("Stale or empty: watch dates will not be written to Shoko until the MyList is available. Run 'Sync MyList' in Shoko.")}</p>";
+            html += $"<p>{E("Stale or empty: the Plex owner's watch dates will not be written to Shoko until the MyList is available. Run 'Sync MyList' in Shoko.")}</p>";
         if (state == SnapshotState.Unavailable.Value())
         {
             html += $"<p>{E("Unavailable: Shoko could not load the AniDB MyList. Check Shoko's AniDB login and ban status.")}</p>";
@@ -799,9 +799,14 @@ public static class PxarHtmlRenderer
         return string.Join(", ", parts);
     }
 
+    /// <summary>What the pages call the Plex owner, whose rows name no user.</summary>
+    private const string OwnerName = "owner";
+
+    private static string UserName(string stored) => stored.Length == 0 ? OwnerName : stored;
+
     private static readonly string[] RunHeaders =
     [
-        "Episode and file", "What", "Rule", "Result", "Reason", "Detail", "Plex item", "Shoko file", "AniDB file",
+        "Episode and file", "What", "User", "Rule", "Result", "Reason", "Detail", "Plex item", "Shoko file", "AniDB file",
         "AniDB episodes", "AniDB anime", "Release group", "AniDB state", "AniDB view date (UTC)",
     ];
 
@@ -827,6 +832,7 @@ public static class PxarHtmlRenderer
         [
             subject,
             what,
+            UserName(row.Value("user")),
             row.Value("rule"),
             Labelled(PxarLabels.ForStatus(status), status),
             Labelled(PxarLabels.ForReason(reason), reason),
@@ -916,10 +922,11 @@ public static class PxarHtmlRenderer
             ReasonLink(latest.RunId, c),
             Markup.Text(c.Count),
             c.Change is { } d ? (d > 0 ? "+" : "") + d.ToString(CultureInfo.InvariantCulture) : "n/a",
+            Markup.Text(string.Join(", ", (c.Users ?? []).Select(UserName))),
         });
         var body = "<h1>Reported items</h1>" + meaning + intro
             + Legend(counts.Select(c => c.Reason))
-            + Table(["Rule", "Reason", "Items", "Change"], rows, "Nothing reported.", "Reported items");
+            + Table(["Rule", "Reason", "Items", "Change", "Users"], rows, "Nothing reported.", "Reported items");
         return Layout("Reported", body, NavPage.Reported, isSectionPage: true);
     }
 
@@ -933,11 +940,12 @@ public static class PxarHtmlRenderer
 
     // ---- ledger --------------------------------------------------------------------------------------------------
 
-    public static string Ledger(IReadOnlyList<LedgerRow> rows, Paging paging)
+    /// <param name="userName">The name of the mapped user a row belongs to; not asked for an owner row.</param>
+    public static string Ledger(IReadOnlyList<LedgerRow> rows, Paging paging, Func<LedgerRow, string> userName)
     {
         var table = Table(
             [
-                "Entry", "Run", "Recorded (UTC)", "Rule", "Action", "Result", "Plex item", "Shoko file", "AniDB file",
+                "Entry", "Run", "Recorded (UTC)", "Rule", "User", "Action", "Result", "Plex item", "Shoko file", "AniDB file",
                 "Watch date written (UTC)", "Detail", "Attempts", "Before", "After",
             ],
             rows.Select(r => new[]
@@ -946,6 +954,7 @@ public static class PxarHtmlRenderer
                 ReportReader.IsValidRunId(r.RunId) ? RunLink(r.RunId) : r.RunId,
                 r.CreatedAt.Length > 0 ? Time(r.CreatedAt) : "",
                 r.Rule,
+                r.PlexAccountId is null ? OwnerName : userName(r),
                 PxarLabels.ForKind(r.Kind),
                 Labelled(PxarLabels.ForStatus(r.Status), r.Status),
                 r.RatingKey,

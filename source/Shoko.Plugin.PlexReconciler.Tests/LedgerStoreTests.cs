@@ -109,7 +109,7 @@ public sealed class LedgerStoreTests : IDisposable
         var indexes = Query(p, "SELECT name FROM sqlite_master WHERE type = 'index'").Select(r => (string)r[0]!).ToHashSet();
         Assert.Superset(
             indexes,
-            new HashSet<string> { "ix_actions_kind_status_rk", "ix_actions_kind_status_file", "ix_actions_kind_rk_id", "ix_actions_kind_file_id" });
+            new HashSet<string> { "ix_actions_kind_status_rk", "ix_actions_kind_status_file", "ix_actions_kind_rk_id", "ix_actions_kind_file_id", "ix_actions_kind_user_file_id" });
     }
 
     [Fact]
@@ -132,6 +132,8 @@ public sealed class LedgerStoreTests : IDisposable
         command.Parameters.AddWithValue("$kind", ActionKind.SetFileWatched.Value());
         command.Parameters.AddWithValue("$key", key);
         command.Parameters.AddWithValue("$before", long.MaxValue);
+        command.Parameters.AddWithValue("$user", 2);
+        command.Parameters.AddWithValue("$status", Status.Applied.Value());
         using var reader = command.ExecuteReader();
         var steps = new List<string>();
         while (reader.Read())
@@ -152,6 +154,13 @@ public sealed class LedgerStoreTests : IDisposable
         Assert.Contains("USING INDEX ix_actions_kind_file_id (kind=? AND file_id=? AND ", byFileId);
         // the index gives the rows in id order, so nothing is sorted
         Assert.DoesNotContain("TEMP B-TREE", byRatingKey + byFileId);
+
+        var seenForUser = QueryPlan(p, LedgerStore.SeenUserFileIdQuery, 7);
+        var newestForUser = QueryPlan(p, LedgerStore.NewestForUserFileIdQuery, 7);
+
+        Assert.Contains("INDEX ix_actions_kind_", seenForUser);
+        Assert.Contains("USING INDEX ix_actions_kind_user_file_id (kind=? AND shoko_user_id=? AND file_id=? AND ", newestForUser);
+        Assert.DoesNotContain("TEMP B-TREE", seenForUser + newestForUser);
     }
 
     [Fact]
@@ -532,7 +541,7 @@ public sealed class LedgerStoreTests : IDisposable
         led.Record("run", Act(ActionKind.SetFileWatched, Rule.R2, "rk9", fileId: 9, eids: [60], when: T), Status.Failed, "save failed");
 
         var columns = Query(p, "PRAGMA table_info(actions)").Select(r => (string)r[1]!).ToList();
-        Assert.Equal(["before", "after", "attempts", "last_attempt_at"], columns[^4..]);
+        Assert.Equal(["before", "after", "attempts", "last_attempt_at", "plex_account_id", "shoko_user_id"], columns[^6..]);
         var row = led.Page(0, 10).Single(r => r.FileId == 9);
         Assert.Equal((2, "2026-03-01T12:00:00+00:00"), (row.Attempts, row.LastAttemptAt));
         Assert.Equal(2, led.Count());
@@ -552,6 +561,189 @@ public sealed class LedgerStoreTests : IDisposable
         Assert.True(led.SeenSuccess(Set));
         Assert.False(led.SeenSuccess(R1));
         Assert.False(led.SeenSuccess(Act(ActionKind.Report, Rule.R4, "7")));
+    }
+
+    // --- rows of mapped users ---
+
+    private static readonly SyncUser Partner = new(20, "partner", 2);
+
+    private static ReconcileAction For(SyncUser user, ReconcileAction action) => action with { User = user };
+
+    [Fact]
+    public void AMappedUsersRowStoresBothIdsAndItsOwnKind()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Record("run", For(Partner, Set), Status.Applied);
+        led.Record("run", Set, Status.Applied);
+
+        var rows = Query(p, "SELECT kind, plex_account_id, shoko_user_id FROM actions ORDER BY id");
+
+        Assert.Equal(["set_user_file_watched", 20L, 2L], rows[0]);
+        Assert.Equal(["set_file_watched", null, null], rows[1]);
+        Assert.Equal(
+            [(null, null), (20L, 2)],
+            led.Page(0, 10).Select(r => (r.PlexAccountId, r.ShokoUserId)));
+    }
+
+    [Fact]
+    public void OnlyAFileWatchCanBeAMappedUsersLedgerRow()
+    {
+        var led = Open(_tmp.File("l.sqlite"));
+
+        Assert.Equal("set_user_file_watched", For(Partner, Set).LedgerKind());
+        Assert.Equal("set_file_watched", Set.LedgerKind());
+        Assert.Equal("mark_plex_played", R1.LedgerKind());
+        Assert.Throws<ArgumentException>(() => For(Partner, R1).LedgerKind());
+        Assert.Throws<ArgumentException>(() => led.Record("run", For(Partner, R1), Status.Applied));
+        Assert.Throws<ArgumentException>(() => led.Record("run", For(Partner, R1), Status.Failed));
+        Assert.Throws<ArgumentException>(() => led.Start("run", For(Partner, R1)));
+        Assert.Equal(0, led.Count());
+    }
+
+    [Fact]
+    public void AMappedUsersRowIsNotAnOwnerWatch()
+    {
+        var p = _tmp.File("l.sqlite");
+        var log = new CapturingLogger<LedgerStore>();
+        var led = Open(p, log);
+        led.Record("run", For(Partner, Set), Status.Applied);
+
+        Assert.Empty(led.AppliedSets(out var bad));
+        Assert.Empty(bad);
+        Assert.Empty(led.R1MarkedKeys());
+
+        Exec(p, "UPDATE actions SET eids = 'x'"); // damaged by hand: it must not hold back the owner's writes
+        Assert.Empty(led.AppliedSets(out bad));
+        Assert.Empty(bad);
+        Assert.Empty(log.Entries);
+
+        // A row naming a Shoko user is never the owner's, whatever its kind says.
+        Exec(p, "UPDATE actions SET eids = '50', kind = 'set_file_watched'");
+        Assert.Empty(led.AppliedSets(out bad));
+        Assert.Empty(bad);
+        Exec(p, "UPDATE actions SET kind = 'mark_plex_played'");
+        Assert.Empty(led.R1MarkedKeys());
+    }
+
+    [Fact]
+    public void AlreadyWrittenIsPerShokoUserAndFile()
+    {
+        var led = Open(_tmp.File("l.sqlite"));
+        led.Record("run", For(Partner, Set), Status.Applied);
+
+        Assert.True(led.SeenSuccess(For(Partner, Set)));
+        Assert.False(led.SeenSuccess(Set));
+        Assert.False(led.SeenSuccess(ActionKind.SetFileWatched, 7));
+        Assert.False(led.SeenSuccess(For(new SyncUser(20, "partner", 3), Set)));
+        Assert.False(led.SeenSuccess(For(Partner, Set) with { FileId = 8 }));
+        Assert.True(led.SeenSuccess(For(new SyncUser(30, "kid", 2), Set)));
+
+        // An owner's write is not a mapped user's, and a mapped user has no R1.
+        led.Record("run", R1, Status.Applied);
+        led.Record("run", Set with { FileId = 9 }, Status.Applied);
+        Assert.False(led.SeenSuccess(For(Partner, Set) with { FileId = 9 }));
+        Assert.False(led.SeenSuccess(For(Partner, R1)));
+    }
+
+    [Fact]
+    public void RepeatedFailuresAreCountedPerUser()
+    {
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+
+        led.Record("run", Set, Status.Failed, "save failed");
+        led.Record("run", For(Partner, Set), Status.Failed, "save failed");
+        led.Record("run", For(Partner, Set), Status.Failed, "save failed");
+
+        Assert.Equal(
+            [("set_file_watched", 1L), ("set_user_file_watched", 2L)],
+            Query(p, "SELECT kind, attempts FROM actions ORDER BY id").Select(r => ((string)r[0]!, (long)r[1]!)));
+
+        led.Record("run", For(new SyncUser(30, "kid", 3), Set), Status.Failed, "save failed");
+        Assert.Equal(3, led.Count());
+    }
+
+    /// <summary>The actions table as rc.7 created it, with one applied owner watch.</summary>
+    private const string Rc7Schema = """
+        CREATE TABLE actions (
+            id INTEGER PRIMARY KEY, run_id TEXT, rule TEXT, kind TEXT, rating_key TEXT, file_id INT, fid INT, eids TEXT,
+            when_ts TEXT, status TEXT, detail TEXT, created_at TEXT, before TEXT, after TEXT, attempts INT,
+            last_attempt_at TEXT
+        );
+        INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at, attempts)
+        VALUES ('old', 'R2', 'set_file_watched', 'rk2', 7, 12345, '50', '2026-01-01T00:00:00+00:00', 'applied', '', 'x', 1);
+        """;
+
+    [Fact]
+    public void AnRc7LedgerGainsTheUserColumns()
+    {
+        var p = _tmp.File("l.sqlite");
+        Exec(p, Rc7Schema);
+        var led = Open(p);
+
+        Assert.Equal([new PendingWatch(7, 12345, new[] { 50 }, T)], led.AppliedSets());
+
+        var columns = Query(p, "PRAGMA table_info(actions)").Select(r => (string)r[1]!).ToList();
+        Assert.Equal(["plex_account_id", "shoko_user_id"], columns[^2..]);
+        var index = Query(p, "SELECT sql FROM sqlite_master WHERE name = 'ix_actions_kind_user_file_id'").Single();
+        Assert.EndsWith("ON actions (kind, shoko_user_id, file_id, id)", (string)index[0]!);
+        var row = Assert.Single(led.Page(0, 10));
+        Assert.Equal((null, null), (row.PlexAccountId, row.ShokoUserId));
+    }
+
+    [Fact]
+    public void Rc7sQueriesDoNotSeeAMappedUsersRow()
+    {
+        // The SQL texts below are rc.7's own (tag v0.1.0-rc.7, Storage/LedgerStore.cs), with rc.7's kinds.
+        var p = _tmp.File("l.sqlite");
+        var led = Open(p);
+        led.Record("run", For(Partner, Set), Status.Applied);
+        led.Record("run", For(Partner, Set), Status.Failed, "save failed");
+
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = p, Pooling = false }.ToString());
+        db.Open();
+        int Rows(string sql, params (string Name, object Value)[] parameters)
+        {
+            using var command = db.CreateCommand();
+            command.CommandText = sql;
+            foreach (var (name, value) in parameters)
+                command.Parameters.AddWithValue(name, value);
+            using var reader = command.ExecuteReader();
+            var count = 0;
+            while (reader.Read())
+                count++;
+            return count;
+        }
+
+        Assert.Equal(0, Rows(
+            "SELECT 1 FROM actions WHERE kind = $kind AND file_id = $key AND status = $status LIMIT 1",
+            ("$kind", "set_file_watched"), ("$key", 7), ("$status", "applied")));
+        Assert.Equal(0, Rows(
+            "SELECT id, status, detail FROM actions WHERE kind = $kind AND file_id = $key AND id < $before ORDER BY id DESC LIMIT 1",
+            ("$kind", "set_file_watched"), ("$key", 7), ("$before", long.MaxValue)));
+        Assert.Equal(0, Rows(
+            "SELECT DISTINCT rating_key FROM actions WHERE kind = $kind AND status IN ($applied, $pending, $failed)"
+            + " AND rating_key IS NOT NULL",
+            ("$kind", "mark_plex_played"), ("$applied", "applied"), ("$pending", "pending"), ("$failed", "failed")));
+        Assert.Equal(0, Rows(
+            "SELECT id, file_id, fid, eids, when_ts FROM actions WHERE kind = $kind AND status = $status ORDER BY id",
+            ("$kind", "set_file_watched"), ("$status", "applied")));
+
+        using (var delete = db.CreateCommand())
+        {
+            delete.CommandText = "DELETE FROM actions WHERE status NOT IN ($applied, $failed, $pending)";
+            delete.Parameters.AddWithValue("$applied", "applied");
+            delete.Parameters.AddWithValue("$failed", "failed");
+            delete.Parameters.AddWithValue("$pending", "pending");
+            Assert.Equal(0, delete.ExecuteNonQuery());
+        }
+
+        Assert.Equal(2, Rows(
+            "SELECT id, run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at, before, after,"
+            + " COALESCE(attempts, 1), COALESCE(last_attempt_at, created_at)"
+            + " FROM actions ORDER BY id DESC LIMIT $limit OFFSET $offset",
+            ("$limit", 10), ("$offset", 0)));
     }
 
     // --- a ledger that cannot be opened ---

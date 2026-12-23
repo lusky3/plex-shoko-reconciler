@@ -74,11 +74,30 @@ public sealed class ReportReaderTests : IDisposable
         Assert.Equal(2, rows.Count);
         Assert.Equal(("rk2", "new_watch", "", ""), (rows[1].Value("rating_key"), rows[1].Value("reason"), rows[1].Value("title"), rows[1].Value("path")));
         Assert.Equal(("", ""), (rows[1]["title"], rows[1]["path"]));
+        Assert.Equal(("", ""), (rows[1].Value("user"), rows[1]["user"]));
         Assert.Equal(2, reader.Summary(RunA)?.Rows);
         Assert.Equal(1, reader.Summary(RunA)?.Reasons[("R4", "no_shoko_match")]);
         var exported = ReportReader.ParseCsv(ReportReader.ToCsv(rows));
-        Assert.All(exported, cells => Assert.Equal(16, cells.Count));
-        Assert.Equal(["title", "path"], exported[0][^2..]);
+        Assert.All(exported, cells => Assert.Equal(17, cells.Count));
+        Assert.Equal(["title", "path", "user"], exported[0][^3..]);
+    }
+
+    private static Outcome Unmatched(SyncUser? user) => new(
+        new ReconcileAction(ActionKind.Report, Rule.R4, "rk", null, null, EquatableArray<int>.Empty, null, "no_shoko_match", User: user),
+        Status.Reported);
+
+    [Fact]
+    public void AReasonCountsAllUsersAndNamesThemInOrdinalOrder()
+    {
+        var partner = new SyncUser(20, "partner", 2);
+        _writer.Publish(Meta(RunA), [Unmatched(null)]);
+        _writer.Publish(Meta(RunB), [Unmatched(partner), Unmatched(null), Unmatched(null)]);
+        var reader = new ReportReader(_writer, _log);
+
+        var change = Assert.Single(ReportReader.ReasonChanges(reader.Summary(RunB)!, reader.Summary(RunA)));
+
+        Assert.Equal((3, 2), (change.Count, change.Change));
+        Assert.Equal(["", "partner"], change.Users);
     }
 
     private const string OldR2bCsv =

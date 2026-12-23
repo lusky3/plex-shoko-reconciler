@@ -224,19 +224,19 @@ public sealed class ReportWriterTests : IDisposable
         var path = _tmp.File("r.csv");
         ReportWriter.WriteCsv([new(action, Status.Applied)], path, fid => new MyListFileState("HDD", new DateTimeOffset(2025, 5, 1, 21, 0, 0, TimeSpan.Zero).AddTicks(1_234_560), 1));
         var text = File.ReadAllText(path);
-        Assert.StartsWith("rule,kind,status,rating_key,file_id,fid,eids,when,reason,detail,aid,release_group,anidb_state,anidb_viewdate,title,path\r\n", text);
+        Assert.StartsWith("rule,kind,status,rating_key,file_id,fid,eids,when,reason,detail,aid,release_group,anidb_state,anidb_viewdate,title,path,user\r\n", text);
         Assert.EndsWith(
-            "R3,set_file_watched,applied,\"rk, \"\"quoted\"\"\",3,33,52;53,2026-01-01T00:00:00+00:00,rewatch_new_release,,700,G,HDD,2025-05-01T21:00:00.123456+00:00,,\r\n",
+            "R3,set_file_watched,applied,\"rk, \"\"quoted\"\"\",3,33,52;53,2026-01-01T00:00:00+00:00,rewatch_new_release,,700,G,HDD,2025-05-01T21:00:00.123456+00:00,,,\r\n",
             text);
     }
 
     [Fact]
-    public void TitleAndPathAreTheLastTwoColumnsAndTheOlderOnesKeepTheirOrder()
+    public void TitlePathAndUserAreTheLastColumnsAndTheOlderOnesKeepTheirOrder()
     {
         Assert.Equal(
             [
                 "rule", "kind", "status", "rating_key", "file_id", "fid", "eids", "when", "reason", "detail", "aid",
-                "release_group", "anidb_state", "anidb_viewdate", "title", "path",
+                "release_group", "anidb_state", "anidb_viewdate", "title", "path", "user",
             ],
             ReportWriter.Columns);
     }
@@ -273,6 +273,57 @@ public sealed class ReportWriterTests : IDisposable
         var read = new ReportRow(ReportReader.ParseCsv(stored)[1]);
         Assert.Equal((action.Title, action.Path), (read.Value("title"), read.Value("path")));
         Assert.Equal(stored, ReportReader.ToCsv([read]));
+    }
+
+    private static Outcome WatchFor(SyncUser? user) => new(
+        new ReconcileAction(ActionKind.SetFileWatched, Rule.R2, "rk", 3, 33, new[] { 52 }, null, "new_watch", User: user),
+        Status.Applied);
+
+    private static MyListFileState? OnAniDb(int? fid) =>
+        new("HDD", new DateTimeOffset(2025, 5, 1, 21, 0, 0, TimeSpan.Zero), 700);
+
+    [Fact]
+    public void ARowNamesItsUserAndShowsTheOwnersMyListForTheOwnerOnly()
+    {
+        var path = _tmp.File("r.csv");
+
+        ReportWriter.WriteCsv([WatchFor(new SyncUser(20, "partner", 2)), WatchFor(null)], path, OnAniDb);
+
+        var lines = File.ReadAllText(path).Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert.EndsWith(",path,user", lines[0]);
+        Assert.EndsWith(",partner", lines[1]);
+        var rows = Csv.Read(path);
+        Assert.Equal(["partner", ""], rows.Select(r => r["user"]));
+        Assert.Equal(("", ""), (rows[0]["anidb_state"], rows[0]["anidb_viewdate"]));
+        Assert.Equal(("HDD", "2025-05-01T21:00:00+00:00"), (rows[1]["anidb_state"], rows[1]["anidb_viewdate"]));
+        Assert.Equal(["700", "700"], rows.Select(r => r["aid"])); // the file's anime is not the owner's data
+    }
+
+    [Theory]
+    [InlineData("=1+1", "'=1+1")]
+    [InlineData("", "Plex account 20")] // a pair without a name must not read as the owner
+    public void TheUserCellIsGuardedAndNeverEmptyForAMappedUser(string name, string cell)
+    {
+        var path = _tmp.File("r.csv");
+
+        ReportWriter.WriteCsv([WatchFor(new SyncUser(20, name, 2))], path);
+
+        Assert.Equal(cell, Csv.Read(path).Single()["user"]);
+        var read = new ReportRow(ReportReader.ParseCsv(File.ReadAllText(path))[1]);
+        Assert.Equal(File.ReadAllText(path), ReportReader.ToCsv([read]));
+    }
+
+    [Fact]
+    public void HtmlReportEscapesTheUser()
+    {
+        var path = _tmp.File("run.html");
+
+        ReportWriter.WriteHtmlReport([WatchFor(new SyncUser(20, "<b>x</b>", 2))], path);
+
+        var page = File.ReadAllText(path);
+        Assert.Contains("<th>path</th><th>user</th>", page);
+        Assert.Contains("<td>&lt;b&gt;x&lt;/b&gt;</td></tr>", page);
+        Assert.DoesNotContain("<b>", page);
     }
 
     [Fact]

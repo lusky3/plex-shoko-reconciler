@@ -43,6 +43,13 @@ public sealed class ReconcileWorkerTests : IDisposable
         public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct) =>
             inner.GetHistoryAsync(section, ct);
 
+        public Task<IReadOnlyList<PlexAccount>> GetAccountsAsync(CancellationToken ct) => inner.GetAccountsAsync(ct);
+
+        public Task<bool> HasPlaysAsync(long accountId, CancellationToken ct) => inner.HasPlaysAsync(accountId, ct);
+
+        public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetAccountHistoryAsync(int section, long accountId, CancellationToken ct) =>
+            inner.GetAccountHistoryAsync(section, accountId, ct);
+
         /// <summary>The keys of every probe, in order.</summary>
         public List<string[]> Probes { get; } = [];
 
@@ -92,7 +99,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         _plex = new ControlledPlex(_h.Plex);
         _settings = new FakeSettings(_h.Config, _h.Rules);
         _runner = new ReconcileRunner(
-            _plex, _h.Shoko, _h.Shoko, _h.Shoko, _h.Ledger, new ReportWriter(_tmp.File("reports")), _settings, new FixedTime(Now),
+            _plex, _h.Shoko, _h.Shoko, _h.Shoko, _h.Shoko, _h.Ledger, new ReportWriter(_tmp.File("reports")), _settings, new FixedTime(Now),
             NullLogger<ReconcileRunner>.Instance);
     }
 

@@ -87,6 +87,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         services.AddSingleton<IShokoSnapshotReader>(sp => sp.GetRequiredService<ShokoSnapshotReader>());
         services.AddSingleton<ShokoWatchWriter>();
         services.AddSingleton<IShokoWatchWriter>(sp => sp.GetRequiredService<ShokoWatchWriter>());
+        services.AddSingleton<IShokoUserReader, ShokoUserReader>();
         services.AddSingleton<ShokoGenericSync>();
         services.AddSingleton<IShokoGenericSync>(sp => sp.GetRequiredService<ShokoGenericSync>());
         services.AddSingleton<ReconcileRunner>();

@@ -587,6 +587,23 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Equal([Rule.R1, Rule.R2, Rule.R3], ordered.Select(a => a.Rule));
     }
 
+    [Fact]
+    public void ExecutionOrderSortsOnlyAMappedUsersRewatchesByDate()
+    {
+        static List<int?> Order(SyncUser? user)
+        {
+            ReconcileAction Act(int file, Rule rule, int day) => new(
+                ActionKind.SetFileWatched, rule, $"rk{file}", file, file, EquatableArray<int>.Empty,
+                new DateTimeOffset(2026, 2, day, 0, 0, 0, TimeSpan.Zero), "x") { User = user };
+            return [.. ReconcileRunner.ExecutionOrder(
+                [Act(1, Rule.R3, 20), Act(2, Rule.R3, 10), Act(3, Rule.R2, 28), Act(4, Rule.R3, 10), Act(5, Rule.R2, 1)],
+                RunScope.Full).Select(a => a.FileId)];
+        }
+
+        Assert.Equal([3, 5, 2, 4, 1], Order(new SyncUser(20, "partner", 2)));
+        Assert.Equal([3, 5, 1, 2, 4], Order(null));
+    }
+
     // snapshot --------------------------------------------------------------------------------------------------
     [Fact]
     public async Task StaleSnapshotGatesR2AndWritesNothing()

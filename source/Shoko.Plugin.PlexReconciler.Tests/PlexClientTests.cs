@@ -576,6 +576,111 @@ public sealed class PlexClientTests
     }
 
     [Fact]
+    public async Task AccountHistoryAsksForThatAccountAndSection()
+    {
+        var handler = new FakeHttpMessageHandler(HistPage(new object[]
+        {
+            new { ratingKey = "100", viewedAt = 2000, accountID = 20 },
+            new { ratingKey = "101", viewedAt = 1500, accountID = 20 },
+            new { ratingKey = "100", viewedAt = 1000, accountID = 20 },
+        }));
+
+        var hist = await MakeClient(handler).GetAccountHistoryAsync(4, 20, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["100", "101"], hist.Keys.Order());
+        Assert.Equal([DateTimeOffset.FromUnixTimeSeconds(1000), DateTimeOffset.FromUnixTimeSeconds(2000)], hist["100"]);
+        Assert.Equal([DateTimeOffset.FromUnixTimeSeconds(1500)], hist["101"]);
+        var req = Assert.Single(handler.Requests);
+        Assert.Equal("/status/sessions/history/all", req.Uri.AbsolutePath);
+        var query = HttpUtility.ParseQueryString(req.Uri.Query);
+        Assert.Equal("4", query["librarySectionID"]);
+        Assert.Equal("20", query["accountID"]);
+    }
+
+    [Fact]
+    public async Task AHistoryRowOfAnotherAccountFailsTheRead()
+    {
+        var other = new FakeHttpMessageHandler(HistPage(new object[] { new { ratingKey = "100", viewedAt = 1000, accountID = 1 } }));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(other).GetAccountHistoryAsync(4, 20, TestContext.Current.CancellationToken));
+
+        Assert.Contains("/status/sessions/history/all", ex.Message);
+        Assert.DoesNotContain(Token, ex.ToString());
+
+        var unmarked = new FakeHttpMessageHandler(HistPage(new object[] { new { ratingKey = "100", viewedAt = 1000 } }));
+
+        var hist = await MakeClient(unmarked).GetAccountHistoryAsync(4, 20, TestContext.Current.CancellationToken);
+
+        Assert.Single(hist["100"]);
+    }
+
+    [Fact]
+    public async Task OwnerHistoryDoesNotCheckTheRowsAccount()
+    {
+        var handler = new FakeHttpMessageHandler(HistPage(new object[] { new { ratingKey = "100", viewedAt = 1000, accountID = 20 } }));
+
+        var hist = await MakeClient(handler).GetHistoryAsync(4, TestContext.Current.CancellationToken);
+
+        Assert.Single(hist["100"]);
+        Assert.Equal("?librarySectionID=4&accountID=1", Assert.Single(handler.Requests).Uri.Query);
+    }
+
+    [Fact]
+    public async Task AccountsAreListedWithTheirIdsAndNames()
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(
+            """{"MediaContainer":{"Account":[{"id":1,"name":"owner"},{"id":20,"name":"partner"},{"id":31,"name":""}]}}"""));
+
+        var accounts = await MakeClient(handler).GetAccountsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal([new PlexAccount(1, "owner"), new PlexAccount(20, "partner"), new PlexAccount(31, "")], accounts);
+        Assert.Equal("/accounts", Assert.Single(handler.Requests).Uri.AbsolutePath);
+    }
+
+    [Theory]
+    [InlineData("""{"MediaContainer":{"Account":[{"id":20}]}}""", 1)]
+    [InlineData("""{"MediaContainer":{}}""", 0)]
+    public async Task AccountsAcceptAMissingNameAndAMissingList(string body, int count)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(body));
+
+        var accounts = await MakeClient(handler).GetAccountsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(count, accounts.Count);
+        Assert.All(accounts, a => Assert.Equal("", a.Name));
+    }
+
+    [Theory]
+    [InlineData("""{"MediaContainer":{"Account":[{"name":"partner"}]}}""")]
+    [InlineData("""{"MediaContainer":{"Account":[{"id":"abc","name":"partner"}]}}""")]
+    public async Task AnAccountWithoutANumericIdRaisesPlexException(string body)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(body));
+
+        var ex = await Assert.ThrowsAsync<PlexException>(() =>
+            MakeClient(handler).GetAccountsAsync(TestContext.Current.CancellationToken));
+
+        Assert.Contains("unexpected body", ex.Message);
+        Assert.DoesNotContain("partner", ex.ToString());
+    }
+
+    [Theory]
+    [InlineData("""{"MediaContainer":{"Metadata":[{"ratingKey":"100","viewedAt":1000,"accountID":20}]}}""", true)]
+    [InlineData("""{"MediaContainer":{"size":0}}""", false)]
+    public async Task HasPlaysAsksForOneRow(string body, bool expected)
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse(body));
+
+        Assert.Equal(expected, await MakeClient(handler).HasPlaysAsync(20, TestContext.Current.CancellationToken));
+
+        var req = Assert.Single(handler.Requests);
+        Assert.Equal("/status/sessions/history/all", req.Uri.AbsolutePath);
+        Assert.Equal("?accountID=20", req.Uri.Query);
+        Assert.Equal("1", Header(req, "X-Plex-Container-Size"));
+    }
+
+    [Fact]
     public async Task HistoryGroupsByRatingKeyAndSortsUtc()
     {
         const string payload = """

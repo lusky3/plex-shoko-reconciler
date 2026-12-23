@@ -6,6 +6,7 @@ using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Config.Services;
 using Shoko.Abstractions.Plugin;
 using Shoko.Plugin.PlexReconciler.Domain;
+using Shoko.Plugin.PlexReconciler.Shoko;
 
 namespace Shoko.Plugin.PlexReconciler.Config;
 
@@ -28,6 +29,10 @@ public class ReconcileRules : IPluginConfiguration, IConfigurationWithNewFactory
     /// <summary>Whether a re-watch of a newer release records its own AniDB watch date (rule R3).</summary>
     [Display(Name = "Re-watch of a newer release", Description = "Record: mark the newer file watched on AniDB with its own watch date. Ignore: change nothing and only list it in the report.")]
     public R2bPolicy R2bPolicy { get; set; } = R2bPolicy.Record;
+
+    /// <summary>Other Plex accounts paired with the Shoko users their plays are saved for.</summary>
+    [Display(Name = "Users", Description = "Other Plex accounts whose plays are saved as watched for their own Shoko user. The Plex owner needs no entry.")]
+    public List<UserMapping> UserMappings { get; set; } = [];
 
     // How Shoko 6.0.0 reads a configuration that is not Newtonsoft-based (ShokoJsonSerializers): property names
     // as declared but matched ignoring case, enums by name.
@@ -196,6 +201,8 @@ public class ReconcileRules : IPluginConfiguration, IConfigurationWithNewFactory
             errors[nameof(PlexSections)] = [$"Every Plex library id must be at least {PlexReconcilerConfig.MinSectionId}."];
         if (!Enum.IsDefined(config.R2bPolicy))
             errors[nameof(R2bPolicy)] = [$"The re-watch rule must be one of: {string.Join(", ", Enum.GetNames<R2bPolicy>())}."];
+        if (config.UserMappings is { } pairs && UserMappingCheck.ProblemWithList(pairs) is { } problem)
+            errors[nameof(UserMappings)] = [problem];
         return errors;
     }
 }

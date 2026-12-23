@@ -59,6 +59,7 @@ public sealed class ReconcileRulesTests : IDisposable
         Assert.Empty(rules.PlexSections);
         Assert.Empty(rules.PathMap);
         Assert.Equal(R2bPolicy.Record, rules.R2bPolicy);
+        Assert.Empty(rules.UserMappings);
     }
 
     // The rc.3 file as Shoko 6.0.0 writes it: System.Text.Json, property names as declared, enums as their names.
@@ -209,6 +210,7 @@ public sealed class ReconcileRulesTests : IDisposable
     [InlineData(nameof(ReconcileRules.PlexSections))]
     [InlineData(nameof(ReconcileRules.PathMap))]
     [InlineData(nameof(ReconcileRules.R2bPolicy))]
+    [InlineData(nameof(ReconcileRules.UserMappings))]
     public void RulesAreDescribedAndNotPasswords(string name)
     {
         var property = typeof(ReconcileRules).GetProperty(name)!;
@@ -259,6 +261,59 @@ public sealed class ReconcileRulesTests : IDisposable
         Assert.Empty(Errors(new ReconcileRules { PathMap = [new PathMapEntry("", ""), null!] }));
         Assert.Empty(Errors(new ReconcileRules { PathMap = null! }));
     }
+
+    [Fact]
+    public void RulesStoredWithoutPairsLoadWithNone()
+    {
+        var rules = JsonSerializer.Deserialize<ReconcileRules>("""{ "PlexSections": [4] }""")!;
+
+        Assert.Empty(rules.UserMappings);
+    }
+
+    // A hand-edited file can hold a null list or null entries.
+    [Fact]
+    public void RulesAcceptANullPairListAndNullPairs()
+    {
+        Assert.Empty(Errors(new ReconcileRules { UserMappings = null! }));
+        Assert.Empty(Errors(new ReconcileRules { UserMappings = [null!, null!, new UserMapping(20, "partner", 3)] }));
+    }
+
+    [Fact]
+    public void RulesAcceptDistinctPairs() =>
+        Assert.Empty(Errors(new ReconcileRules { UserMappings = [new UserMapping(20, "partner", 3), new UserMapping(30, "kid", 4)] }));
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void RulesRejectAPairWithAnAccountIdBelowTwo(long accountId)
+    {
+        var errors = Errors(new ReconcileRules { UserMappings = [new UserMapping(accountId, "partner", 3)] });
+
+        Assert.Equal(
+            ["Every paired Plex account id must be at least 2 (id 1 is the Plex owner)."],
+            errors[nameof(ReconcileRules.UserMappings)]);
+    }
+
+    [Fact]
+    public void RulesRejectOnePlexAccountPairedTwice()
+    {
+        var errors = Errors(new ReconcileRules { UserMappings = [new UserMapping(20, "partner", 3), new UserMapping(20, "partner", 4)] });
+
+        Assert.Equal(["A Plex account can be paired only once."], errors[nameof(ReconcileRules.UserMappings)]);
+    }
+
+    [Fact]
+    public void RulesRejectOneShokoUserPairedTwice()
+    {
+        var errors = Errors(new ReconcileRules { UserMappings = [new UserMapping(20, "partner", 3), new UserMapping(30, "kid", 3)] });
+
+        Assert.Equal(["A Shoko user can be paired only once."], errors[nameof(ReconcileRules.UserMappings)]);
+    }
+
+    [Fact]
+    public void APairNamesTheUserItSyncs() =>
+        Assert.Equal(new SyncUser(20, "partner", 3), new UserMapping(20, "partner", 3).ToUser());
 
     // Shoko-WebUI 2.6.1 draws booleans, numbers, strings and passwords; a list or an enum shows "Unsupported element type".
     [Fact]

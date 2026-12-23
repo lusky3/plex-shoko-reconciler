@@ -2,6 +2,7 @@ using Moq;
 using Shoko.Abstractions.Metadata.Anidb.Enums;
 using Shoko.Abstractions.Metadata.Anidb.Models;
 using Shoko.Abstractions.Metadata.Anidb.Services;
+using Shoko.Abstractions.Metadata.Shoko;
 using Shoko.Abstractions.User;
 using Shoko.Abstractions.User.Enums;
 using Shoko.Abstractions.User.Services;
@@ -10,6 +11,7 @@ using Shoko.Abstractions.Video;
 using Shoko.Abstractions.Video.Release;
 using Shoko.Abstractions.Video.Services;
 using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Shoko;
 using static Shoko.Plugin.PlexReconciler.Tests.RunnerHarness;
 
@@ -206,6 +208,7 @@ public sealed class ShokoAdapterTests
             Reader(Mylist(), videos),
             h.Shoko,
             h.Shoko,
+            h.Shoko,
             ledger,
             new Storage.ReportWriter(h.ReportsPath),
             h.Settings,
@@ -314,6 +317,11 @@ public sealed class ShokoAdapterTests
         var users = new Mock<IUserService>();
         users.Setup(u => u.GetUsers()).Returns([plain.Object, admin.Object]);
         users.Setup(u => u.GetUserByID(1)).Returns(plain.Object);
+        users.Setup(u => u.GetUserByID(2)).Returns(admin.Object);
+        var anidb = new Mock<IUser>();
+        anidb.SetupGet(u => u.LocalID).Returns(3);
+        anidb.SetupGet(u => u.IsAnidbUser).Returns(true);
+        users.Setup(u => u.GetUserByID(3)).Returns(anidb.Object);
         var data = new Mock<IUserDataService>();
         return (new ShokoWatchWriter(videos.Object, data.Object, users.Object, new FakeSettings(config), serverZone), data, admin);
     }
@@ -383,4 +391,234 @@ public sealed class ShokoAdapterTests
 
         Assert.Equal(new DateTimeOffset(2026, 3, 1, 21, 0, 0, TimeSpan.Zero), writer.ReadStats(1).LastWatchedAt);
     }
+
+    [Fact]
+    public async Task AWriteForAMappedUserGoesToThatUser()
+    {
+        _config.ShokoUserId = 1;
+        var (writer, data, admin) = Writer(_config);
+        IUser? savedFor = null;
+        var ownWrite = false;
+        data.Setup(d => d.SaveVideoUserData(It.IsAny<IVideo>(), It.IsAny<IUser>(), It.IsAny<VideoUserDataUpdate>(), It.IsAny<VideoUserDataSaveReason>(), It.IsAny<bool>()))
+            .Callback<IVideo, IUser, VideoUserDataUpdate, VideoUserDataSaveReason, bool>((_, user, _, _, _) =>
+            {
+                savedFor = user;
+                ownWrite = writer.IsWriting(1);
+            })
+            .ReturnsAsync((IVideoUserData)null!);
+
+        await writer.WriteWatchedAsync(1, Now, TestContext.Current.CancellationToken, shokoUserId: 2);
+
+        Assert.Same(admin.Object, savedFor);
+        Assert.True(ownWrite);
+        Assert.False(writer.IsWriting(1));
+    }
+
+    [Theory]
+    [InlineData(null, 2)] // the first admin, whom the owner syncs with when none is configured
+    [InlineData(1, 1)] // the configured owner
+    [InlineData(null, 3)] // Shoko's AniDB user
+    [InlineData(null, 99)] // no such user
+    public async Task AMappedWriteIsRefusedForTheOwnerOrTheAnidbUser(int? ownerSetting, int shokoUserId)
+    {
+        _config.ShokoUserId = ownerSetting;
+        var (writer, data, _) = Writer(_config);
+
+        await Assert.ThrowsAsync<ShokoException>(() =>
+            writer.WriteWatchedAsync(1, Now, TestContext.Current.CancellationToken, shokoUserId));
+
+        data.Verify(
+            d => d.SaveVideoUserData(It.IsAny<IVideo>(), It.IsAny<IUser>(), It.IsAny<VideoUserDataUpdate>(), It.IsAny<VideoUserDataSaveReason>(), It.IsAny<bool>()),
+            Times.Never());
+    }
+
+    [Fact]
+    public void ReadStatsForAMappedUserReadsThatUsersRecord()
+    {
+        _config.ShokoUserId = 1;
+        var (writer, data, admin) = Writer(_config);
+        var stored = new Mock<IVideoUserData>();
+        stored.SetupGet(d => d.PlaybackCount).Returns(4);
+        data.Setup(d => d.GetVideoUserData(It.IsAny<IVideo>(), admin.Object)).Returns(stored.Object);
+
+        Assert.Equal(4, writer.ReadStats(1, shokoUserId: 2).WatchedCount);
+    }
+
+    // user reader ------------------------------------------------------------------------------------------------
+    private static Mock<IUser> User(int id, string name = "kid", bool admin = false, bool anidb = false)
+    {
+        var user = new Mock<IUser>();
+        user.SetupGet(u => u.LocalID).Returns(id);
+        user.SetupGet(u => u.Username).Returns(name);
+        user.SetupGet(u => u.IsAdmin).Returns(admin);
+        user.SetupGet(u => u.IsAnidbUser).Returns(anidb);
+        return user;
+    }
+
+    private static Mock<IUserService> Users(params Mock<IUser>[] all)
+    {
+        var users = new Mock<IUserService>();
+        users.Setup(u => u.GetUsers()).Returns([.. all.Select(u => u.Object)]);
+        foreach (var user in all)
+            users.Setup(u => u.GetUserByID(user.Object.LocalID)).Returns(user.Object);
+        return users;
+    }
+
+    private ShokoUserReader UserReader(Mock<IUserService> users, Mock<IUserDataService> data, TimeZoneInfo? serverZone = null) =>
+        new(users.Object, data.Object, new FakeSettings(_config), serverZone);
+
+    [Theory]
+    [InlineData(7, true, 7)] // ShokoUserId when set, even when no such user exists
+    [InlineData(null, true, 2)] // else the first admin
+    [InlineData(null, false, 1)] // else the first user by id
+    public void ListUsersNamesTheOwner(int? configured, bool hasAdmin, int owner)
+    {
+        _config.ShokoUserId = configured;
+        var users = Users(User(3, "kid", admin: hasAdmin), User(2, "partner", admin: hasAdmin), User(1, "anidb", anidb: true));
+
+        var list = UserReader(users, new Mock<IUserDataService>()).ListUsers();
+
+        Assert.Equal(owner, list.OwnerId);
+        Assert.Equal(
+            [new ShokoUserInfo(1, "anidb", true), new ShokoUserInfo(2, "partner", false), new ShokoUserInfo(3, "kid", false)],
+            list.Users);
+    }
+
+    [Fact]
+    public void ListUsersNamesNoOwnerWithoutUsers()
+    {
+        var list = UserReader(Users(), new Mock<IUserDataService>()).ListUsers();
+
+        Assert.Empty(list.Users);
+        Assert.Null(list.OwnerId);
+    }
+
+    [Fact]
+    public void AFailureListingUsersBecomesShokoException()
+    {
+        var users = new Mock<IUserService>();
+        users.Setup(u => u.GetUsers()).Throws(new InvalidOperationException("boom at /secret/path"));
+
+        var failure = Assert.Throws<ShokoException>(() => UserReader(users, new Mock<IUserDataService>()).ListUsers());
+
+        Assert.Equal("Shoko's users could not be listed (InvalidOperationException)", failure.Message);
+    }
+
+    [Fact]
+    public void ReadWatchesReadsThatUsersFilesAndEpisodes()
+    {
+        var tokyo = TimeZoneInfo.CreateCustomTimeZone("test+9", TimeSpan.FromHours(9), "test+9", "test+9");
+        var partner = User(2);
+        var file = new Mock<IVideoUserData>();
+        file.SetupGet(d => d.VideoID).Returns(5);
+        file.SetupGet(d => d.PlaybackCount).Returns(1);
+        file.SetupGet(d => d.LastPlayedAt).Returns(new DateTime(2026, 3, 1, 21, 0, 0, DateTimeKind.Unspecified));
+        var data = new Mock<IUserDataService>();
+        data.Setup(d => d.GetVideoUserDataForUser(partner.Object)).Returns([file.Object]);
+        data.Setup(d => d.GetEpisodeUserDataForUser(partner.Object))
+            .Returns([EpisodeData(50, true, new DateTime(2026, 3, 1, 22, 0, 0, DateTimeKind.Unspecified))]);
+
+        var watches = UserReader(Users(partner), data, tokyo).ReadWatches(2);
+
+        var (videoId, stats) = Assert.Single(watches.ByVideo);
+        Assert.Equal(5, videoId);
+        Assert.Equal(new ShokoUserStats(1, new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero)), stats);
+        Assert.Equal([new EpisodeWatch(50, new DateTimeOffset(2026, 3, 1, 13, 0, 0, TimeSpan.Zero))], watches.Episodes);
+        data.Verify(d => d.GetVideoUserDataForUser(partner.Object), Times.Once());
+        data.Verify(d => d.GetEpisodeUserDataForUser(partner.Object), Times.Once());
+    }
+
+    private static IEpisodeUserData EpisodeData(int? eid, bool watched, DateTime? lastPlayed)
+    {
+        var data = new Mock<IEpisodeUserData>();
+        data.SetupGet(d => d.IsWatched).Returns(watched);
+        data.SetupGet(d => d.LastPlayedAt).Returns(lastPlayed);
+        if (eid is { } id)
+        {
+            var episode = new Mock<IShokoEpisode>();
+            episode.SetupGet(e => e.AnidbEpisodeID).Returns(id);
+            data.SetupGet(d => d.Episode).Returns(episode.Object);
+        }
+
+        return data.Object;
+    }
+
+    [Fact]
+    public void AnEpisodeRecordCountsWhenShokoSaysWatchedOrItHasADate()
+    {
+        var data = new Mock<IUserDataService>();
+        data.Setup(d => d.GetEpisodeUserDataForUser(It.IsAny<IUser>())).Returns(
+        [
+            EpisodeData(50, false, new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc)),
+            EpisodeData(51, true, null),
+            EpisodeData(52, false, null),
+            EpisodeData(null, true, null),
+            EpisodeData(null, false, new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc)),
+        ]);
+
+        var watches = UserReader(Users(User(2)), data).ReadWatches(2);
+
+        Assert.Equal(
+            [new EpisodeWatch(50, new DateTimeOffset(2026, 3, 1, 0, 0, 0, TimeSpan.Zero)), new EpisodeWatch(51, null)],
+            watches.Episodes);
+    }
+
+    [Theory]
+    [InlineData(2, false, ActionKind.Report, Reasons.NoPlayback)] // played before the episode's date
+    [InlineData(8, false, ActionKind.SetFileWatched, Reasons.RewatchNewRelease)]
+    [InlineData(8, true, ActionKind.Report, Reasons.NoPlayback)] // an undated watch still blocks R3
+    public void ADatedEpisodeRecordWithoutAPlayCountIsTheCutoff(int playedOn, bool undatedFile, ActionKind kind, string reason)
+    {
+        static DateTime Day(int day) => new(2026, 3, day, 0, 0, 0, DateTimeKind.Utc);
+        var old = new Mock<IVideoUserData>();
+        old.SetupGet(d => d.VideoID).Returns(2);
+        old.SetupGet(d => d.PlaybackCount).Returns(undatedFile ? 1 : 0);
+        var data = new Mock<IUserDataService>();
+        data.Setup(d => d.GetVideoUserDataForUser(It.IsAny<IUser>())).Returns([old.Object]);
+        data.Setup(d => d.GetEpisodeUserDataForUser(It.IsAny<IUser>())).Returns([EpisodeData(50, false, Day(3))]);
+        ShokoVideoEntry[] files =
+        [
+            Plans.Shoko(1, 100, [50], "/p/x.mkv", false, Day(1)),
+            Plans.Shoko(2, 200, [50], "/p/old.mkv", false, Day(1)),
+        ];
+
+        var action = Assert.Single(MappedUserPlanner.Plan(
+            new SyncUser(20, "partner", 2),
+            [Plans.Item("a", "/p/x.mkv")],
+            Plans.History(("a", [Day(playedOn)])),
+            new PathMatcher(files, []),
+            UserReader(Users(User(2)), data).ReadWatches(2),
+            R2bPolicy.Record));
+
+        Assert.Equal((kind, Rule.R3, reason), (action.Kind, action.Rule, action.Reason));
+    }
+
+    [Fact]
+    public void ReadingTheWatchesOfAnUnknownUserIsAShokoException() =>
+        Assert.Throws<ShokoException>(() => UserReader(Users(), new Mock<IUserDataService>()).ReadWatches(2));
+
+    // Shoko's sequences are lazy: a failure can surface only while they are read.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFailureWhileReadingWatchesBecomesShokoException(bool files)
+    {
+        var data = new Mock<IUserDataService>();
+        if (files)
+            data.Setup(d => d.GetVideoUserDataForUser(It.IsAny<IUser>())).Returns(Broken<IVideoUserData>());
+        else
+            data.Setup(d => d.GetEpisodeUserDataForUser(It.IsAny<IUser>())).Returns(Broken<IEpisodeUserData>());
+
+        var failure = Assert.Throws<ShokoException>(() => UserReader(Users(User(2)), data).ReadWatches(2));
+
+        Assert.Equal("Shoko's watch data could not be read (InvalidOperationException)", failure.Message);
+    }
+
+    private static IEnumerable<T> Broken<T>()
+    {
+        foreach (var none in Array.Empty<T>())
+            yield return none;
+        throw new InvalidOperationException("boom at /secret/path");
+    }
 }
+

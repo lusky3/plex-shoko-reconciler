@@ -16,6 +16,8 @@ namespace Shoko.Plugin.PlexReconciler.Storage;
 /// each repeat raises that row's <c>attempts</c> and sets its <c>last_attempt_at</c>.
 /// </para>
 /// The schema is the one of the PXAR container's <c>ledger.sqlite</c>, so an existing ledger can be carried over.
+/// Columns added since are nullable. A row with a <c>shoko_user_id</c> is a mapped user's file watch and has a
+/// <c>kind</c> of its own (<see cref="Wire.UserSetWatched"/>); every other row is the owner's.
 /// <para>
 /// Constructing the store touches nothing. The first operation opens and migrates the database; when that fails,
 /// it and every later operation throw <see cref="LedgerUnavailableException"/> and the next one tries again. The
@@ -41,7 +43,9 @@ public class LedgerStore : IDisposable
             before TEXT,
             after TEXT,
             attempts INT,
-            last_attempt_at TEXT
+            last_attempt_at TEXT,
+            plex_account_id INT,
+            shoko_user_id INT
         );
         CREATE INDEX IF NOT EXISTS ix_actions_kind_status_rk ON actions (kind, status, rating_key);
         CREATE INDEX IF NOT EXISTS ix_actions_kind_status_file ON actions (kind, status, file_id);
@@ -56,7 +60,13 @@ public class LedgerStore : IDisposable
         ["after"] = "ALTER TABLE actions ADD COLUMN after TEXT",
         ["attempts"] = "ALTER TABLE actions ADD COLUMN attempts INT",
         ["last_attempt_at"] = "ALTER TABLE actions ADD COLUMN last_attempt_at TEXT",
+        ["plex_account_id"] = "ALTER TABLE actions ADD COLUMN plex_account_id INT",
+        ["shoko_user_id"] = "ALTER TABLE actions ADD COLUMN shoko_user_id INT",
     };
+
+    // Not part of Schema: on an older ledger the column exists only once AddMissingColumns has run.
+    private const string UserIndex =
+        "CREATE INDEX IF NOT EXISTS ix_actions_kind_user_file_id ON actions (kind, shoko_user_id, file_id, id)";
 
     // Static queries only: the key column depends on the action kind.
     private const string SeenRatingKeyQuery =
@@ -70,6 +80,14 @@ public class LedgerStore : IDisposable
 
     internal const string NewestForFileIdQuery =
         "SELECT id, status, detail FROM actions WHERE kind = $kind AND file_id = $key AND id < $before ORDER BY id DESC LIMIT 1";
+
+    // A mapped user's rows: the same Shoko user and the same file are the same write.
+    internal const string SeenUserFileIdQuery =
+        "SELECT 1 FROM actions WHERE kind = $kind AND shoko_user_id = $user AND file_id = $key AND status = $status LIMIT 1";
+
+    internal const string NewestForUserFileIdQuery =
+        "SELECT id, status, detail FROM actions WHERE kind = $kind AND shoko_user_id = $user AND file_id = $key AND id < $before"
+        + " ORDER BY id DESC LIMIT 1";
 
     /// <summary>Final states of a write.</summary>
     public static readonly IReadOnlyList<Status> FinalStatuses = [Status.Applied, Status.Failed];
@@ -126,6 +144,7 @@ public class LedgerStore : IDisposable
             db.Open();
             Execute(db, Schema);
             AddMissingColumns(db);
+            Execute(db, UserIndex);
             // A ledger carried over from a PXAR container that still stored every planned action holds dry_run,
             // capped, skipped and reported rows. The plugin has never written such rows (see RequireFinal), so this
             // can go once carrying over a PXAR ledger is no longer supported.
@@ -219,7 +238,7 @@ public class LedgerStore : IDisposable
         using var command = Command(
             db,
             "SELECT id, run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at, before, after,"
-            + " COALESCE(attempts, 1), COALESCE(last_attempt_at, created_at)"
+            + " COALESCE(attempts, 1), COALESCE(last_attempt_at, created_at), plex_account_id, shoko_user_id"
             + " FROM actions ORDER BY id DESC LIMIT $limit OFFSET $offset",
             ("$limit", Math.Max(limit, 0)),
             ("$offset", Math.Max(offset, 0)));
@@ -242,15 +261,17 @@ public class LedgerStore : IDisposable
                 Text(reader, 12),
                 Text(reader, 13),
                 TryInt32(reader.GetValue(14), out var attempts) ? attempts : 1,
-                Text(reader, 15)));
+                Text(reader, 15),
+                reader.IsDBNull(16) ? null : reader.GetInt64(16),
+                !reader.IsDBNull(17) && TryInt32(reader.GetValue(17), out var shokoUserId) ? shokoUserId : null));
         return rows;
     }
 
     internal static string Text(SqliteDataReader reader, int i) => reader.IsDBNull(i) ? "" : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture) ?? "";
 
     /// <summary>
-    /// Add the columns a ledger created before they existed lacks: the before/after audit state and the attempt
-    /// counter. Old rows hold NULL in them.
+    /// Add the columns a ledger created before they existed lacks: the before/after audit state, the attempt counter
+    /// and the mapped user's two ids. Old rows hold NULL in them.
     /// </summary>
     private static void AddMissingColumns(SqliteConnection db)
     {
@@ -268,9 +289,15 @@ public class LedgerStore : IDisposable
         }
     }
 
-    /// <summary>True when this write was already applied: an R1 for its rating key, a SET for its Shoko file id.</summary>
+    /// <summary>
+    /// True when this write was already applied: an R1 for its rating key, a SET for its Shoko file id, and for a
+    /// mapped user a SET for that Shoko user and file id.
+    /// </summary>
     public bool SeenSuccess(ReconcileAction action) => action switch
     {
+        { User: { } user, Kind: ActionKind.SetFileWatched, FileId: { } fileId } =>
+            Seen(SeenUserFileIdQuery, action.LedgerKind(), fileId, user.ShokoUserId),
+        { User: not null } => false,
         { Kind: ActionKind.MarkPlexPlayed, RatingKey: { } ratingKey } => SeenSuccess(action.Kind, ratingKey),
         { Kind: ActionKind.SetFileWatched, FileId: { } fileId } => SeenSuccess(action.Kind, fileId),
         _ => false,
@@ -278,22 +305,23 @@ public class LedgerStore : IDisposable
 
     /// <summary>True when Plex item <paramref name="ratingKey"/> was already marked played. Other kinds have no rating key.</summary>
     public bool SeenSuccess(ActionKind kind, string ratingKey) =>
-        kind == ActionKind.MarkPlexPlayed && Seen(SeenRatingKeyQuery, kind, ratingKey);
+        kind == ActionKind.MarkPlexPlayed && Seen(SeenRatingKeyQuery, kind.Value(), ratingKey);
 
     /// <summary>True when Shoko file <paramref name="fileId"/> was already set watched. Other kinds have no file id.</summary>
     public bool SeenSuccess(ActionKind kind, int fileId) =>
-        kind == ActionKind.SetFileWatched && Seen(SeenFileIdQuery, kind, fileId);
+        kind == ActionKind.SetFileWatched && Seen(SeenFileIdQuery, kind.Value(), fileId);
 
-    private bool Seen(string query, ActionKind kind, object key) =>
+    /// <param name="shokoUserId">Only <see cref="SeenUserFileIdQuery"/> names it; the owner's queries ignore it.</param>
+    private bool Seen(string query, string kind, object key, int? shokoUserId = null) =>
         Use(db =>
         {
-            using var command = Command(db, query, ("$kind", kind.Value()), ("$key", key), ("$status", Status.Applied.Value()));
+            using var command = Command(db, query, ("$kind", kind), ("$key", key), ("$user", shokoUserId), ("$status", Status.Applied.Value()));
             return command.ExecuteScalar() is not null;
         });
 
     /// <summary>
     /// Rating keys the reconciler marked played in Plex (R1), or may have: applied, pending and failed rows. A failed
-    /// scrobble counts too, because Plex may have applied it before the request timed out.
+    /// scrobble counts too, because Plex may have applied it before the request timed out. Owner rows only.
     /// </summary>
     public IReadOnlySet<string> R1MarkedKeys() => Use(ReadR1MarkedKeys);
 
@@ -302,7 +330,7 @@ public class LedgerStore : IDisposable
         using var command = Command(
             db,
             "SELECT DISTINCT rating_key FROM actions WHERE kind = $kind AND status IN ($applied, $pending, $failed)"
-            + " AND rating_key IS NOT NULL",
+            + " AND rating_key IS NOT NULL AND shoko_user_id IS NULL",
             ("$kind", ActionKind.MarkPlexPlayed.Value()),
             ("$applied", Status.Applied.Value()),
             ("$pending", Status.Pending.Value()),
@@ -314,11 +342,11 @@ public class LedgerStore : IDisposable
         return keys;
     }
 
-    /// <summary>Applied file watches, in write order (the snapshot may not show them yet), without the unreadable ones.</summary>
+    /// <summary>The owner's applied file watches, in write order (the snapshot may not show them yet), without the unreadable ones.</summary>
     public IReadOnlyList<PendingWatch> AppliedSets() => AppliedSets(out _);
 
     /// <summary>
-    /// Applied file watches, in write order (the snapshot may not show them yet). A row that cannot be read (a
+    /// The owner's applied file watches, in write order (the snapshot may not show them yet). A row that cannot be read (a
     /// carried-over or hand-edited ledger) is left out, logged and named in <paramref name="unreadableRowIds"/>:
     /// the list is then incomplete, and the planner would take a later file of that row's episode for a first watch.
     /// </summary>
@@ -333,7 +361,8 @@ public class LedgerStore : IDisposable
     {
         using var command = Command(
             db,
-            "SELECT id, file_id, fid, eids, when_ts FROM actions WHERE kind = $kind AND status = $status ORDER BY id",
+            "SELECT id, file_id, fid, eids, when_ts FROM actions WHERE kind = $kind AND status = $status AND shoko_user_id IS NULL"
+            + " ORDER BY id",
             ("$kind", ActionKind.SetFileWatched.Value()),
             ("$status", Status.Applied.Value()));
         using var reader = command.ExecuteReader();
@@ -400,8 +429,8 @@ public class LedgerStore : IDisposable
     /// <summary>Store a pending R1 row before its scrobble is sent and return its id for <see cref="Finish"/>.</summary>
     public long Start(string runId, ReconcileAction action)
     {
-        if (action.Kind != ActionKind.MarkPlexPlayed)
-            throw new ArgumentException("only R1 writes get a pending ledger row", nameof(action));
+        if (action.Kind != ActionKind.MarkPlexPlayed || action.User is not null)
+            throw new ArgumentException("only the owner's R1 writes get a pending ledger row", nameof(action));
         return Use(db => Insert(db, runId, action, Status.Pending, "", null, null));
     }
 
@@ -468,16 +497,21 @@ public class LedgerStore : IDisposable
     {
         var (query, key) = action switch
         {
-            { Kind: ActionKind.MarkPlexPlayed, RatingKey: { } ratingKey } => (NewestForRatingKeyQuery, (object)ratingKey),
+            { User: not null, Kind: ActionKind.SetFileWatched, FileId: { } fileId } => (NewestForUserFileIdQuery, (object)fileId),
+            { User: not null } => (null, null),
+            { Kind: ActionKind.MarkPlexPlayed, RatingKey: { } ratingKey } => (NewestForRatingKeyQuery, ratingKey),
             { Kind: ActionKind.SetFileWatched, FileId: { } fileId } => (NewestForFileIdQuery, fileId),
             _ => (null, null),
         };
-        return query is null ? null : RepeatedFailure(db, query, action.Kind, key!, detail, beforeId);
+        return query is null
+            ? null
+            : RepeatedFailure(db, query, action.LedgerKind(), key!, detail, beforeId, action.User?.ShokoUserId);
     }
 
-    private static long? RepeatedFailure(SqliteConnection db, string query, ActionKind kind, object key, string detail, long beforeId)
+    private static long? RepeatedFailure(
+        SqliteConnection db, string query, string kind, object key, string detail, long beforeId, int? shokoUserId = null)
     {
-        using var command = Command(db, query, ("$kind", kind.Value()), ("$key", key), ("$before", beforeId));
+        using var command = Command(db, query, ("$kind", kind), ("$key", key), ("$before", beforeId), ("$user", shokoUserId));
         using var reader = command.ExecuteReader();
         if (!reader.Read() || Text(reader, 1) != Status.Failed.Value() || Text(reader, 2) != detail)
             return null;
@@ -509,7 +543,7 @@ public class LedgerStore : IDisposable
                 return false;
             ratingKey = found;
         }
-        if (RepeatedFailure(db, NewestForRatingKeyQuery, ActionKind.MarkPlexPlayed, ratingKey, detail, pendingId) is not { } earlier)
+        if (RepeatedFailure(db, NewestForRatingKeyQuery, ActionKind.MarkPlexPlayed.Value(), ratingKey, detail, pendingId) is not { } earlier)
             return false;
         using var transaction = db.BeginTransaction();
         CountAttempt(db, earlier);
@@ -540,11 +574,11 @@ public class LedgerStore : IDisposable
         using var command = Command(
             db,
             "INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail,"
-            + " created_at, before, after, attempts) VALUES ($run_id, $rule, $kind, $rating_key, $file_id, $fid, $eids,"
-            + " $when_ts, $status, $detail, $created_at, $before, $after, 1) RETURNING id",
+            + " created_at, before, after, attempts, plex_account_id, shoko_user_id) VALUES ($run_id, $rule, $kind, $rating_key,"
+            + " $file_id, $fid, $eids, $when_ts, $status, $detail, $created_at, $before, $after, 1, $account, $user) RETURNING id",
             ("$run_id", runId),
             ("$rule", action.Rule.Value()),
-            ("$kind", action.Kind.Value()),
+            ("$kind", action.LedgerKind()),
             ("$rating_key", action.RatingKey),
             ("$file_id", action.FileId),
             ("$fid", action.Fid),
@@ -554,7 +588,9 @@ public class LedgerStore : IDisposable
             ("$detail", detail),
             ("$created_at", IsoTime.Utc(_time.GetUtcNow())),
             ("$before", JsonOrNull(before)),
-            ("$after", JsonOrNull(after)));
+            ("$after", JsonOrNull(after)),
+            ("$account", action.User?.PlexAccountId),
+            ("$user", action.User?.ShokoUserId));
         var id = ExecuteInsert(command);
         return id is null or DBNull
             ? throw new InvalidOperationException("ledger insert returned no row id")
@@ -585,6 +621,8 @@ public class LedgerStore : IDisposable
 /// <summary>One ledger row as the web UI shows it; absent text columns are empty strings.</summary>
 /// <param name="Attempts">How often the write was tried with this result: above 1 only for a failure that repeated.</param>
 /// <param name="LastAttemptAt">When it was last tried; the same as <paramref name="CreatedAt"/> for a single attempt.</param>
+/// <param name="PlexAccountId">The mapped user's Plex account; <c>null</c> on an owner row.</param>
+/// <param name="ShokoUserId">The mapped user's Shoko user; <c>null</c> on an owner row.</param>
 public sealed record LedgerRow(
     long Id,
     string RunId,
@@ -601,4 +639,6 @@ public sealed record LedgerRow(
     string Before,
     string After,
     int Attempts = 1,
-    string LastAttemptAt = "");
+    string LastAttemptAt = "",
+    long? PlexAccountId = null,
+    int? ShokoUserId = null);

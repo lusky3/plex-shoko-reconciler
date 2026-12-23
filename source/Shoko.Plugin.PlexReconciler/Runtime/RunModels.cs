@@ -46,6 +46,11 @@ public sealed record RunScope(
         && (FileId is null || action.FileId == FileId);
 }
 
+/// <summary>A mapped user a run did not sync.</summary>
+/// <param name="Reason"><see cref="Reasons.UserMappingInvalid"/> or <see cref="Reasons.UserReadFailed"/>.</param>
+/// <param name="Detail">What is wrong with the pair, or the type name of the failed read's exception.</param>
+public sealed record LeftOutUser(SyncUser User, string Reason, string Detail);
+
 /// <param name="Counts">Outcomes per status wire value, plus <c>shoko_changed</c> or <c>snapshot_unavailable</c>.</param>
 /// <param name="Detail">Why the snapshot is unavailable.</param>
 public sealed record RunResult(
@@ -56,17 +61,24 @@ public sealed record RunResult(
     string Detail = "")
 {
     /// <summary>
-    /// Ids of applied ledger rows the run could not read. When there are any, the run wrote no watch date: its R2 and
-    /// R3 actions are listed as skipped with <see cref="Reasons.LedgerRowUnreadable"/>.
+    /// Ids of applied ledger rows the run could not read. When there are any, the run wrote no watch date of the Plex
+    /// owner: the owner's R2 and R3 actions are listed as skipped with <see cref="Reasons.LedgerRowUnreadable"/>.
     /// </summary>
     public IReadOnlyList<long> UnreadableLedgerRows { get; init; } = [];
 
     /// <summary>
     /// The requested rating keys (<see cref="RunScope.RatingKeys"/>, or on a full run
     /// <see cref="RunScope.PendingRechecks"/>) that Plex has with a view count of 0 and no history play, and for
-    /// which the run listed no action, in ordinal order. Empty when the run read no snapshot.
+    /// which the run listed no action, in ordinal order. This is about the Plex owner: a mapped user's plays and
+    /// actions do not count. Empty when the run read no snapshot.
     /// </summary>
     public IReadOnlyList<string> UnplayedRequested { get; init; } = [];
+
+    /// <summary>
+    /// The mapped users left out of the run, in the order of the settings. Empty when the run read no snapshot, because
+    /// it did not get to them.
+    /// </summary>
+    public IReadOnlyList<LeftOutUser> LeftOutUsers { get; init; } = [];
 
     /// <summary>How many outcomes of the run have this status.</summary>
     public int Count(Status status) => Counts.GetValueOrDefault(status.Value());

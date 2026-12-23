@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging.Abstractions;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
@@ -76,6 +75,17 @@ internal sealed class FakePlex : IPlexClient
     public List<PlexItem> Items { get; } = [];
     public Dictionary<string, List<DateTimeOffset>> History { get; } = [];
     public List<string> Scrobbles { get; } = [];
+    public List<PlexAccount> Accounts { get; } = [];
+    public Dictionary<(long Account, string Key), List<DateTimeOffset>> AccountHistory { get; } = [];
+
+    /// <summary>Accounts whose history read throws.</summary>
+    public HashSet<long> FailForAccount { get; } = [];
+
+    /// <summary>The account of every account history read, in order.</summary>
+    public List<long> AccountReads { get; } = [];
+
+    /// <summary>Runs at the start of every account history read, with the account id.</summary>
+    public Action<long>? OnAccountRead { get; set; }
     public HashSet<string> FailFor { get; } = [];
     public Dictionary<string, Exception> ThrowFor { get; } = [];
     public Action<string>? OnScrobble { get; set; }
@@ -108,6 +118,25 @@ internal sealed class FakePlex : IPlexClient
             History.Where(kv => inSection.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => (IReadOnlyList<DateTimeOffset>)kv.Value));
     }
 
+    public Task<IReadOnlyList<PlexAccount>> GetAccountsAsync(CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<PlexAccount>>(Accounts);
+
+    public Task<bool> HasPlaysAsync(long accountId, CancellationToken ct) =>
+        Task.FromResult(AccountHistory.Any(kv => kv.Key.Account == accountId && kv.Value.Count > 0));
+
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetAccountHistoryAsync(int section, long accountId, CancellationToken ct)
+    {
+        AccountReads.Add(accountId);
+        OnAccountRead?.Invoke(accountId);
+        ct.ThrowIfCancellationRequested();
+        if (FailForAccount.Contains(accountId))
+            throw new PlexException("history failed");
+        var inSection = Items.Where(i => i.Section == section).Select(i => i.RatingKey).ToHashSet();
+        return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>>(
+            AccountHistory.Where(kv => kv.Key.Account == accountId && inSection.Contains(kv.Key.Key))
+                .ToDictionary(kv => kv.Key.Key, kv => (IReadOnlyList<DateTimeOffset>)kv.Value));
+    }
+
     public Task<IReadOnlyDictionary<string, int>> GetViewCountsAsync(IReadOnlyCollection<string> ratingKeys, CancellationToken ct) =>
         Task.FromResult<IReadOnlyDictionary<string, int>>(
             Items.Where(i => ratingKeys.Contains(i.RatingKey)).GroupBy(i => i.RatingKey).ToDictionary(g => g.Key, g => g.First().ViewCount));
@@ -131,7 +160,7 @@ internal sealed class FakePlex : IPlexClient
 }
 
 /// <summary>Shoko double: the snapshot the run reads, the live videos the pre-write check reads, and the user stats.</summary>
-internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShokoGenericSync
+internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShokoUserReader, IShokoGenericSync
 {
     public Dictionary<int, ShokoVideoEntry> Files { get; } = [];
     public Dictionary<int, ShokoVideoEntry> Live { get; } = [];
@@ -142,7 +171,28 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShok
     /// <summary>When set, the snapshot read throws it.</summary>
     public Exception? ThrowOnRead { get; set; }
     public Dictionary<int, ShokoUserStats> Stats { get; } = [];
+
+    /// <summary>The owner's writes only; a mapped user's go to <see cref="UserWrites"/>.</summary>
     public List<(int FileId, DateTimeOffset When)> Writes { get; } = [];
+
+    public List<ShokoUserInfo> Users { get; } = [];
+    public int OwnerId { get; set; } = 1;
+    public Dictionary<(int User, int File), ShokoUserStats> UserStats { get; } = [];
+    public Dictionary<int, List<EpisodeWatch>> UserEpisodes { get; } = [];
+
+    /// <summary>The users whose watches cannot be read.</summary>
+    public HashSet<int> FailForUser { get; } = [];
+    public Exception? ThrowOnListUsers { get; set; }
+
+    /// <summary>How often a user's watches were read.</summary>
+    public int UserReads { get; private set; }
+
+    /// <summary>How often the users were listed.</summary>
+    public int UserListReads { get; private set; }
+    public List<(int User, int FileId, DateTimeOffset When)> UserWrites { get; } = [];
+
+    /// <summary>Mapped users' writes that throw, by Shoko user and file.</summary>
+    public HashSet<(int User, int FileId)> FailUserWrites { get; } = [];
     public Action<int>? OnWrite { get; set; }
 
     /// <summary>Awaited inside the write, so a test can hold a run there.</summary>
@@ -194,21 +244,47 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShok
         return GoneAfterRead.Contains(videoId) ? null : Live.TryGetValue(videoId, out var v) ? v : Files.GetValueOrDefault(videoId);
     }
 
-    public ShokoUserStats ReadStats(int videoId)
+    public ShokoUserList ListUsers()
+    {
+        UserListReads++;
+        return ThrowOnListUsers is { } failure ? throw failure : new ShokoUserList([.. Users], OwnerId);
+    }
+
+    /// <summary>Runs at the start of every read of a user's watches, with the Shoko user id.</summary>
+    public Action<int>? OnReadWatches { get; set; }
+
+    public ShokoUserWatches ReadWatches(int shokoUserId)
+    {
+        UserReads++;
+        OnReadWatches?.Invoke(shokoUserId);
+        if (FailForUser.Contains(shokoUserId))
+            throw new ShokoException("Shoko's watch data could not be read");
+        return new ShokoUserWatches(
+            UserStats.Where(s => s.Key.User == shokoUserId).ToDictionary(s => s.Key.File, s => s.Value),
+            UserEpisodes.GetValueOrDefault(shokoUserId) ?? []);
+    }
+
+    public ShokoUserStats ReadStats(int videoId, int? shokoUserId = null)
     {
         if (ThrowOnReadStats.TryGetValue(videoId, out var unexpected))
             throw unexpected;
-        return Stats.GetValueOrDefault(videoId) ?? new ShokoUserStats(0, null);
+        var stats = shokoUserId is { } user ? UserStats.GetValueOrDefault((user, videoId)) : Stats.GetValueOrDefault(videoId);
+        return stats ?? new ShokoUserStats(0, null);
     }
 
-    public async Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct)
+    public async Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct, int? shokoUserId = null)
     {
         OnWrite?.Invoke(videoId);
         if (OnWriteAsync is { } hold)
             await hold(videoId);
         if (ThrowOnWrite.TryGetValue(videoId, out var unexpected))
             throw unexpected;
-        Writes.Add((videoId, ShokoWatchWriter.TruncateToSeconds(when)));
+        if (shokoUserId is { } failing && FailUserWrites.Contains((failing, videoId)))
+            throw new ShokoException("saving watch data failed");
+        if (shokoUserId is { } user)
+            UserWrites.Add((user, videoId, ShokoWatchWriter.TruncateToSeconds(when)));
+        else
+            Writes.Add((videoId, ShokoWatchWriter.TruncateToSeconds(when)));
     }
 }
 
@@ -240,6 +316,9 @@ internal sealed class RunnerHarness : IDisposable
     public FakePlex Plex { get; } = new();
     public FakeShoko Shoko { get; } = new();
     public ManualTime Clock { get; } = new(Now);
+
+    /// <summary>What the runner logs.</summary>
+    public CapturingLogger<ReconcileRunner> Log { get; } = new();
     public string LedgerPath { get; }
     public string ReportsPath { get; }
     public LedgerStore Ledger { get; private set; }
@@ -253,11 +332,12 @@ internal sealed class RunnerHarness : IDisposable
             Shoko,
             Shoko,
             Shoko,
+            Shoko,
             ledger,
             new ReportWriter(ReportsPath),
             Settings,
             Clock,
-            NullLogger<ReconcileRunner>.Instance);
+            Log);
         return (ledger, runner);
     }
 
@@ -314,6 +394,21 @@ internal sealed class RunnerHarness : IDisposable
     {
         if (!Plex.History.TryGetValue(ratingKey, out var plays))
             Plex.History[ratingKey] = plays = [];
+        plays.Add(Ts(when));
+    }
+
+    /// <summary>Pairs a Plex account with a Shoko user, and adds that user to Shoko.</summary>
+    public void MapUser(long account = 20, string name = "partner", int shokoUser = 2)
+    {
+        Rules.UserMappings.Add(new UserMapping(account, name, shokoUser));
+        Shoko.Users.Add(new ShokoUserInfo(shokoUser, $"shoko-{shokoUser}", IsAnidbUser: false));
+    }
+
+    /// <summary>A play of a mapped user's Plex account.</summary>
+    public void AddUserPlay(string key, string when, long account = 20)
+    {
+        if (!Plex.AccountHistory.TryGetValue((account, key), out var plays))
+            Plex.AccountHistory[(account, key)] = plays = [];
         plays.Add(Ts(when));
     }
 

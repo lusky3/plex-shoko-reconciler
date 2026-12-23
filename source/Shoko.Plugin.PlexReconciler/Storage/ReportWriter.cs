@@ -35,6 +35,7 @@ public class ReportWriter
         "anidb_viewdate",
         "title",
         "path",
+        "user",
     ];
 
     /// <summary>A CSV being written; renamed to <c>&lt;run_id&gt;.csv</c> once the run's other files exist.</summary>
@@ -133,14 +134,16 @@ public class ReportWriter
 
     /// <summary>
     /// One report row in <see cref="Columns"/> order. State and view date come from the MyList snapshot for the
-    /// action's fid; aid from Shoko, else from the snapshot. Title and path say which episode and file the row is
-    /// about; a report written before they existed has shorter rows.
+    /// action's fid and are empty on a mapped user's row, as the MyList is the owner's; aid comes from Shoko, else from
+    /// the snapshot. Title and path say which episode and file the row is about, and user whose it is (empty for the
+    /// owner); a report written before these existed has shorter rows.
     /// </summary>
     public static IReadOnlyList<string> ReportRow(Outcome outcome, FileStateLookup fileState)
     {
         var action = outcome.Action;
         var anidb = fileState(action.Fid);
         var aid = action.AnimeId ?? anidb?.AnimeId;
+        var owners = action.User is null ? anidb : null;
         return
         [
             action.Rule.Value(),
@@ -155,10 +158,11 @@ public class ReportWriter
             outcome.Detail,
             Blank(aid),
             action.ReleaseGroup ?? "",
-            anidb?.State ?? "",
-            IsoTime.Utc(anidb?.ViewedAt),
+            owners?.State ?? "",
+            IsoTime.Utc(owners?.ViewedAt),
             action.Title ?? "",
             action.Path ?? "",
+            action.User is { } user ? SyncUser.Label(user.PlexAccountId, user.Name) : "",
         ];
     }
 
