@@ -217,9 +217,12 @@ If 3 or 4 fails, nothing wrong is written: the play is not re-checked for that p
 - A mapped account's re-check can wait a few minutes behind the owner's check when Plex is slow. It is not lost.
 - The owner's R3 actions of one episode in one run are still written in rating-key order, so the owner's episode date in
   Shoko can end at an older play. This feature does not change that (P-7).
-- When a mapped user marks an episode as unwatched in Shoko, Shoko keeps the play count. A later Plex play of the same
-  file then writes nothing and gives no report row.
-- When a mapped user watches another file of an episode in Shoko while a run is writing, an older Plex play can replace
-  the episode's date in Shoko. The dates of the files stay right.
+- When a mapped user marks an episode as unwatched in Shoko, Shoko keeps the play count, which leaves a watch without a
+  date. A later Plex play of the same file then writes nothing and gives no report row. A later play of another file of
+  the episode is not written either (P-3) and gives a `no_playback` row.
+- When a mapped user watches another file of an episode in Shoko after a run has read that person's watches, an older
+  Plex play written by that run can replace the episode's date in Shoko. The window starts at that read, not at the
+  first write. The dates of the files stay right.
 - When a mapped Shoko user is made Shoko's AniDB user later, the plugin leaves the pair out, but Shoko's own MyList sync
-  can send that person's stored watches to AniDB.
+  can send that person's stored watches to AniDB. It can also clear them in Shoko where the MyList has the file as
+  unwatched (Shoko 6.0.1, `MylistSyncDecisions.cs:82`; `ReadUnwatched` is on by default).
