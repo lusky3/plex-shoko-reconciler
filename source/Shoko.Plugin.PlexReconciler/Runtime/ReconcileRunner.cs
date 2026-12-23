@@ -189,7 +189,8 @@ public sealed class ReconcileRunner(
         if (plexServerChanged())
         {
             throw new PlexException(
-                "The Plex address or token changed while the run was reading. Nothing was written; the next run uses the new settings.");
+                "The Plex address or token changed while the run was reading. Nothing was written; the next run uses the new settings.",
+                kind: PlexFailureKind.ServerChanged);
         }
     }
 

@@ -1673,6 +1673,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Empty(_h.Shoko.Writes);
         Assert.Equal("error:PlexException", worker.Status.LastStatus);
         Assert.StartsWith("The Plex address or token changed while the run was reading.", worker.Status.LastError);
+        Assert.Equal(PlexFailureKind.ServerChanged, worker.Status.LastPlexFailure);
         Assert.Equal(1, worker.Status.ConsecutiveFailures);
         Assert.Equal(1, worker.Rechecks.Owner.Attempt("rk1"));
         Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.Owner.NextDueAt);

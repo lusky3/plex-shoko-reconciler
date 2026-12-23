@@ -647,6 +647,7 @@ public static class PxarHtmlRenderer
             ProblemKind.PlexRedirect =>
                 Markup.Text($"The Plex URL {v.PlexUrl} redirects to another address. {RedirectNotFollowed} Choose the address the server answers on itself. ")
                 + Link("/pxar/link/servers", "Choose a server"),
+            ProblemKind.PlexServerChanged => Markup.Text(p.Detail),
             ProblemKind.PlexError => Markup.Text("Plex answered with an error: " + p.Detail),
             ProblemKind.LedgerUnavailable =>
                 Markup.Text($"The ledger file could not be opened ({p.Detail}). No run will write until it can. Shoko's log has the details."),

@@ -118,6 +118,15 @@ public sealed class PxarUiPartsTests
     public void TheLastStatusIsSortedIntoAProblemThePageCanExplain(string? status, string? error, ProblemKind expected) =>
         Assert.Equal(expected, RunProblem.From(status, error).Kind);
 
+    [Fact]
+    public void AChangedPlexServerIsAProblemOfTheRunNotOfPlex()
+    {
+        var problem = RunProblem.From("error:PlexException", "any text", PlexFailureKind.ServerChanged);
+
+        Assert.Equal(new RunProblem(ProblemKind.PlexServerChanged, "any text"), problem);
+        Assert.False(problem.IsPlex);
+    }
+
     // The kind comes from the exception, never from its text: the text below would read as a timeout.
     [Theory]
     [InlineData(PlexFailureKind.TokenRejected, ProblemKind.PlexTokenRejected)]

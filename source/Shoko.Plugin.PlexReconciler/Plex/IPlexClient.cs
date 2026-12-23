@@ -21,9 +21,12 @@ public enum PlexFailureKind
 
     /// <summary>A 3xx answer. Redirects are not followed, because the token would go to the address they name.</summary>
     Redirect,
+
+    /// <summary>No request failed: the Plex address or token in the settings changed while a run was reading.</summary>
+    ServerChanged,
 }
 
-/// <summary>A failed request to a Plex server or plex.tv. The message never holds a token or a redirect target.</summary>
+/// <summary>A failed request to a Plex server or plex.tv, or a run stopped because the Plex server changed. The message never holds a token or a redirect target.</summary>
 /// <param name="statusCode">The HTTP status of the answer, when there was one.</param>
 public class PlexException(
     string message, Exception? inner = null, PlexFailureKind kind = PlexFailureKind.Other, int? statusCode = null)
