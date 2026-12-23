@@ -32,12 +32,16 @@ Add the plugin's repository to Shoko, then install from there:
    https://raw.githubusercontent.com/lusky3/plex-shoko-reconciler/metadata/manifest.json
    ```
 
-3. Open Settings > Plugin Management > Browse, find "Plex AniDB Reconciler" and press "Install".
-4. Restart Shoko. Plugins register their services when the server starts.
+3. Open Settings > Plugin Management > Browse, find "Plex AniDB Reconciler" and press "Install". Shoko shows the release notes first; confirm there.
+4. When the plugin is listed under Installed with a "Restart required" badge, restart Shoko. Plugins register their services when the server starts.
 
-All releases so far are release candidates, which Shoko files under its Dev channel. While there is no stable release you can still install the newest one from Browse, but a stable Shoko server doesn't announce or install updates from the Dev channel by itself. To get them, set the update channel for plugins to Dev in Shoko's settings, or install the new version from Browse.
+Shoko shows a release candidate by its number: `v0.1.0-rc.8` is `0.1.0-dev.8` or `0.1.0.8`.
 
-Shoko shows a release candidate by its number: `v0.1.0-rc.8` is `0.1.0-dev.8` or `0.1.0.8`. Release candidates before rc.8 were all plain `0.1.0`, so Shoko could not tell one from the next.
+### Updating to a newer release candidate
+
+Install the new version from Browse as above and restart Shoko. All releases so far are release candidates, which Shoko files under its Dev channel. A stable Shoko server doesn't list those under "Check For Updates" and doesn't install them by itself. On Shoko 6.0.1 you can change that for all plugins with the environment variable `SHOKO_PLUGIN_UPDATE_CHANNEL=Dev`.
+
+Update Shoko to 6.0.1 before you go from rc.7 or older to rc.8. Those candidates were all plain `0.1.0`, and Shoko 6.0.0 takes that for a newer version than `0.1.0.8`: it goes on loading the old one, and Browse lists rc.8 only under "Show older versions". If you stay on 6.0.0, uninstall the old version first, with "Remove plugin configuration" unticked, then install `0.1.0-dev.8` from "Show older versions". Uninstalling leaves the ledger and the reports in place.
 
 ### By hand
 
