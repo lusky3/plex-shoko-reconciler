@@ -716,15 +716,15 @@ public sealed class ReconcileWorkerTests : IDisposable
         _h.AddItem("rk1", "/plex/a/e1.mkv", views: 0);
         _h.Shoko.MyList.Add(RunnerHarness.Ml(1001, 51));
         var worker = Worker();
-        worker.Rechecks.Defer("rk1");
+        worker.Rechecks.Owner.Defer("rk1");
 
         var result = await worker.RunScopedAsync(new HashSet<int> { 99 }, RunSources.QuickAction, Ct);
 
         Assert.Empty(result.UnplayedRequested);
-        Assert.True(worker.Rechecks.IsPending("rk1"));
-        Assert.Equal(0, worker.Rechecks.Attempt("rk1"));
+        Assert.True(worker.Rechecks.Owner.IsPending("rk1"));
+        Assert.Equal(0, worker.Rechecks.Owner.Attempt("rk1"));
         _time.Advance(RecheckSchedule.Delays[0]);
-        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
+        Assert.Equal(["rk1"], worker.Rechecks.Owner.TakeDue());
     }
 
     [Fact]
@@ -1274,8 +1274,8 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         worker.Enqueue(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook));
         await RunsDone(worker, 1);
-        Assert.True(worker.Rechecks.IsPending("rk1"));
-        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.Rechecks.NextDueAt);
+        Assert.True(worker.Rechecks.Owner.IsPending("rk1"));
+        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.Rechecks.Owner.NextDueAt);
         Assert.Empty(_h.Shoko.Writes);
 
         PlexRecordsThePlay("rk1");
@@ -1286,7 +1286,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Equal(1, Assert.Single(_h.Shoko.Writes).FileId);
         Assert.Equal(Start + RecheckSchedule.Delays[0], worker.LastRunAt);
         Assert.Equal(RunSources.Recheck, Meta(worker.LastRun!)!.Source);
-        Assert.False(worker.Rechecks.IsPending("rk1"));
+        Assert.False(worker.Rechecks.Owner.IsPending("rk1"));
         await worker.StopAsync(Ct);
     }
 
@@ -1303,14 +1303,14 @@ public sealed class ReconcileWorkerTests : IDisposable
         for (var i = 0; i < delays.Count; i++)
         {
             at += delays[i];
-            Assert.Equal(at, worker.Rechecks.NextDueAt);
+            Assert.Equal(at, worker.Rechecks.Owner.NextDueAt);
             _time.Advance(delays[i]);
             await RunsDone(worker, i + 2);
             Assert.Equal(at, worker.LastRunAt);
         }
 
-        Assert.False(worker.Rechecks.IsPending("rk1"));
-        Assert.Equal(0, worker.Rechecks.Count);
+        Assert.False(worker.Rechecks.Owner.IsPending("rk1"));
+        Assert.Equal(0, worker.Rechecks.Owner.Count);
         Assert.Equal([RunSources.TriggerToken, RunSources.Recheck, RunSources.Recheck, RunSources.Recheck], _runSources);
         Assert.Single(_log.Entries, e => e.Message.Contains("gave up", StringComparison.Ordinal) && e.Message.Contains("rk1", StringComparison.Ordinal));
         foreach (var n in new[] { 1, 2, 3 })
@@ -1335,8 +1335,8 @@ public sealed class ReconcileWorkerTests : IDisposable
             _time.Advance(TimeSpan.FromSeconds(10));
         }
 
-        Assert.Equal(1, worker.Rechecks.Count);
-        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.Rechecks.NextDueAt); // the first trigger's time is kept
+        Assert.Equal(1, worker.Rechecks.Owner.Count);
+        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.Rechecks.Owner.NextDueAt); // the first trigger's time is kept
 
         _time.Advance(RecheckSchedule.Delays[0] - TimeSpan.FromSeconds(30));
         await RunsDone(worker, 4);
@@ -1344,7 +1344,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         await RunsDone(worker, 5);
         _time.Advance(RecheckSchedule.Delays[2]);
         await RunsDone(worker, 6);
-        Assert.Equal(0, worker.Rechecks.Count);
+        Assert.Equal(0, worker.Rechecks.Owner.Count);
         Assert.Equal(3, _runSources.Count(s => s == RunSources.Recheck));
         await worker.StopAsync(Ct);
     }
@@ -1356,7 +1356,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         var worker = await StartedTracking();
         worker.Enqueue(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook));
         await RunsDone(worker, 1);
-        Assert.True(worker.Rechecks.IsPending("rk1"));
+        Assert.True(worker.Rechecks.Owner.IsPending("rk1"));
 
         await worker.StopAsync(Ct);
 
@@ -1375,16 +1375,16 @@ public sealed class ReconcileWorkerTests : IDisposable
         var worker = await StartedTracking();
         worker.Enqueue(new TriggerRequest(["rk1", "rk2"], true, RunSources.PlexWebhook));
         await RunsDone(worker, 1);
-        Assert.Equal(2, worker.Rechecks.Count);
+        Assert.Equal(2, worker.Rechecks.Owner.Count);
 
         PlexRecordsThePlay("rk1");
         worker.Enqueue(new TriggerRequest(null, true, RunSources.Poll));
         await RunsDone(worker, 2);
 
         Assert.Equal(1, Assert.Single(_h.Shoko.Writes).FileId);
-        Assert.False(worker.Rechecks.IsPending("rk1"));
-        Assert.True(worker.Rechecks.IsPending("rk2"));
-        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.Rechecks.NextDueAt);
+        Assert.False(worker.Rechecks.Owner.IsPending("rk1"));
+        Assert.True(worker.Rechecks.Owner.IsPending("rk2"));
+        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.Rechecks.Owner.NextDueAt);
         await worker.StopAsync(Ct);
     }
 
@@ -1405,7 +1405,7 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         await worker.RunOneAsync(new TriggerRequest(["rk1"], apply, source), Ct);
 
-        Assert.Equal(deferred, worker.Rechecks.IsPending("rk1"));
+        Assert.Equal(deferred, worker.Rechecks.Owner.IsPending("rk1"));
     }
 
     [Fact]
@@ -1416,7 +1416,7 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         await worker.RunOneAsync(new TriggerRequest(["rk1", "missing"], true, RunSources.PlexWebhook), Ct);
 
-        Assert.Equal(0, worker.Rechecks.Count);
+        Assert.Equal(0, worker.Rechecks.Owner.Count);
         Assert.Single(_h.Shoko.Writes);
     }
 
@@ -1426,12 +1426,12 @@ public sealed class ReconcileWorkerTests : IDisposable
         Unplayed(1, "rk1");
         var worker = Worker();
         await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
-        Assert.True(worker.Rechecks.IsPending("rk1"));
+        Assert.True(worker.Rechecks.Owner.IsPending("rk1"));
 
         PlexRecordsThePlay("rk1");
         await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
 
-        Assert.False(worker.Rechecks.IsPending("rk1"));
+        Assert.False(worker.Rechecks.Owner.IsPending("rk1"));
         Assert.Single(_h.Shoko.Writes);
     }
 
@@ -1443,14 +1443,14 @@ public sealed class ReconcileWorkerTests : IDisposable
     private IReadOnlyList<string> TakenFor(ReconcileWorker worker, int attempt, params string[] keys)
     {
         foreach (var key in keys)
-            worker.Rechecks.Defer(key);
+            worker.Rechecks.Owner.Defer(key);
         IReadOnlyList<string> due = [];
         for (var i = 0; i < attempt; i++)
         {
             foreach (var key in due)
-                worker.Rechecks.Miss(key);
+                worker.Rechecks.Owner.Miss(key);
             _time.Advance(RecheckSchedule.Delays[i]);
-            due = worker.Rechecks.TakeDue();
+            due = worker.Rechecks.Owner.TakeDue();
         }
         return due;
     }
@@ -1462,12 +1462,12 @@ public sealed class ReconcileWorkerTests : IDisposable
         var worker = ProbingWorker();
         var due = TakenFor(worker, 1, "100");
 
-        var toRun = await worker.ProbeDueAsync(due, Ct);
+        var toRun = await worker.Rechecks.ProbeDueAsync(due, Ct);
 
         Assert.Empty(toRun);
         Assert.Equal(["100"], Assert.Single(_plex.Probes));
-        Assert.True(worker.Rechecks.IsPending("100"));
-        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt);
+        Assert.True(worker.Rechecks.Owner.IsPending("100"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.Owner.NextDueAt);
         Assert.Equal(0, _h.Plex.Reads);
         Assert.Single(_log.Entries, e => e.Level == LogLevel.Debug && e.Message.Contains("(attempt 2/3)", StringComparison.Ordinal));
     }
@@ -1481,12 +1481,12 @@ public sealed class ReconcileWorkerTests : IDisposable
         var worker = ProbingWorker();
         var due = TakenFor(worker, 1, "100", "101", "999");
 
-        var toRun = await worker.ProbeDueAsync(due, Ct);
+        var toRun = await worker.Rechecks.ProbeDueAsync(due, Ct);
 
         Assert.Equal(["101", "999"], toRun);
-        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt); // only the missed 100 waits for the clock
-        Assert.Equal(1, worker.Rechecks.Attempt("101")); // still taken: its run reports back
-        Assert.Equal(1, worker.Rechecks.Attempt("999"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.Owner.NextDueAt); // only the missed 100 waits for the clock
+        Assert.Equal(1, worker.Rechecks.Owner.Attempt("101")); // still taken: its run reports back
+        Assert.Equal(1, worker.Rechecks.Owner.Attempt("999"));
     }
 
     [Fact]
@@ -1496,11 +1496,11 @@ public sealed class ReconcileWorkerTests : IDisposable
         var worker = ProbingWorker();
         var due = TakenFor(worker, RecheckSchedule.Delays.Count, "100");
 
-        var toRun = await worker.ProbeDueAsync(due, Ct);
+        var toRun = await worker.Rechecks.ProbeDueAsync(due, Ct);
 
         Assert.Equal(["100"], toRun);
         Assert.Empty(_plex.Probes);
-        Assert.Equal(RecheckSchedule.Delays.Count, worker.Rechecks.Attempt("100"));
+        Assert.Equal(RecheckSchedule.Delays.Count, worker.Rechecks.Owner.Attempt("100"));
     }
 
     [Fact]
@@ -1511,11 +1511,11 @@ public sealed class ReconcileWorkerTests : IDisposable
         var due = TakenFor(worker, 1, "100");
         _plex.ThrowOnProbe = new PlexException("probe failed with plex-token in it");
 
-        var toRun = await worker.ProbeDueAsync(due, Ct);
+        var toRun = await worker.Rechecks.ProbeDueAsync(due, Ct);
 
         Assert.Equal(["100"], toRun);
-        Assert.Equal(1, worker.Rechecks.Attempt("100"));
-        Assert.Null(worker.Rechecks.NextDueAt);
+        Assert.Equal(1, worker.Rechecks.Owner.Attempt("100"));
+        Assert.Null(worker.Rechecks.Owner.NextDueAt);
         var line = Assert.Single(_log.Entries, e => e.Message.Contains("probe", StringComparison.Ordinal));
         Assert.Equal(LogLevel.Debug, line.Level);
         Assert.Contains(nameof(PlexException), line.Message);
@@ -1532,7 +1532,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         using var stopped = new CancellationTokenSource();
         await stopped.CancelAsync();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.ProbeDueAsync(due, stopped.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.Rechecks.ProbeDueAsync(due, stopped.Token));
     }
 
     [Fact]
@@ -1541,8 +1541,8 @@ public sealed class ReconcileWorkerTests : IDisposable
         var worker = Worker();
         var due = TakenFor(worker, 1, "100");
 
-        Assert.Equal(["100"], await worker.ProbeDueAsync(due, Ct));
-        Assert.Equal(1, worker.Rechecks.Attempt("100")); // still taken: its run reports back
+        Assert.Equal(["100"], await worker.Rechecks.ProbeDueAsync(due, Ct));
+        Assert.Equal(1, worker.Rechecks.Owner.Attempt("100")); // still taken: its run reports back
     }
 
     // End to end: the trigger run, two probes that cost no run, and the last re-check in full with its gave-up row.
@@ -1569,7 +1569,7 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         Assert.Equal([RunSources.PlexWebhook, RunSources.Recheck], _runSources);
         Assert.Equal(2, _plex.Probes.Count);
-        Assert.False(worker.Rechecks.IsPending("100"));
+        Assert.False(worker.Rechecks.Owner.IsPending("100"));
         Assert.Single(_log.Entries, e => e.Message.Contains("gave up", StringComparison.Ordinal) && e.Message.Contains("100", StringComparison.Ordinal));
         Assert.Contains(Reasons.RecheckGaveUp, File.ReadAllText(worker.LastRun!.ReportPath));
         await worker.StopAsync(Ct);
@@ -1592,7 +1592,7 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         Assert.Equal(1, Assert.Single(_h.Shoko.Writes).FileId);
         Assert.Equal(["100"], Assert.Single(_plex.Probes));
-        Assert.False(worker.Rechecks.IsPending("100"));
+        Assert.False(worker.Rechecks.Owner.IsPending("100"));
         await worker.StopAsync(Ct);
     }
 
@@ -1601,18 +1601,18 @@ public sealed class ReconcileWorkerTests : IDisposable
     public void AReCheckTheQueueRefusesCountsAsAMissAndKeepsItsLaterChecks()
     {
         var worker = Worker();
-        worker.Rechecks.Defer("rk1");
+        worker.Rechecks.Owner.Defer("rk1");
         _time.Advance(RecheckSchedule.Delays[0]);
-        var due = worker.Rechecks.TakeDue();
+        var due = worker.Rechecks.Owner.TakeDue();
         var size = ReconcileWorker.MaxRatingKeysPerRequest;
         for (var i = 0; i < ReconcileWorker.MaxQueuedScopedRequests; i++)
             Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(Keys(i * size, size), true, "t")));
 
-        worker.EnqueueRecheck(due);
+        worker.Rechecks.EnqueueRecheck(due);
 
-        Assert.True(worker.Rechecks.IsPending("rk1"));
-        Assert.Equal(1, worker.Rechecks.Attempt("rk1"));
-        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt);
+        Assert.True(worker.Rechecks.Owner.IsPending("rk1"));
+        Assert.Equal(1, worker.Rechecks.Owner.Attempt("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.Owner.NextDueAt);
         Assert.Equal(ReconcileWorker.MaxQueuedScopedRequests, worker.Status.QueuedRequests);
         Assert.Single(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("refused the re-check of 1 item", StringComparison.Ordinal));
     }
@@ -1621,21 +1621,21 @@ public sealed class ReconcileWorkerTests : IDisposable
     public void AReCheckTheQueueRefusesIsMissedOnTheScheduleOfItsAccount()
     {
         var worker = Worker();
-        worker.Rechecks.Defer("rk1");
-        worker.RechecksFor(20).Defer("rk1");
+        worker.Rechecks.Owner.Defer("rk1");
+        worker.Rechecks.For(20).Defer("rk1");
         _time.Advance(RecheckSchedule.Delays[0]);
-        var due = worker.RechecksFor(20).TakeDue();
+        var due = worker.Rechecks.For(20).TakeDue();
         var size = ReconcileWorker.MaxRatingKeysPerRequest;
         for (var i = 0; i < ReconcileWorker.MaxQueuedScopedRequests; i++)
             Assert.Equal(EnqueueOutcome.Queued, worker.TryEnqueue(new TriggerRequest(Keys(i * size, size), true, "t")));
 
-        worker.EnqueueRecheck(due, 20);
+        worker.Rechecks.EnqueueRecheck(due, 20);
 
-        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.RechecksFor(20).NextDueAt);
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.For(20).NextDueAt);
         // The owner's check of the same key was not taken, so it is still the first one and still due.
-        Assert.Equal(_time.GetUtcNow(), worker.Rechecks.NextDueAt);
-        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
-        Assert.Equal(1, worker.Rechecks.Attempt("rk1"));
+        Assert.Equal(_time.GetUtcNow(), worker.Rechecks.Owner.NextDueAt);
+        Assert.Equal(["rk1"], worker.Rechecks.Owner.TakeDue());
+        Assert.Equal(1, worker.Rechecks.Owner.Attempt("rk1"));
         Assert.Single(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("refused the re-check of 1 item(s) for Plex account 20", StringComparison.Ordinal));
     }
 
@@ -1643,9 +1643,9 @@ public sealed class ReconcileWorkerTests : IDisposable
     public void AReCheckRunCarriesEachKeysAttemptAndOtherRunsCarryNone()
     {
         var worker = Worker();
-        worker.Rechecks.Defer("rk1");
+        worker.Rechecks.Owner.Defer("rk1");
         _time.Advance(RecheckSchedule.Delays[0]);
-        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
+        Assert.Equal(["rk1"], worker.Rechecks.Owner.TakeDue());
 
         var recheck = worker.ScopeFor(new TriggerRequest(["rk1"], true, RunSources.Recheck));
         Assert.Equal(new Dictionary<string, int> { ["rk1"] = 1 }, recheck.RecheckAttempts);
@@ -1664,13 +1664,13 @@ public sealed class ReconcileWorkerTests : IDisposable
         var worker = Worker();
         await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
         _time.Advance(RecheckSchedule.Delays[0]);
-        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
+        Assert.Equal(["rk1"], worker.Rechecks.Owner.TakeDue());
 
         _plex.Throw = new PlexException("boom");
         await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.Recheck), Ct);
 
-        Assert.True(worker.Rechecks.IsPending("rk1"));
-        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt);
+        Assert.True(worker.Rechecks.Owner.IsPending("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.Owner.NextDueAt);
     }
 
     [Theory]
@@ -1679,10 +1679,10 @@ public sealed class ReconcileWorkerTests : IDisposable
     public async Task AReCheckRunSkippedBeforeItStartsCountsAsAMissAndDoesNotStrandItsKey(string why)
     {
         var worker = Worker();
-        worker.Rechecks.Defer("rk1");
+        worker.Rechecks.Owner.Defer("rk1");
         _time.Advance(RecheckSchedule.Delays[0]);
-        Assert.Equal(["rk1"], worker.Rechecks.TakeDue());
-        Assert.Null(worker.Rechecks.NextDueAt); // taken: only its run's report-back can move it
+        Assert.Equal(["rk1"], worker.Rechecks.Owner.TakeDue());
+        Assert.Null(worker.Rechecks.Owner.NextDueAt); // taken: only its run's report-back can move it
         if (why == "missing")
             _h.Config.PlexToken = "";
         else
@@ -1691,8 +1691,8 @@ public sealed class ReconcileWorkerTests : IDisposable
         await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.Recheck), Ct);
 
         Assert.Equal(0, _h.Plex.Reads); // the run was skipped
-        Assert.True(worker.Rechecks.IsPending("rk1"));
-        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.NextDueAt);
+        Assert.True(worker.Rechecks.Owner.IsPending("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.Owner.NextDueAt);
     }
 
     [Fact]
@@ -1702,14 +1702,14 @@ public sealed class ReconcileWorkerTests : IDisposable
         Unplayed(2, "rk2");
         var worker = Worker();
         for (var i = 0; i < RecheckSchedule.MaxPending; i++)
-            worker.Rechecks.Defer($"k{i}");
+            worker.Rechecks.Owner.Defer($"k{i}");
 
         await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.PlexWebhook), Ct);
         await worker.RunOneAsync(new TriggerRequest(["rk2"], true, RunSources.PlexWebhook), Ct);
 
-        Assert.False(worker.Rechecks.IsPending("rk1"));
-        Assert.False(worker.Rechecks.IsPending("rk2"));
-        Assert.Equal(RecheckSchedule.MaxPending, worker.Rechecks.Count);
+        Assert.False(worker.Rechecks.Owner.IsPending("rk1"));
+        Assert.False(worker.Rechecks.Owner.IsPending("rk2"));
+        Assert.Equal(RecheckSchedule.MaxPending, worker.Rechecks.Owner.Count);
         Assert.Single(_log.Entries, e => e.Message.Contains("wait for a re-check", StringComparison.Ordinal));
     }
 
@@ -1725,7 +1725,7 @@ public sealed class ReconcileWorkerTests : IDisposable
         var worker = Worker();
         await worker.RunOneAsync(Webhook(account, "rk1"), Ct);
         _time.Advance(RecheckSchedule.Delays[0]);
-        Assert.Equal(["rk1"], worker.RechecksFor(account).TakeDue());
+        Assert.Equal(["rk1"], worker.Rechecks.For(account).TakeDue());
         return worker;
     }
 
@@ -1740,9 +1740,9 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         worker.Enqueue(Webhook(20, "rk1"));
         await RunsDone(worker, 1);
-        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.RechecksFor(20).NextDueAt);
-        Assert.Equal(0, worker.Rechecks.Count);
-        Assert.Same(worker.Rechecks, worker.RechecksFor(null));
+        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.Rechecks.For(20).NextDueAt);
+        Assert.Equal(0, worker.Rechecks.Owner.Count);
+        Assert.Same(worker.Rechecks.Owner, worker.Rechecks.For(null));
 
         _h.AddUserPlay("rk1", UserPlay);
         _time.Advance(RecheckSchedule.Delays[0]);
@@ -1750,7 +1750,7 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         Assert.Equal([RunSources.PlexWebhook, RunSources.Recheck], _runSources);
         Assert.Equal([(2, 1, Ts(UserPlay))], _h.Shoko.UserWrites);
-        Assert.Equal(0, worker.RechecksFor(20).Count);
+        Assert.Equal(0, worker.Rechecks.For(20).Count);
         await worker.StopAsync(Ct);
     }
 
@@ -1767,13 +1767,13 @@ public sealed class ReconcileWorkerTests : IDisposable
         for (var i = 0; i < RecheckSchedule.Delays.Count; i++)
         {
             at += RecheckSchedule.Delays[i];
-            Assert.Equal(at, worker.RechecksFor(20).NextDueAt);
+            Assert.Equal(at, worker.Rechecks.For(20).NextDueAt);
             _time.Advance(RecheckSchedule.Delays[i]);
             await RunsDone(worker, i + 2);
             Assert.Equal(at, worker.LastRunAt);
         }
 
-        Assert.Equal(0, worker.RechecksFor(20).Count);
+        Assert.Equal(0, worker.Rechecks.For(20).Count);
         var row = Assert.Single(Rows(worker.LastRun!), r => r["reason"] == Reasons.RecheckGaveUp);
         Assert.Equal(("rk1", "partner"), (row["rating_key"], row["user"]));
         Assert.Single(_log.Entries, e => e.Message.Contains("gave up: item rk1 for Plex account 20", StringComparison.Ordinal));
@@ -1791,17 +1791,17 @@ public sealed class ReconcileWorkerTests : IDisposable
         var worker = Worker();
         await worker.RunOneAsync(Webhook(null, "rk1"), Ct);
         await worker.RunOneAsync(Webhook(20, "rk1"), Ct);
-        Assert.Equal((1, 1), (worker.Rechecks.Count, worker.RechecksFor(20).Count));
+        Assert.Equal((1, 1), (worker.Rechecks.Owner.Count, worker.Rechecks.For(20).Count));
 
         _h.AddUserPlay("rk1", UserPlay);
         await worker.RunOneAsync(Webhook(20, "rk1"), Ct);
-        Assert.Equal((1, 0), (worker.Rechecks.Count, worker.RechecksFor(20).Count));
+        Assert.Equal((1, 0), (worker.Rechecks.Owner.Count, worker.Rechecks.For(20).Count));
 
         _h.Plex.AccountHistory.Clear();
         await worker.RunOneAsync(Webhook(20, "rk1"), Ct);
         PlexRecordsThePlay("rk1");
         await worker.RunOneAsync(Webhook(null, "rk1"), Ct);
-        Assert.Equal((0, 1), (worker.Rechecks.Count, worker.RechecksFor(20).Count));
+        Assert.Equal((0, 1), (worker.Rechecks.Owner.Count, worker.Rechecks.For(20).Count));
     }
 
     [Fact]
@@ -1813,14 +1813,14 @@ public sealed class ReconcileWorkerTests : IDisposable
         worker.Enqueue(Webhook(null, "rk1"));
         worker.Enqueue(Webhook(20, "rk1"));
         await RunsDone(worker, 2);
-        Assert.Equal((1, 1), (worker.Rechecks.Count, worker.RechecksFor(20).Count));
+        Assert.Equal((1, 1), (worker.Rechecks.Owner.Count, worker.Rechecks.For(20).Count));
 
         _time.Advance(RecheckSchedule.Delays[0]);
         await RunsDone(worker, 4);
 
-        Assert.Equal((1, 1), (worker.Rechecks.Attempt("rk1"), worker.RechecksFor(20).Attempt("rk1")));
+        Assert.Equal((1, 1), (worker.Rechecks.Owner.Attempt("rk1"), worker.Rechecks.For(20).Attempt("rk1")));
         var next = _time.GetUtcNow() + RecheckSchedule.Delays[1];
-        Assert.Equal((next, next), (worker.Rechecks.NextDueAt, worker.RechecksFor(20).NextDueAt));
+        Assert.Equal((next, next), (worker.Rechecks.Owner.NextDueAt, worker.Rechecks.For(20).NextDueAt));
         await worker.StopAsync(Ct);
     }
 
@@ -1839,11 +1839,11 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         _time.Advance(TimeSpan.FromSeconds(60)); // account 20 is due, account 30 is not
         await RunsDone(worker, 3);
-        Assert.Equal((1, 0), (worker.RechecksFor(20).Attempt("rk1"), worker.RechecksFor(30).Attempt("rk1")));
+        Assert.Equal((1, 0), (worker.Rechecks.For(20).Attempt("rk1"), worker.Rechecks.For(30).Attempt("rk1")));
 
         _time.Advance(TimeSpan.FromSeconds(30));
         await RunsDone(worker, 4);
-        Assert.Equal((1, 1), (worker.RechecksFor(20).Attempt("rk1"), worker.RechecksFor(30).Attempt("rk1")));
+        Assert.Equal((1, 1), (worker.Rechecks.For(20).Attempt("rk1"), worker.Rechecks.For(30).Attempt("rk1")));
         await worker.StopAsync(Ct);
     }
 
@@ -1868,9 +1868,9 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         await worker.RunOneAsync(RecheckOf(20), Ct);
 
-        Assert.Equal(1, worker.RechecksFor(20).Attempt("rk1"));
-        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.RechecksFor(20).NextDueAt);
-        Assert.Equal(0, worker.Rechecks.Count);
+        Assert.Equal(1, worker.Rechecks.For(20).Attempt("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.For(20).NextDueAt);
+        Assert.Equal(0, worker.Rechecks.Owner.Count);
     }
 
     [Fact]
@@ -1884,8 +1884,8 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.RunOneAsync(RecheckOf(20), stopped.Token));
 
-        Assert.Equal(1, worker.RechecksFor(20).Attempt("rk1"));
-        Assert.Null(worker.RechecksFor(20).NextDueAt);
+        Assert.Equal(1, worker.Rechecks.For(20).Attempt("rk1"));
+        Assert.Null(worker.Rechecks.For(20).NextDueAt);
     }
 
     [Fact]
@@ -1898,7 +1898,7 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         await worker.RunOneAsync(Webhook(20, "rk1"), Ct);
 
-        Assert.Equal((0, 0), (worker.Rechecks.Count, worker.RechecksFor(20).Count));
+        Assert.Equal((0, 0), (worker.Rechecks.Owner.Count, worker.Rechecks.For(20).Count));
     }
 
     [Fact]
@@ -1917,14 +1917,14 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         await worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
 
-        Assert.Equal(["rk1", "rk2"], worker.RechecksFor(20).PendingKeys().Order());
-        Assert.Equal(["rk2"], worker.RechecksFor(30).PendingKeys());
-        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.RechecksFor(20).NextDueAt);
+        Assert.Equal(["rk1", "rk2"], worker.Rechecks.For(20).PendingKeys().Order());
+        Assert.Equal(["rk2"], worker.Rechecks.For(30).PendingKeys());
+        Assert.Equal(Start + RecheckSchedule.Delays[0], worker.Rechecks.For(20).NextDueAt);
 
         _h.Plex.FailForAccount.Clear();
         await worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
 
-        Assert.Equal(["rk2"], worker.RechecksFor(20).PendingKeys());
+        Assert.Equal(["rk2"], worker.Rechecks.For(20).PendingKeys());
         Assert.Contains((2, 1, Ts(UserPlay)), _h.Shoko.UserWrites);
     }
 
@@ -1959,19 +1959,19 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         await worker.RunOneAsync(source == RunSources.Recheck ? RecheckOf(20) : new TriggerRequest(null, true, source), Ct);
 
-        Assert.Equal(0, worker.RechecksFor(20).Count);
-        Assert.Null(worker.RechecksFor(20).NextDueAt);
+        Assert.Equal(0, worker.Rechecks.For(20).Count);
+        Assert.Null(worker.Rechecks.For(20).NextDueAt);
     }
 
     [Fact]
     public void AMappedAccountsReCheckCarriesItsOwnAttemptsAndAccount()
     {
         var worker = Worker();
-        worker.Rechecks.Defer("rk1");
-        worker.RechecksFor(20).Defer("rk1");
+        worker.Rechecks.Owner.Defer("rk1");
+        worker.Rechecks.For(20).Defer("rk1");
         _time.Advance(RecheckSchedule.Delays[0]);
 
-        worker.EnqueueRecheck(worker.RechecksFor(20).TakeDue(), 20);
+        worker.Rechecks.EnqueueRecheck(worker.Rechecks.For(20).TakeDue(), 20);
 
         var request = Dequeue(worker);
         Assert.Equal((RunSources.Recheck, 20L), (request.Source, request.PlexAccountId));
@@ -1990,8 +1990,8 @@ public sealed class ReconcileWorkerTests : IDisposable
         var worker = Worker();
         for (var i = 0; i < RecheckSchedule.MaxPending; i++)
         {
-            worker.Rechecks.Defer($"k{i}");
-            worker.RechecksFor(20).Defer($"k{i}");
+            worker.Rechecks.Owner.Defer($"k{i}");
+            worker.Rechecks.For(20).Defer($"k{i}");
         }
 
         for (var i = 0; i < 2; i++)
