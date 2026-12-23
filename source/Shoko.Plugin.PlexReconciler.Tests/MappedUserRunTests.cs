@@ -446,6 +446,28 @@ public sealed class MappedUserRunTests : IDisposable
     }
 
     [Fact]
+    public async Task TheReportShowsTheIdWhereANameDoesNotSayWhoseRowItIs()
+    {
+        _h.NewWatch(play: OwnerPlay);
+        (long Account, string? Name, string Cell)[] accounts =
+        [
+            (20, "=sam", "'=sam (id 20)"), (30, "=sam", "'=sam (id 30)"), (40, "OWNER", "OWNER (id 40)"),
+            (50, " owner ", "owner (id 50)"), (60, " ", "Plex account 60"), (70, null, "Plex account 70"),
+            (80, "kid", "kid"), (90, "=max", "'=max"),
+        ];
+        foreach (var (account, name, _) in accounts)
+        {
+            _h.MapUser(account, name!, (int)account);
+            _h.AddUserPlay("rk1", PartnerPlay, account);
+        }
+
+        var result = await _h.Run();
+
+        Assert.Equal([.. accounts.Select(a => a.Cell).Prepend("")], RunnerHarness.Rows(result).Select(r => r["user"]));
+        Assert.DoesNotContain(_h.Log.Entries, e => e.Message.Contains("sam") || e.Message.Contains("OWNER"));
+    }
+
+    [Fact]
     public async Task ChangingTheOwnerToAPairedUserLeavesThePairOut()
     {
         Unplayed(1);
@@ -642,5 +664,102 @@ public sealed class MappedUserRunTests : IDisposable
 
         Assert.Single(_h.Shoko.UserWrites);
         Assert.Equal(["rk1"], result.UnplayedRequested);
+    }
+
+    // ---- not played yet, per account -------------------------------------------------------------------------
+
+    private static RunScope For(long? account, int? attempt = null) => new(
+        RatingKeys: new HashSet<string> { "rk1" },
+        RecheckAttempts: attempt is { } n ? new Dictionary<string, int> { ["rk1"] = n } : null,
+        PlexAccountId: account);
+
+    [Theory]
+    [InlineData(null, "plex_webhook", "deferred_not_played_yet", "attempt 1/3")]
+    [InlineData(1, "recheck", "deferred_not_played_yet", "attempt 2/3")]
+    [InlineData(3, "recheck", "recheck_gave_up", "after 3 re-checks")]
+    public async Task AnItemOnlyTheOwnerPlayedIsDeferredForTheNamedAccount(int? attempt, string source, string reason, string detail)
+    {
+        _h.NewWatch(play: OwnerPlay);
+        _h.MapUser();
+        MapKid();
+
+        var result = await _h.Run(scope: For(20, attempt), source: source);
+
+        Assert.Empty(result.UnplayedRequested);
+        Assert.Equal(["rk1"], Assert.Single(result.UserUnplayed, u => u.Key == 20).Value);
+        Assert.Single(result.UserUnplayed); // the kid was not asked about
+        var row = Assert.Single(RunnerHarness.Rows(result), r => r["status"] == "reported");
+        Assert.Equal((reason, detail, "rk1", "partner"), (row["reason"], row["detail"], row["rating_key"], row["user"]));
+        Assert.Single(_h.Shoko.Writes); // the run still plans the owner
+        AssertNoNameIsLogged();
+    }
+
+    [Fact]
+    public async Task AnItemOnlyTheNamedAccountPlayedIsNotDeferred()
+    {
+        Unplayed(1);
+        _h.MapUser();
+        _h.AddUserPlay("rk1", PartnerPlay);
+
+        var result = await _h.Run(scope: For(20), source: RunSources.PlexWebhook);
+
+        Assert.Empty(result.UnplayedRequested);
+        Assert.Empty(result.UserUnplayed);
+        Assert.Equal([("R2", "applied", "new_watch", "")], Rows(result));
+    }
+
+    [Theory]
+    [InlineData("no such pair")]
+    [InlineData("left out")]
+    public async Task AnAccountTheRunDidNotPlanHasNoDeferralRow(string why)
+    {
+        Unplayed(1);
+        if (why == "left out")
+        {
+            _h.MapUser();
+            _h.Plex.FailForAccount.Add(20);
+        }
+
+        var result = await _h.Run(scope: For(20), source: RunSources.PlexWebhook);
+
+        Assert.Empty(result.UnplayedRequested);
+        Assert.Empty(result.UserUnplayed);
+        Assert.DoesNotContain(Rows(result), r => r.Reason == "deferred_not_played_yet");
+    }
+
+    [Fact]
+    public async Task ARequestWithoutAnAccountIsAboutTheOwnerOnly()
+    {
+        Unplayed(1);
+        _h.MapUser();
+
+        var result = await _h.Run(scope: For(null), source: RunSources.PlexWebhook);
+
+        Assert.Equal(["rk1"], result.UnplayedRequested);
+        Assert.Empty(result.UserUnplayed);
+        Assert.Equal("", Assert.Single(RunnerHarness.Rows(result))["user"]);
+    }
+
+    [Fact]
+    public async Task AFullRunTellsEachAccountsWaitingKeysItStillFindsUnplayed()
+    {
+        Unplayed(1);
+        Unplayed(2);
+        _h.MapUser();
+        MapKid();
+        _h.AddUserPlay("rk1", PartnerPlay);
+        IReadOnlySet<string> both = new HashSet<string> { "rk1", "rk2", "missing" };
+        var scope = RunScope.Full with
+        {
+            UserPendingRechecks = new Dictionary<long, IReadOnlySet<string>> { [20] = both, [30] = both, [40] = both },
+        };
+
+        var result = await _h.Run(scope: scope, source: RunSources.Poll);
+
+        Assert.Empty(result.UnplayedRequested);
+        Assert.Equal([20L, 30L], result.UserUnplayed.Keys.Order());
+        Assert.Equal(["rk2"], result.UserUnplayed[20]);
+        Assert.Equal(["rk1", "rk2"], result.UserUnplayed[30]);
+        Assert.Equal([("R2", "applied", "new_watch", "")], Rows(result)); // a full run reports no deferral
     }
 }

@@ -1,6 +1,6 @@
 # Multi-user mapping: other Plex users to their own Shoko users
 
-Status: approved on 2026-12-22. Not implemented yet.
+Status: approved on 2026-12-22 and implemented. The live checks before a release are open (see "To check on a live server").
 
 ## Intent
 
@@ -159,6 +159,27 @@ kid                  [ not synced v ]   -
   pairing writes the person's past plays too, so do a dry run first.
 - **D-2** SPEC: the user model, ledger columns and new reasons.
 
+## Added while building
+
+- A save from an out-of-date Users page is refused and changes nothing: when a pair the page showed is stored
+  differently by then, the admin has to open the page again and repeat the change. An account whose choice is already
+  what is stored does not count, so the same form can be sent twice.
+- A mapped user's R3 actions of one run are written oldest play first. Shoko gives an episode the date of the file that
+  was written last, so the newest play has to come last.
+- For P-2, a date on Shoko's episode record counts as a watch even when the record's play count is 0.
+- Saving checks every pair, not only the changed ones. A pair whose Shoko user is gone, or is now the owner's or
+  Shoko's AniDB user, must be changed or set to "not synced" before anything else on the page can be saved.
+- The Tautulli data on Status always shows `account_id`, also without pairs. An existing setup without it keeps
+  working, but another person's play is then not re-checked for them.
+- A history row that names another account, or none that can be read, fails that user's read (P-6), so that nobody's
+  plays are saved for somebody else. Such a row does not make an account count as having a play on the Users page (U-1).
+- For U-4 and U-5, the account id stands with the name, as in `sam (id 20)`, when another paired account has the same
+  name or the account is called "owner" (in any case). An account without a name is shown as `Plex account 20`. Reports,
+  the Ledger page and Status use this one rule. An account whose real name is such a label, for example one called
+  `sam (id 20)`, can still read like another.
+- The search on a run's page finds the owner's rows by "owner", the word the page shows for them.
+- The wire value of the new ledger kind is `set_user_file_watched`, and the page is `/pxar/users`.
+
 ## Left to the builder
 
 Type and method names, how the user is carried on actions and requests, the wire value of the new kind, and the page's
@@ -166,7 +187,7 @@ route, within the existing patterns.
 
 ## To check on a live server
 
-Before any code is written, because the whole approach rests on it:
+Checked before any code was written, because the whole approach rests on it:
 
 1. `accountID` returns another user's plays with the owner token. Passed for a managed account and for one that is not
    managed (see Findings).
@@ -177,10 +198,32 @@ goes back for a new choice of approach.
 
 Before release:
 
-3. The ids match the webhook's `Account.id` and Tautulli's `{user_id}`. A mismatch writes nothing wrong: the play is
-   picked up by the next run instead of by a re-check.
+3. The ids match the webhook's `Account.id`. Open: not verified yet.
+4. The ids match Tautulli's `{user_id}`. Open: not verified yet.
+5. A dry run lists another person's plays under their name, an apply run writes them to their Shoko user, and AniDB
+   does not change. Open: not verified yet.
+
+If 3 or 4 fails, nothing wrong is written: the play is not re-checked for that person and is picked up by a later run.
 
 ## Known limitations
 
 - Plays removed from Plex's history cannot be synced.
 - If the MyList cannot be read, the whole run stops, mapped users included, as today.
+- When two Shoko videos have the same AniDB file id and one of them is watched, a play of the other is skipped without
+  a report row, as for the owner.
+- When the episodes of a manually linked file are already watched through another file, a play of the manually linked
+  file is skipped without a report row, as for the owner.
+- If the Plex address changes while a run is reading, a mapped user can get watches based on two servers. The owner's
+  reads have the same window.
+- A mapped account's re-check can wait a few minutes behind the owner's check when Plex is slow. It is not lost.
+- The owner's R3 actions of one episode in one run are still written in rating-key order, so the owner's episode date in
+  Shoko can end at an older play. This feature does not change that (P-7).
+- When a mapped user marks an episode as unwatched in Shoko, Shoko keeps the play count, which leaves a watch without a
+  date. A later Plex play of the same file then writes nothing and gives no report row. A later play of another file of
+  the episode is not written either (P-3) and gives a `no_playback` row.
+- When a mapped user watches another file of an episode in Shoko after a run has read that person's watches, an older
+  Plex play written by that run can replace the episode's date in Shoko. The window starts at that read, not at the
+  first write. The dates of the files stay right.
+- When a mapped Shoko user is made Shoko's AniDB user later, the plugin leaves the pair out, but Shoko's own MyList sync
+  can send that person's stored watches to AniDB. It can also clear them in Shoko where the MyList has the file as
+  unwatched (Shoko 6.0.1, `MylistSyncDecisions.cs:82`; `ReadUnwatched` is on by default).

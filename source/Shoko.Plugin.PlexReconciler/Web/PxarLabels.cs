@@ -63,7 +63,7 @@ public static class PxarLabels
         [Reasons.NoDate] = new("No watch date in Plex", "Plex shows the item as played but has no date for it."),
         [Reasons.UnknownFileAge] = new("File import date unknown", "Shoko does not know when it imported the file, so a Plex date cannot be tied to it."),
         [Reasons.PredatesFile] = new("Watched before the file existed", "The Plex watch date is older than the file in Shoko, so it was a watch of another file."),
-        [Reasons.StaleSnapshot] = new("MyList stale or empty", "The watch date is held back until the MyList is available. Run 'Sync MyList' in Shoko."),
+        [Reasons.StaleSnapshot] = new("MyList stale or empty", "The Plex owner's watch date is held back until the MyList is available. Run 'Sync MyList' in Shoko."),
         [Reasons.IgnorePolicy] = new("Re-watch ignored by setting", "The Re-watch rule in the Rules panel on the Status page is Ignore."),
         [Reasons.NoPlayback] = new("No play in Plex history", "Plex history has no play of this release."),
         [Reasons.MultiplePrerequisites] = new("Waiting for earlier writes", "Several other writes have to be made first. A later run decides."),

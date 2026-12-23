@@ -107,6 +107,12 @@ public sealed record StatusView
     /// <summary><c>null</c>: the first admin user.</summary>
     public required int? ShokoUserId { get; init; }
 
+    /// <summary>How many Plex accounts are paired with a Shoko user, besides the owner.</summary>
+    public int MappedUsers { get; init; }
+
+    /// <summary>The paired accounts the last run left out: the account name (untrusted) and the reason's wire value.</summary>
+    public IReadOnlyList<(string Name, string Reason)> LeftOutUsers { get; init; } = [];
+
     /// <summary>Scheme and host of this request, for the addresses to paste into Plex and Tautulli.</summary>
     public required string BaseUrl { get; init; }
 
@@ -168,8 +174,12 @@ public sealed record RunFilters(string Rule, string Status, string Reason, strin
         (Rule.Length == 0 || Wire.CurrentRuleName(row.Value("rule")) == Wire.CurrentRuleName(Rule))
         && (Status.Length == 0 || row.Value("status") == Status)
         && (Reason.Length == 0 || row.Value("reason") == Reason)
-        && (Search.Length == 0 || Enumerable.Range(0, ReportWriter.Columns.Count)
-            .Any(i => row.Value(i).Contains(Search, StringComparison.OrdinalIgnoreCase)));
+        && (Search.Length == 0 || ReportWriter.Columns
+            .Any(column => Searched(row, column).Contains(Search, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>The stored value, except that a row of the Plex owner is found by the name the page shows for it.</summary>
+    private static string Searched(ReportRow row, string column) =>
+        column == "user" ? PxarHtmlRenderer.UserName(row.Value(column)) : row.Value(column);
 }
 
 /// <summary>One page of a list: the only place the page count and offset are worked out.</summary>

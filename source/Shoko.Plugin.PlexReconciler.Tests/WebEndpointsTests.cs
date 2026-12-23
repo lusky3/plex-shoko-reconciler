@@ -554,6 +554,36 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         Assert.Null(Dequeued());
     }
 
+    // \uD800 alone is half a character: valid JSON syntax, but not text. A name that holds one is only read when the
+    // search for another name reaches it.
+    [Theory]
+    [InlineData("""{"event":"\uD800"}""")]
+    [InlineData("""{"event":"media.scrobble","Metadata":{"ratingKey":"\uD800","librarySectionID":4}}""")]
+    [InlineData("""{"event":"media.scrobble","Metadata":{"ratingKey":"555","librarySectionID":"\uD800"}}""")]
+    [InlineData("""{"\uD800 a long name":1}""")]
+    [InlineData("""{"event":"media.scrobble","Metadata":{"ratingKey":"555","librarySectionID":4},"\uD800 a long name":1}""")]
+    [InlineData("""{"\uD800 a long name":1,"event":"media.scrobble"}""")]
+    [InlineData("""{"event":"media.scrobble","Metadata":{"ratingKey":"555","librarySectionID":4,"\uD800 a long name":1}}""")]
+    [InlineData("""{"event":"media.scrobble","Metadata":{"\uD800 a long name":1,"ratingKey":"555"}}""")]
+    public async Task APayloadWithTextThatIsNotValidIsRejected(string payload)
+    {
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload));
+
+        await AssertError(response, HttpStatusCode.BadRequest, "payload_invalid");
+        Assert.Null(Dequeued());
+    }
+
+    [Theory]
+    [InlineData("""{"\uD800 a long name":1,"event":"media.scrobble","Metadata":{"ratingKey":"555","librarySectionID":4}}""")]
+    [InlineData("""{"event":"media.scrobble","Metadata":{"\uD800 a long name":1,"ratingKey":"555","librarySectionID":4}}""")]
+    public async Task AScrobbleWhoseWantedNamesAreFoundBeforeTheBadOneCounts(string payload)
+    {
+        var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form(payload));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(["555"], Dequeued()!.RatingKeys);
+    }
+
     [Fact]
     public async Task MissingPayloadFieldAndNonFormBodiesAreRejected()
     {
@@ -580,6 +610,164 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     // ---- Tautulli trigger ----
 
     private static StringContent JsonBody(string json) => new(json, Encoding.UTF8, "application/json");
+
+    // ---- the Plex account a webhook or trigger names (T-1, T-2) ----
+
+    private void PairPartner() => _rules.UserMappings = [null!, new UserMapping(20, "partner", 2)];
+
+    private Task<HttpResponseMessage> SendScrobbleBy(string? accountJson) => Send(
+        HttpMethod.Post, $"/pxar/webhook/plex?token={Token}",
+        content: Form(
+            "{\"event\":\"media.scrobble\"," + (accountJson is null ? "" : "\"Account\":" + accountJson + ",")
+            + "\"Metadata\":{\"ratingKey\":\"555\",\"librarySectionID\":4}}"));
+
+    [Theory]
+    [InlineData("""{"id":20,"title":"partner"}""", 20L)]
+    [InlineData("""{"id":"20"}""", 20L)]
+    [InlineData("""{"id":1}""", null)]
+    [InlineData("""{"id":99}""", null)]
+    [InlineData("""{"id":0}""", null)]
+    [InlineData(null, null)]
+    [InlineData("""{"id":"abc"}""", null)]
+    [InlineData("""{"id":"\uD800"}""", null)]
+    [InlineData("""{"id":20,"\uD800 a long name":1}""", null)]
+    [InlineData("""{"\uD800 a long name":1,"id":20}""", 20L)] // the id is found before the bad name is read
+    [InlineData("""{"\uD800 a long name":1}""", null)]
+    [InlineData("""{"id":-20}""", null)]
+    [InlineData("""{"id":20.5}""", null)]
+    [InlineData("""{"id":123456789012345678901234567890}""", null)]
+    [InlineData("""{"id":"99999999999999999999"}""", null)]
+    [InlineData("""{"id":true}""", null)]
+    [InlineData("""{"id":[20]}""", null)]
+    [InlineData("""{"id":null}""", null)]
+    [InlineData("{}", null)]
+    [InlineData("\"20\"", null)]
+    [InlineData("[20]", null)]
+    [InlineData("20", null)]
+    [InlineData("null", null)]
+    public async Task AScrobbleSelectsItsAccountOnlyWhenThatAccountIsPaired(string? accountJson, long? expected)
+    {
+        PairPartner();
+
+        var response = await SendScrobbleBy(accountJson);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.True((await Json(response)).GetProperty("queued").GetBoolean());
+        var queued = Dequeued()!;
+        Assert.Equal(["555"], queued.RatingKeys);
+        Assert.Equal(expected, queued.PlexAccountId);
+    }
+
+    [Fact]
+    public async Task AScrobbleWhileThePairListIsMissingNamesNoAccount()
+    {
+        _rules.UserMappings = null!;
+
+        var response = await SendScrobbleBy("""{"id":20}""");
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Null(Dequeued()!.PlexAccountId);
+    }
+
+    [Theory]
+    [InlineData("account_id=20", null, 20L)]
+    [InlineData("account_id=%2020%20", null, 20L)]
+    [InlineData("account_id=20&account_id=20", null, 20L)]
+    [InlineData("account_id=20&account_id=", null, 20L)]
+    [InlineData("", """{"account_id":20}""", 20L)]
+    [InlineData("", """{"account_id":"20"}""", 20L)]
+    [InlineData("account_id=20", """{"account_id":"20"}""", 20L)]
+    [InlineData("account_id=99", null, null)]
+    [InlineData("account_id=1", null, null)]
+    [InlineData("account_id=0", null, null)]
+    [InlineData("account_id=", null, null)]
+    [InlineData("account_id=%20", null, null)]
+    [InlineData("", """{"account_id":""}""", null)]
+    [InlineData("", """{"account_id":null}""", null)]
+    [InlineData("account_id=", """{"account_id":20}""", 20L)]
+    public async Task ATriggerSelectsAnAccountOnlyWhenItIsPaired(string query, string? body, long? expected)
+    {
+        PairPartner();
+
+        var response = await Send(
+            HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=5&{query}",
+            content: body is null ? null : JsonBody(body));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var queued = Dequeued()!;
+        Assert.Equal(["5"], queued.RatingKeys);
+        Assert.Equal(expected, queued.PlexAccountId);
+    }
+
+    [Theory]
+    [InlineData("account_id=abc", null)]
+    [InlineData("account_id=-1", null)]
+    [InlineData("account_id=1.5", null)]
+    [InlineData("account_id=99999999999999999999", null)]
+    [InlineData("account_id=20&account_id=30", null)]
+    [InlineData("account_id=20", """{"account_id":30}""")]
+    [InlineData("", """{"account_id":"abc"}""")]
+    [InlineData("", """{"account_id":-1}""")]
+    [InlineData("", """{"account_id":1.5}""")]
+    [InlineData("", """{"account_id":true}""")]
+    [InlineData("", """{"account_id":[20]}""")]
+    [InlineData("", """{"account_id":{"id":20}}""")]
+    [InlineData("", """{"account_id":"\uD800"}""")]
+    public async Task ATriggerAccountThatIsNotOneNumberIsRefusedAndNothingIsQueued(string query, string? body)
+    {
+        PairPartner();
+
+        var response = await Send(
+            HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=5&{query}",
+            content: body is null ? null : JsonBody(body));
+
+        await AssertError(response, HttpStatusCode.BadRequest, "invalid_account_id");
+        Assert.Null(Dequeued());
+    }
+
+    [Fact]
+    public async Task ATriggerWithAnAccountAndNoRatingKeyQueuesAnOrdinaryFullRun()
+    {
+        PairPartner();
+
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=&account_id=20");
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal("full", (await Json(response)).GetProperty("scope").GetString());
+        var queued = Dequeued()!;
+        Assert.Null(queued.RatingKeys);
+        Assert.Null(queued.PlexAccountId);
+    }
+
+    [Theory]
+    [InlineData("rating_key=5", 1)]
+    [InlineData("rating_key=5&account_id=", 1)]
+    [InlineData("rating_key=5&account_id=20", 2)]
+    public async Task ATriggerReadsTheSettingsAgainOnlyWhenItNamesAnAccount(string query, int expected)
+    {
+        var reads = 0;
+        _settings.OnRead = () => reads++;
+
+        await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}&{query}");
+
+        Assert.Equal(expected, reads);
+    }
+
+    [Fact]
+    public async Task ATriggerThatNamesAnAccountAnswers503WhenTheRulesCannotBeLoaded()
+    {
+        var reads = 0;
+        _settings.OnRead = () =>
+        {
+            if (++reads > 1)
+                _settings.Throw = new InvalidOperationException("stored configuration is invalid");
+        };
+
+        var response = await Send(HttpMethod.Post, $"/pxar/trigger?token={Token}&rating_key=5&account_id=20");
+
+        await AssertError(response, HttpStatusCode.ServiceUnavailable, "settings_unavailable");
+        Assert.Null(Dequeued());
+    }
 
     [Fact]
     public async Task TriggerWithRepeatedQueryKeysIsScoped()
@@ -640,6 +828,12 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     [Theory]
     [InlineData("not json", "invalid_json")]
     [InlineData("{\"rating_key\":", "invalid_json")]
+    [InlineData("""{"rating_key":"\uD800"}""", "invalid_json")]
+    [InlineData("""{"rating_keys":["5","\uD800"]}""", "invalid_json")]
+    [InlineData("""{"rating_key":"5","\uD800 a long name":1}""", "invalid_json")]
+    [InlineData("""{"\uD800 a long name":1,"rating_key":"5"}""", "invalid_json")]
+    [InlineData("""{"\uD800 a long name":1,"rating_key":"5","rating_keys":["6"]}""", "invalid_json")]
+    [InlineData("""{"rating_key":"5","rating_keys":["6"],"account_id":20,"\uD800 a long name":1}""", "invalid_json")]
     [InlineData("[1]", "invalid_body")]
     [InlineData("\"5\"", "invalid_body")]
     [InlineData("""{"rating_key":"12abc"}""", "invalid_rating_key")]

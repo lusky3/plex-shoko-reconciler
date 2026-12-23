@@ -106,7 +106,10 @@ public sealed class ReconcileRunner(
             plex, snapshots, watches, genericSync, _resyncs, ledger, logger, runId, apply, WriteBudget(config, limit),
             snapshot.Index.FileState, ct, HoldBackReason(written), plexServerChanged);
         var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
-        outcomes.AddRange(DeferralRows(RecheckSchedule.RoleOf(apply, scope, source), scope, unplayed, titles));
+        var userUnplayed = UserUnplayed(mapped.Planned, scope, titles);
+        var asked = mapped.Planned.FirstOrDefault(plan => plan.User.PlexAccountId == scope.PlexAccountId)?.User;
+        var deferred = asked is null ? unplayed : userUnplayed.GetValueOrDefault(asked.PlexAccountId, []);
+        outcomes.AddRange(DeferralRows(RecheckSchedule.RoleOf(apply, scope, source), scope, deferred, titles, asked));
         outcomes.AddRange(mapped.ReportRows());
         List<ReconcileAction> ordered =
             [.. ExecutionOrder(actions, scope), .. mapped.Planned.SelectMany(user => ExecutionOrder(user.Listed, scope))];
@@ -134,6 +137,7 @@ public sealed class ReconcileRunner(
         {
             UnreadableLedgerRows = written.UnreadableRows,
             UnplayedRequested = unplayed,
+            UserUnplayed = userUnplayed,
             LeftOutUsers = mapped.LeftOut,
         };
     }
@@ -229,7 +233,8 @@ public sealed class ReconcileRunner(
         var byKey = new Dictionary<string, PlexItem>(StringComparer.Ordinal);
         foreach (var item in items)
             byKey.TryAdd(item.RatingKey, item);
-        var unplayed = UnplayedRequested(scope.RatingKeys ?? scope.PendingRechecks, items, history, listed);
+        var requested = scope.PlexAccountId is null ? scope.RatingKeys ?? scope.PendingRechecks : null;
+        var unplayed = UnplayedRequested(requested, items, history, listed);
         var mapped = await _mappedUsers.PlanAsync(rules, items, matcher, scope, ct).ConfigureAwait(false);
         return (listed, unplayed, byKey, mapped);
     }
@@ -239,8 +244,9 @@ public sealed class ReconcileRunner(
     /// nothing yet is not an empty report. The attempt is the first run (1/3) or the re-check number plus one; the
     /// third re-check gives up. A re-check key that no longer waits has no attempt number and gets no row. Never a write.
     /// </summary>
+    /// <param name="user">The mapped user who has not played the keys; <c>null</c> for the owner.</param>
     private static IEnumerable<Outcome> DeferralRows(
-        RecheckRole role, RunScope scope, IReadOnlyList<string> unplayed, IReadOnlyDictionary<string, PlexItem> items)
+        RecheckRole role, RunScope scope, IReadOnlyList<string> unplayed, IReadOnlyDictionary<string, PlexItem> items, SyncUser? user)
     {
         if (role == RecheckRole.None)
             yield break;
@@ -265,7 +271,8 @@ public sealed class ReconcileRunner(
                 null,
                 last ? Reasons.RecheckGaveUp : Reasons.DeferredNotPlayedYet,
                 Title: item.Title,
-                Path: item.Paths.FirstOrDefault());
+                Path: item.Paths.FirstOrDefault(),
+                User: user);
             yield return new Outcome(
                 action,
                 Status.Reported,
@@ -273,6 +280,27 @@ public sealed class ReconcileRunner(
                     ? FormattableString.Invariant($"after {RecheckSchedule.Delays.Count} re-checks")
                     : FormattableString.Invariant($"attempt {attempt}/{RecheckSchedule.Delays.Count}"));
         }
+    }
+
+    /// <summary>
+    /// The keys the scope asks about for each planned mapped user that this user's account has not played
+    /// (<see cref="RunResult.UserUnplayed"/>). Plex's view count is the owner's, so only the account's own history counts.
+    /// </summary>
+    private static Dictionary<long, IReadOnlyList<string>> UserUnplayed(
+        IReadOnlyList<UserPlan> planned, RunScope scope, IReadOnlyDictionary<string, PlexItem> items)
+    {
+        var result = new Dictionary<long, IReadOnlyList<string>>();
+        foreach (var plan in planned)
+        {
+            var account = plan.User.PlexAccountId;
+            var requested = scope.PlexAccountId == account ? scope.RatingKeys : scope.UserPendingRechecks?.GetValueOrDefault(account);
+            if (requested is null)
+                continue;
+            var known = requested.Where(items.ContainsKey).Select(key => items[key] with { ViewCount = 0 }).ToList();
+            if (UnplayedRequested(requested, known, plan.History, plan.Listed) is { Count: > 0 } unplayed)
+                result[account] = unplayed;
+        }
+        return result;
     }
 
     /// <summary>

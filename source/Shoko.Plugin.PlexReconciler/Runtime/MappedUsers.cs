@@ -60,6 +60,7 @@ internal sealed class MappedUsers(IPlexClient plex, IShokoUserReader users, ILog
         var pairs = rules.UserMappings?.Where(pair => pair is not null).ToList() ?? [];
         if (pairs.Count == 0)
             return MappedUsersPlan.Empty;
+        var synced = UserMapping.ToUsers(pairs);
 
         ShokoUserList known;
         try
@@ -71,14 +72,13 @@ internal sealed class MappedUsers(IPlexClient plex, IShokoUserReader users, ILog
         {
             // Only the run's own stop ends the run; a call that timed out is a failed read like any other.
             ct.ThrowIfCancellationRequested();
-            return new MappedUsersPlan([], pairs.Select(pair => ReadFailed(pair.ToUser(), ex)).ToList());
+            return new MappedUsersPlan([], synced.Select(user => ReadFailed(user, ex)).ToList());
         }
 
         var planned = new List<UserPlan>();
         var leftOut = new List<LeftOutUser>();
-        foreach (var pair in pairs)
+        foreach (var (pair, user) in pairs.Zip(synced))
         {
-            var user = pair.ToUser();
             if (UserMappingCheck.ProblemWithShokoUser(pair, known) is { } problem)
             {
                 leftOut.Add(LeaveOut(user, Reasons.UserMappingInvalid, problem));

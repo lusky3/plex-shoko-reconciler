@@ -12,6 +12,7 @@ using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
+using Shoko.Plugin.PlexReconciler.Shoko;
 using Shoko.Plugin.PlexReconciler.Storage;
 using Shoko.Plugin.PlexReconciler.Web;
 
@@ -44,9 +45,12 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
-        public Task<IReadOnlyList<PlexAccount>> GetAccountsAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<PlexAccount>> GetAccountsAsync(CancellationToken ct = default) =>
+            Throw is { } failure
+                ? throw failure
+                : Task.FromResult<IReadOnlyList<PlexAccount>>([new PlexAccount(1, "owner"), new PlexAccount(20, "partner")]);
 
-        public Task<bool> HasPlaysAsync(long accountId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<bool> HasPlaysAsync(long accountId, CancellationToken ct = default) => Task.FromResult(true);
 
         public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetAccountHistoryAsync(int section, long accountId, CancellationToken ct = default) =>
             throw new NotSupportedException();
@@ -133,6 +137,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 services.AddSingleton<IPlexOAuthClient>(_oauth);
                 services.AddSingleton<IPlexClient>(_plex);
                 services.AddSingleton<IPlexServerProbe>(_probe);
+                services.AddSingleton<IShokoUserReader>(_h.Shoko);
                 services.AddSingleton<PlexLinkService>();
                 services.AddSingleton(_worker);
                 services.AddSingleton(_ledger);
@@ -315,12 +320,96 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task TheLedgerPageOpensWhenTwoStoredPairsHoldOneAccount()
+    {
+        _ledger.Record(RunA, PartnerWatch(), Status.Applied);
+        // Only a file edited by hand can hold this.
+        _rules.UserMappings.AddRange([new UserMapping(20, "partner", 2), new UserMapping(20, "neighbour", 3)]);
+
+        var page = await Get("/pxar/ledger");
+        Assert.Contains("<td>partner</td>", page);
+        Assert.DoesNotContain("neighbour", page);
+
+        // One account under one name twice is not two people.
+        _rules.UserMappings[1] = new UserMapping(20, "partner", 3);
+        Assert.Contains("<td>partner</td>", await Get("/pxar/ledger"));
+    }
+
+    [Fact]
     public async Task TheLedgerPageStillOpensWhenThePairsCannotBeRead()
     {
         _ledger.Record(RunA, PartnerWatch(), Status.Applied);
         _settings.Throw = new InvalidOperationException("stored rules are corrupt");
 
         Assert.Contains("<td>Plex account 20</td>", await Get("/pxar/ledger"));
+    }
+
+    // Two accounts of one name, one named like the owner, one without a name, and one whose name is its own.
+    private static readonly (long Account, string Name, string Shown)[] LookAlikes =
+    [
+        (20, "<b>sam", "<b>sam (id 20)"), (30, "<b>sam", "<b>sam (id 30)"), (40, "Owner", "Owner (id 40)"),
+        (50, " ", "Plex account 50"), (60, "kid", "kid"),
+    ];
+
+    private static string Encoded(string name) => $"<td>{Markup.Encode(name)}</td>";
+
+    [Fact]
+    public async Task AccountsThatLookAlikeAreToldApartOnTheRunReportedAndStatusPages()
+    {
+        // None of the Shoko users exists, so the run leaves every pair out with a row of its own.
+        _rules.UserMappings = [null!, .. LookAlikes.Select((a, i) => new UserMapping(a.Account, a.Name, 90 + i))];
+        var result = await _h.Run(apply: false);
+
+        var run = await Get($"/pxar/runs/{result.RunId}");
+        var reported = await Get("/pxar/reported");
+        var afterRestart = await Get("/pxar");
+        _worker.Update(s => s with { LastRunAt = Start, LastStatus = WorkerStatus.Ok, LastRun = result });
+        var live = await Get("/pxar");
+
+        Assert.All(LookAlikes, a => Assert.Contains(Encoded(a.Shown), run));
+        Assert.Contains(Encoded(string.Join(", ", LookAlikes.Select(a => a.Shown).Order(StringComparer.Ordinal))), reported);
+        foreach (var status in new[] { afterRestart, live })
+            Assert.All(LookAlikes, a => Assert.Contains($"{Markup.Encode(a.Shown)}: User pair not valid", status));
+        Assert.All([run, reported, afterRestart, live], page => Assert.DoesNotContain("<b>", page));
+    }
+
+    [Fact]
+    public async Task AccountsThatLookAlikeAreToldApartOnTheLedgerPage()
+    {
+        foreach (var (account, name, _) in LookAlikes)
+        {
+            _ledger.Record(RunA, PartnerWatch() with { User = new SyncUser(account, name, 2) }, Status.Applied);
+            _rules.UserMappings.Add(new UserMapping(account, name, 2));
+        }
+
+        var page = await Get("/pxar/ledger");
+
+        Assert.All(LookAlikes, a => Assert.Contains(Encoded(a.Shown), page));
+        Assert.DoesNotContain("<b>", page);
+
+        // With one of the two gone, the other's name is its own again.
+        _rules.UserMappings.RemoveAll(pair => pair.PlexAccountId == 30);
+        page = await Get("/pxar/ledger");
+        Assert.Contains(Encoded("<b>sam"), page);
+        Assert.Contains(Encoded("Plex account 30"), page);
+    }
+
+    [Theory]
+    [InlineData("OWNER", new[] { "rkFirst", "rkThird" })] // the page shows "owner" for a row without a user
+    [InlineData("part", new[] { "rkSecond" })]
+    public async Task TheRunPageAndItsCsvSearchTheUserAsShown(string search, string[] found)
+    {
+        Publish(RunA, true, "ok",
+            new Outcome(Act(Rule.R4, "no_shoko_match", "rkFirst"), Status.Reported),
+            new Outcome(Act(Rule.R4, "no_shoko_match", "rkSecond") with { User = new SyncUser(20, "partner", 2) }, Status.Reported),
+            new Outcome(Act(Rule.R4, "no_shoko_match", "rkThird") with { User = new SyncUser(40, "Owner (id 40)", 3) }, Status.Reported));
+
+        foreach (var url in new[] { $"/pxar/runs/{RunA}", $"/pxar/runs/{RunA}/csv" })
+        {
+            var answer = await Get($"{url}?q={search}");
+            foreach (var key in new[] { "rkFirst", "rkSecond", "rkThird" })
+                Assert.Equal(found.Contains(key), answer.Contains(key, StringComparison.Ordinal));
+        }
     }
 
     [Fact]
@@ -673,6 +762,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 "GET /pxar/runs/{runId}/csv",
                 "GET /pxar/session",
                 "GET /pxar/session.js",
+                "GET /pxar/users",
                 "GET /pxar/webhook-token",
                 "POST /pxar/auth/plex/poll",
                 "POST /pxar/auth/plex/start",
@@ -686,6 +776,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 "POST /pxar/run",
                 "POST /pxar/session",
                 "POST /pxar/trigger",
+                "POST /pxar/users",
                 "POST /pxar/webhook-token",
                 "POST /pxar/webhook/plex",
             },
@@ -730,7 +821,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var reports = Directory.Exists(_h.ReportsPath) ? Directory.GetFiles(_h.ReportsPath).Length : 0;
         return string.Join(
             '|',
-            _config.PlexToken, _config.PlexUrl, string.Join(',', _rules.PlexSections), _rules.R2bPolicy, string.Join(',', _rules.PathMap), _config.PlexClientIdentifier,
+            _config.PlexToken, _config.PlexUrl, string.Join(',', _rules.PlexSections), _rules.R2bPolicy, string.Join(',', _rules.PathMap), string.Join(',', _rules.UserMappings), _config.PlexClientIdentifier,
             _config.WebhookToken, _config.PollMinutes, _config.MaxWrites,
             _worker.Status.QueuedRequests, _worker.Status.LastStatus, _worker.Status.RunStartedAt,
             _oauth.StartedWith.Count, _oauth.Polled.Count, link.Pending?.PinId, link.IsLinked,
@@ -773,6 +864,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [InlineData("/pxar/runs/" + RunA)]
     [InlineData("/pxar/reported")]
     [InlineData("/pxar/ledger")]
+    [InlineData("/pxar/users")]
     [InlineData("/pxar/link/pending")]
     [InlineData("/pxar/link/servers")]
     [InlineData("/pxar/link/sections")]
@@ -799,7 +891,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var urls = new[]
         {
             "/pxar", "/pxar/run/apply", "/pxar/runs", $"/pxar/runs/{RunA}", "/pxar/reported", "/pxar/ledger",
-            "/pxar/link/pending", "/pxar/link/servers", "/pxar/link/sections", "/pxar/link/unlink",
+            "/pxar/link/pending", "/pxar/link/servers", "/pxar/link/sections", "/pxar/link/unlink", "/pxar/users",
         };
         foreach (var url in urls)
         {
@@ -824,6 +916,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [InlineData("/pxar/runs/" + RunA)]
     [InlineData("/pxar/reported")]
     [InlineData("/pxar/ledger")]
+    [InlineData("/pxar/users")]
     public async Task EveryPageHasLandmarksATitleAndAHeading(string url)
     {
         Publish(RunA, true, "ok");
@@ -1175,7 +1268,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
             var refusal = pattern == "/pxar/webhook/plex" ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden;
             foreach (var (header, value) in new[] { ("Origin", "http://evil.example"), ("Referer", "http://evil.example/page"), ("Sec-Fetch-Site", "cross-site") })
             {
-                var crossSite = new HttpRequestMessage(HttpMethod.Post, UrlOf(pattern)) { Content = Form(("pin", "99"), ("uri", "http://plex:32400"), ("section", "7")) };
+                var crossSite = new HttpRequestMessage(HttpMethod.Post, UrlOf(pattern)) { Content = Form(("pin", "99"), ("uri", "http://plex:32400"), ("section", "7"), ("user_20", "2")) };
                 crossSite.Headers.Add(TestAuthHandler.Header, "admin");
                 crossSite.Headers.Add(header, value);
                 var response = await _client.SendAsync(crossSite, Ct);
@@ -1713,7 +1806,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var page = await Get("/pxar");
         Assert.Contains("<code>http://localhost/pxar/trigger</code>", page);
         Assert.Contains("X-Pxar-Token", page);
-        Assert.Contains("{&quot;rating_key&quot;: &quot;{rating_key}&quot;}", page);
+        Assert.Contains("<code>{&quot;rating_key&quot;: &quot;{rating_key}&quot;, &quot;account_id&quot;: &quot;{user_id}&quot;}</code>", page);
         Assert.Contains("/pxar/webhook/plex?token=YOUR_WEBHOOK_TOKEN", page);
         Assert.Contains("Test Notifications", page);
         Assert.DoesNotContain("Addresses for Plex and Tautulli", page);

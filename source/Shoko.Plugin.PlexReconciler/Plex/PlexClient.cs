@@ -234,7 +234,8 @@ public sealed class PlexClient : IPlexClient
     {
         var query = $"accountID={accountId.ToString(CultureInfo.InvariantCulture)}";
         using var doc = await SendAsync(HistoryPath, query, PagingHeaders(0, 1), _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
-        return ParsePage(HistoryPath, doc).Items.Count > 0;
+        // A row of another account, or of none, would also fail this account's history read, so it does not count.
+        return ParsePage(HistoryPath, doc).Items.Exists(play => AccountOf(play) == accountId);
     }
 
     public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct = default) =>
@@ -244,7 +245,7 @@ public sealed class PlexClient : IPlexClient
         int section, long accountId, CancellationToken ct = default) =>
         ReadHistoryAsync(section, accountId, checkAccount: true, ct);
 
-    /// <param name="checkAccount">Fail the read on a row that names another account than the one asked for.</param>
+    /// <param name="checkAccount">Fail the read on a row that does not name the account asked for.</param>
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> ReadHistoryAsync(
         int section, long accountId, bool checkAccount, CancellationToken ct)
     {
@@ -259,10 +260,11 @@ public sealed class PlexClient : IPlexClient
                 if (entry.ValueKind != JsonValueKind.Object)
                     throw new InvalidDataException("History entry is not an object");
 
-                if (checkAccount && entry.TryGetProperty("accountID", out var accountEl)
-                    && accountEl.ValueKind != JsonValueKind.Null && ParseInt64(accountEl) != accountId)
+                if (checkAccount && AccountOf(entry) is var account && account != accountId)
                 {
-                    throw new PlexException($"Plex GET {path} returned a play of another account");
+                    throw new PlexException(account is null
+                        ? $"Plex GET {path} returned a play without a readable account id"
+                        : $"Plex GET {path} returned a play of another account");
                 }
 
                 if (!entry.TryGetProperty("ratingKey", out var rkEl) || rkEl.ValueKind == JsonValueKind.Null)
@@ -637,6 +639,19 @@ public sealed class PlexClient : IPlexClient
         return $"pair:{rk}\0{va}";
     }
 
+    /// <summary>The account a history row names; <c>null</c> when it names none or the id cannot be read.</summary>
+    private static long? AccountOf(JsonElement play)
+    {
+        try
+        {
+            return play.ValueKind == JsonValueKind.Object && play.TryGetProperty("accountID", out var id) ? ParseInt64(id) : null;
+        }
+        catch (Exception ex) when (IsMalformedBody(ex))
+        {
+            return null;
+        }
+    }
+
     private static string TokenSignature(JsonElement el) =>
         el.ValueKind == JsonValueKind.String ? "s:" + el.GetString() : "r:" + el.GetRawText();
 
@@ -682,9 +697,13 @@ public sealed class PlexClient : IPlexClient
         throw new InvalidDataException("Timestamp is not a finite number");
     }
 
-    /// <summary>What the parsers throw for a body that is JSON but not the shape Plex documents.</summary>
+    /// <summary>
+    /// What the parsers throw for a body that is JSON but not the shape Plex documents. An
+    /// <see cref="InvalidOperationException"/> is a string or name that is not valid text (an unpaired surrogate).
+    /// </summary>
     private static bool IsMalformedBody(Exception ex) =>
-        ex is InvalidDataException or FormatException or OverflowException or ArgumentOutOfRangeException;
+        ex is InvalidDataException or FormatException or OverflowException or ArgumentOutOfRangeException
+            or InvalidOperationException;
 
     private static PlexException BadBody(string path, Exception ex) =>
         new($"Plex GET {path} returned an unexpected body ({ex.GetType().Name})", ex);

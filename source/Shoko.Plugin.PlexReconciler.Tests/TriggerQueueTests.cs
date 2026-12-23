@@ -67,6 +67,29 @@ public sealed class TriggerQueueTests
     }
 
     [Fact]
+    public void Requests_for_different_accounts_wait_apart_and_those_for_one_account_merge()
+    {
+        // A merged request steers one account's re-check only, so the other account would lose its own.
+        foreach (long? account in new long?[] { null, 20, 30 })
+            Assert.Equal(EnqueueOutcome.Queued, _queue.TryEnqueue(new TriggerRequest(["1"], true, "plex_webhook", account), Record));
+        Assert.Equal(EnqueueOutcome.Coalesced, _queue.TryEnqueue(new TriggerRequest(["2"], true, "trigger_token", 20), Record));
+        Assert.Equal(EnqueueOutcome.Coalesced, _queue.TryEnqueue(new TriggerRequest(["3"], true, "plex_webhook"), Record));
+
+        List<(long?, string)> waiting = [];
+        while (_queue.TryDequeue(out var next, Record))
+            waiting.Add((next!.PlexAccountId, string.Join(' ', next.RatingKeys!)));
+        Assert.Equal([(null, "1 3"), (20, "1 2"), (30, "1")], waiting);
+    }
+
+    [Fact]
+    public void A_full_request_ignores_the_account_and_still_coalesces()
+    {
+        Assert.Equal(EnqueueOutcome.Queued, _queue.TryEnqueue(new TriggerRequest(null, true, "a", 20), Record));
+        Assert.Equal(EnqueueOutcome.Coalesced, _queue.TryEnqueue(new TriggerRequest(null, true, "b"), Record));
+        Assert.Equal(EnqueueOutcome.Coalesced, _queue.TryEnqueue(new TriggerRequest([], true, "c", 30), Record));
+    }
+
+    [Fact]
     public async Task A_closed_queue_hands_out_what_waits_and_then_ends()
     {
         _queue.TryEnqueue(new TriggerRequest(null, true, "a"), Record);

@@ -11,6 +11,7 @@ using Shoko.Abstractions.User.Services;
 using Shoko.Abstractions.Video.Services;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
+using Shoko.Plugin.PlexReconciler.Runtime;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
 
@@ -314,6 +315,35 @@ public sealed class ReconcileRulesTests : IDisposable
     [Fact]
     public void APairNamesTheUserItSyncs() =>
         Assert.Equal(new SyncUser(20, "partner", 3), new UserMapping(20, "partner", 3).ToUser());
+
+    [Fact]
+    public void APairWithoutANameIsCalledByItsAccountId()
+    {
+        UserMapping[] pairs = [new(20, null!, 3), new(30, " ", 4), new(40, "", 5)];
+
+        Assert.Equal(new SyncUser(20, "", 3), pairs[0].ToUser());
+        Assert.Equal(new SyncUser(30, " ", 4), pairs[1].ToUser());
+        Assert.Equal(["Plex account 20", "Plex account 30", "Plex account 40"], UserMapping.ToUsers(pairs).Select(u => u.Name));
+        Assert.Equal([3, 4, 5], UserMapping.ToUsers(pairs).Select(u => u.ShokoUserId));
+    }
+
+    [Fact]
+    public void OnlyNamesThatLookTheSameGetTheAccountId()
+    {
+        UserMapping[] pairs = [new(20, "sam", 3), new(30, " sam ", 4), new(40, "Sam", 5), new(50, " kid", 6)];
+
+        Assert.Equal(["sam (id 20)", "sam (id 30)", "Sam", " kid"], UserMapping.ToUsers(pairs).Select(u => u.Name));
+    }
+
+    [Fact]
+    public void ThePairAndItsUserPrintWithoutTheAccountName()
+    {
+        var pair = new UserMapping(20, "partner", 3);
+
+        Assert.Equal("UserMapping { PlexAccountId = 20, ShokoUserId = 3 }", pair.ToString());
+        Assert.Equal("SyncUser { PlexAccountId = 20, ShokoUserId = 3 }", pair.ToUser().ToString());
+        Assert.DoesNotContain("partner", new LeftOutUser(pair.ToUser(), "user_read_failed", "PlexException").ToString());
+    }
 
     // Shoko-WebUI 2.6.1 draws booleans, numbers, strings and passwords; a list or an enum shows "Unsupported element type".
     [Fact]

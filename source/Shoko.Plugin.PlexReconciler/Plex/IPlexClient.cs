@@ -56,8 +56,8 @@ public interface IPlexClient
     Task<bool> HasPlaysAsync(long accountId, CancellationToken ct = default);
 
     /// <summary>
-    /// The plays of one account in one library, grouped by rating key and sorted. A row that names another account
-    /// fails the read, so that nobody's plays are taken for another person's.
+    /// The plays of one account in one library, grouped by rating key and sorted. A row that names another account, or no
+    /// readable one, fails the read, so that nobody's plays are taken for another person's.
     /// </summary>
     Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetAccountHistoryAsync(
         int section, long accountId, CancellationToken ct = default);

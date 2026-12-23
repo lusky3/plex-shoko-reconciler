@@ -107,9 +107,9 @@ public sealed class LedgerStoreTests : IDisposable
         led.Record("run", Set, Status.Applied);
         Assert.Equal(["failed", "applied"], Query(p, "SELECT status FROM actions ORDER BY id").Select(r => (string)r[0]!));
         var indexes = Query(p, "SELECT name FROM sqlite_master WHERE type = 'index'").Select(r => (string)r[0]!).ToHashSet();
-        Assert.Superset(
-            indexes,
-            new HashSet<string> { "ix_actions_kind_status_rk", "ix_actions_kind_status_file", "ix_actions_kind_rk_id", "ix_actions_kind_file_id", "ix_actions_kind_user_file_id" });
+        Assert.Equal(
+            new HashSet<string> { "ix_actions_kind_status_rk", "ix_actions_kind_status_file", "ix_actions_kind_rk_id", "ix_actions_kind_file_id", "ix_actions_kind_user_file_id" },
+            indexes);
     }
 
     [Fact]

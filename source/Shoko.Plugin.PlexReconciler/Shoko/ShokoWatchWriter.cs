@@ -10,8 +10,8 @@ namespace Shoko.Plugin.PlexReconciler.Shoko;
 
 /// <summary>
 /// <see cref="IUserDataService"/> adapter: reads and writes one video's watch data for the configured user
-/// (<c>ShokoUserId</c>, else the first admin), or for a mapped user named by the caller. Never overwrites: the runner reads <see cref="ReadStats"/> first and
-/// skips a watched video, this class only writes what it is told.
+/// (<c>ShokoUserId</c>, else the first admin), or for a mapped user named by the caller. Never overwrites: the runner
+/// reads <see cref="ReadStats"/> first and skips a watched video, this class only writes what it is told.
 /// </summary>
 public sealed class ShokoWatchWriter(
     IVideoService videos,
@@ -84,10 +84,17 @@ public sealed class ShokoWatchWriter(
     /// </summary>
     private IUser ResolveMappedUser(int id)
     {
-        if (id == OwnerId(users, settings))
-            throw new ShokoException($"Shoko user {id} is the one the Plex owner syncs with");
-        var user = users.GetUserByID(id) ?? throw new ShokoException($"Shoko user {id} not found");
-        return user.IsAnidbUser ? throw new ShokoException($"Shoko user {id} is Shoko's AniDB user") : user;
+        try
+        {
+            if (id == OwnerId(users, settings))
+                throw new ShokoException($"Shoko user {id} is the one the Plex owner syncs with");
+            var user = users.GetUserByID(id) ?? throw new ShokoException($"Shoko user {id} not found");
+            return user.IsAnidbUser ? throw new ShokoException($"Shoko user {id} is Shoko's AniDB user") : user;
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or ShokoException))
+        {
+            throw new ShokoException($"Shoko user {id} could not be looked up ({ex.GetType().Name})", ex);
+        }
     }
 
     /// <summary>The video and the configured user (<c>ShokoUserId</c>, else the first admin), shared by the Shoko adapters.</summary>

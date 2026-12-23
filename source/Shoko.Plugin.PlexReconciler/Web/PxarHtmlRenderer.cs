@@ -23,8 +23,8 @@ public static class PxarHtmlRenderer
     /// <summary>How often the status page reloads while a run is active or waiting.</summary>
     public const int RefreshSeconds = 10;
 
-    private static readonly Markup BackToStatus = Raw("<a href=\"/pxar\">Back to status</a>");
-    private static readonly Markup Cancel = Raw("<a href=\"/pxar\">Cancel</a>");
+    internal static readonly Markup BackToStatus = Raw("<a href=\"/pxar\">Back to status</a>");
+    internal static readonly Markup Cancel = Raw("<a href=\"/pxar\">Cancel</a>");
 
     public static string E(object? value) => Markup.Encode(value);
 
@@ -37,13 +37,13 @@ public static class PxarHtmlRenderer
         return qs.Length == 0 ? path : path + "?" + qs;
     }
 
-    private static Markup Link(string href, string text) => Raw($"<a href=\"{E(href)}\">{E(text)}</a>");
+    internal static Markup Link(string href, string text) => Raw($"<a href=\"{E(href)}\">{E(text)}</a>");
 
     private static Markup RunLink(string runId) => Link("/pxar/runs/" + runId, runId);
 
-    private static Markup Span(string cssClass, string text) => Raw($"<span class=\"{E(cssClass)}\">{E(text)}</span>");
+    internal static Markup Span(string cssClass, string text) => Raw($"<span class=\"{E(cssClass)}\">{E(text)}</span>");
 
-    private static string Plural(long count, string one, string many) =>
+    internal static string Plural(long count, string one, string many) =>
         count.ToString(CultureInfo.InvariantCulture) + " " + (count == 1 ? one : many);
 
     // ---- time ----------------------------------------------------------------------------------------------------
@@ -105,7 +105,7 @@ public static class PxarHtmlRenderer
 
     /// <summary>A data table. Cells are encoded unless they are <see cref="Markup"/> the caller built.</summary>
     /// <param name="scrollLabel">Set for a wide table: it then scrolls sideways inside a region of this name.</param>
-    private static string Table(
+    internal static string Table(
         IEnumerable<string> headers, IEnumerable<IEnumerable<Markup>> rows, string empty, string? scrollLabel = null)
     {
         var list = rows.ToList();
@@ -148,7 +148,7 @@ public static class PxarHtmlRenderer
         _ => "",
     };
 
-    private static string Actions(params Markup[] actions) =>
+    internal static string Actions(params Markup[] actions) =>
         actions.Length == 0 ? "" : "<div class=\"actions\">" + string.Concat(actions.Select(a => a.Html + " ")) + "</div>";
 
     /// <summary>What a run with no rows means: a clean library is not the same as a run that could not compare.</summary>
@@ -230,17 +230,19 @@ public static class PxarHtmlRenderer
         NavPage.Status,
         Link("/pxar/link/pending", "Open the newest request"), PostButton("/pxar/link/start", "Start over"), BackToStatus);
 
-    public static string PlexTokenRejected() => Message(
+    /// <param name="back">Links to put before the one to Status, for a page the admin came from.</param>
+    public static string PlexTokenRejected(params Markup[] back) => Message(
         "Plex rejected the token",
         "Plex rejected the stored token. Unlink and link with Plex again.",
         NavPage.Status,
-        Link("/pxar/link/unlink", "Unlink Plex…"), BackToStatus);
+        [Link("/pxar/link/unlink", "Unlink Plex…"), .. back, BackToStatus]);
 
-    public static string PlexServerUnreachable(string plexUrl) => Message(
+    /// <inheritdoc cref="PlexTokenRejected"/>
+    public static string PlexServerUnreachable(string plexUrl, params Markup[] back) => Message(
         "Plex server not reachable",
         $"Shoko could not reach your Plex server at {plexUrl}. Pick a different address.",
         NavPage.Status,
-        Link("/pxar/link/servers", "Choose a server"), BackToStatus);
+        [Link("/pxar/link/servers", "Choose a server"), .. back, BackToStatus]);
 
     public static string AddressNotReachable(string uri) => Message(
         "Plex server not reachable",
@@ -251,11 +253,12 @@ public static class PxarHtmlRenderer
     /// <summary>Why a redirect is a dead end, in the words every page about it uses.</summary>
     private const string RedirectNotFollowed = "The Plex token is not sent along a redirect.";
 
-    public static string PlexServerRedirects(string plexUrl) => Message(
+    /// <inheritdoc cref="PlexTokenRejected"/>
+    public static string PlexServerRedirects(string plexUrl, params Markup[] back) => Message(
         "Plex URL redirects",
         $"The Plex URL {plexUrl} redirects to another address. {RedirectNotFollowed} Choose the address the server answers on itself.",
         NavPage.Status,
-        Link("/pxar/link/servers", "Choose a server"), BackToStatus);
+        [Link("/pxar/link/servers", "Choose a server"), .. back, BackToStatus]);
 
     public static string AddressRedirects(string uri) => Message(
         "Plex URL redirects",
@@ -296,7 +299,8 @@ public static class PxarHtmlRenderer
         var canPickLibraries = v.PlexTokenStored && v.PlexUrl.Length > 0;
         if (v.Problem.IsPlex)
             plex.Append(Problem(v));
-        plex.Append(KeyValues(
+        var rows = new List<(string Label, Markup Value)>
+        {
             ("Plex account", PlexAccount(v)),
             ("Server", v.PlexUrl.Length > 0 ? v.PlexUrl
                 : v.PlexTokenStored ? Raw("not chosen. ") + Link("/pxar/link/servers", "Next step: choose a server")
@@ -305,11 +309,17 @@ public static class PxarHtmlRenderer
                 : Span("warn", "none selected: runs will scan nothing")
                   + (canPickLibraries ? Raw(" ") + Link("/pxar/link/sections", "Choose libraries") : Raw(""))),
             ("Path map", Plural(v.PathMapEntries, "entry", "entries")),
-            ("Shoko user", v.ShokoUserId is { } user ? "id " + user.ToString(CultureInfo.InvariantCulture) : "the first admin user")));
+            ("Shoko user", v.ShokoUserId is { } user ? "id " + user.ToString(CultureInfo.InvariantCulture) : "the first admin user"),
+            ("Synced users", SyncedUsers(v.MappedUsers)),
+        };
+        if (v.LeftOutUsers.Count > 0)
+            rows.Add(("Left out of the last run", LeftOutUsers(v.LeftOutUsers)));
+        plex.Append(KeyValues([.. rows]));
         plex.Append(v.PlexTokenStored
             ? Actions(
                 Link("/pxar/link/servers", "Choose server"),
                 canPickLibraries ? Link("/pxar/link/sections", "Choose libraries") : Raw(""),
+                canPickLibraries ? Link(UsersPage.PagePath, "Pair users") : Raw(""),
                 Link("/pxar/link/unlink", "Unlink Plex…"))
             : Actions(PostButton(ButtonKind.Primary, "/pxar/link/start", "Link with Plex")));
 
@@ -377,7 +387,7 @@ public static class PxarHtmlRenderer
         sb.Append("<p>Webhook agent, trigger on Watched:</p>");
         sb.Append($"<p>URL: <code>{E(v.BaseUrl + "/pxar/trigger")}</code>, method POST</p>");
         sb.Append($"<p>JSON Headers: <code>{E("{\"X-Pxar-Token\": \"" + token + "\"}")}</code></p>");
-        sb.Append($"<p>JSON Data: <code>{E("{\"rating_key\": \"{rating_key}\"}")}</code></p>");
+        sb.Append($"<p>JSON Data: <code>{E("{\"rating_key\": \"{rating_key}\", \"account_id\": \"{user_id}\"}")}</code></p>");
         sb.Append("<p class=\"note\">Test Notifications sends the header and data fields of the dialog itself, not the saved ones, "
             + "so fill the header in there too. A test with empty data queues a full apply run.</p>");
         sb.Append("<h3>Plex</h3>");
@@ -546,6 +556,13 @@ public static class PxarHtmlRenderer
         var kept = v.PlexLibraries.Count > 0;
         return Span("bad", "not linked") + (kept ? ". The libraries below are kept for linking again." : "");
     }
+
+    private static string SyncedUsers(int mapped) =>
+        mapped == 0 ? "1 (the Plex owner)"
+        : $"{(mapped + 1).ToString(CultureInfo.InvariantCulture)} (the Plex owner and {Plural(mapped, "other", "others")})";
+
+    private static Markup LeftOutUsers(IReadOnlyList<(string Name, string Reason)> users) =>
+        Raw(string.Join("<br>", users.Select(u => $"{E(u.Name)}: {Labelled(PxarLabels.ForReason(u.Reason), u.Reason).Html}")));
 
     private static string MyList(StatusView v)
     {
@@ -799,10 +816,8 @@ public static class PxarHtmlRenderer
         return string.Join(", ", parts);
     }
 
-    /// <summary>What the pages call the Plex owner, whose rows name no user.</summary>
-    private const string OwnerName = "owner";
-
-    private static string UserName(string stored) => stored.Length == 0 ? OwnerName : stored;
+    /// <summary>What the pages show for a report's user cell, which is empty for the Plex owner.</summary>
+    internal static string UserName(string stored) => stored.Length == 0 ? SyncUser.OwnerName : stored;
 
     private static readonly string[] RunHeaders =
     [
@@ -954,7 +969,7 @@ public static class PxarHtmlRenderer
                 ReportReader.IsValidRunId(r.RunId) ? RunLink(r.RunId) : r.RunId,
                 r.CreatedAt.Length > 0 ? Time(r.CreatedAt) : "",
                 r.Rule,
-                r.PlexAccountId is null ? OwnerName : userName(r),
+                r.PlexAccountId is null ? SyncUser.OwnerName : userName(r),
                 PxarLabels.ForKind(r.Kind),
                 Labelled(PxarLabels.ForStatus(r.Status), r.Status),
                 r.RatingKey,

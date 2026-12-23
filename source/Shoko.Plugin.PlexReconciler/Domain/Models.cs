@@ -211,10 +211,16 @@ public static class Wire
 
 /// <summary>A Plex account other than the owner's, paired with a Shoko user.</summary>
 /// <param name="PlexAccountId">The server's Plex account id.</param>
-/// <param name="Name">Display only: the Plex account name (untrusted text, personal data, never logged).</param>
+/// <param name="Name">
+/// Display only: the Plex account name, with the account id where the name does not say whose it is (untrusted text,
+/// personal data, never logged).
+/// </param>
 /// <param name="ShokoUserId">The Shoko user this account's plays are saved for.</param>
 public sealed record SyncUser(long PlexAccountId, string Name, int ShokoUserId)
 {
+    /// <summary>What the pages call the Plex owner, whose rows name no user.</summary>
+    public const string OwnerName = "owner";
+
     /// <summary>
     /// What reports and pages call a mapped user: the account name, or the account id when there is none, so that
     /// such a row is never read as the owner's.
@@ -223,6 +229,9 @@ public sealed record SyncUser(long PlexAccountId, string Name, int ShokoUserId)
         string.IsNullOrWhiteSpace(name)
             ? "Plex account " + plexAccountId.ToString(System.Globalization.CultureInfo.InvariantCulture)
             : name;
+
+    /// <summary>The ids only: a record that ends up in a log must not name the person.</summary>
+    public override string ToString() => $"SyncUser {{ PlexAccountId = {PlexAccountId}, ShokoUserId = {ShokoUserId} }}";
 }
 
 /// <summary>One planned action of a run.</summary>

@@ -174,6 +174,12 @@ public sealed class PxarUiPartsTests
     }
 
     [Fact]
+    public void TheStaleMyListLabelIsAboutThePlexOwner() =>
+        Assert.Equal(
+            "The Plex owner's watch date is held back until the MyList is available. Run 'Sync MyList' in Shoko.",
+            PxarLabels.ForReason(Domain.Reasons.StaleSnapshot)!.Description);
+
+    [Fact]
     public void ThePartlyHeldMultiEpisodeFileLabelSaysNothingWasWrittenAndAFreshReadSettlesIt()
     {
         var label = PxarLabels.ForReason("snapshot_incomplete_multi_episode");
@@ -216,6 +222,7 @@ public sealed class PxarUiPartsTests
             PxarUiEndpoints.Notice(new QueryCollection(new Dictionary<string, StringValues> { [key] = value }));
 
         Assert.Equal("Dry run queued.", For("queued", "dry"));
+        Assert.StartsWith("Users saved.", For("saved", "users"));
         Assert.Null(For("queued", "DRY"));
         Assert.Null(For("queued", "<script>"));
         Assert.Null(For("unlinked", "true"));

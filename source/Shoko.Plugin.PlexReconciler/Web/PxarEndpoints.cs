@@ -193,7 +193,8 @@ public static class PxarEndpoints
             case WebhookEvent.Scrobble scrobble when !InConfiguredSections(rules, scrobble.Section):
                 return Ignored("other_library");
             case WebhookEvent.Scrobble scrobble:
-                var outcome = worker.TryEnqueue(new TriggerRequest([scrobble.RatingKey], true, RunSources.PlexWebhook));
+                var outcome = worker.TryEnqueue(new TriggerRequest(
+                    [scrobble.RatingKey], true, RunSources.PlexWebhook, MappedAccount(rules, scrobble.AccountId)));
                 return outcome == EnqueueOutcome.Rejected
                     ? QueueFull(ctx)
                     : Results.Json(
@@ -263,7 +264,8 @@ public static class PxarEndpoints
         internal sealed record Other : WebhookEvent;
 
         /// <param name="Section">The library section id as a plain decimal id; <c>null</c> when absent or not one.</param>
-        internal sealed record Scrobble(string RatingKey, string? Section) : WebhookEvent;
+        /// <param name="AccountId">The payload's <c>Account.id</c>; <c>null</c> when absent or not a plain decimal id.</param>
+        internal sealed record Scrobble(string RatingKey, string? Section, long? AccountId) : WebhookEvent;
     }
 
     internal static WebhookEvent ParseWebhookPayload(string payload)
@@ -280,12 +282,28 @@ public static class PxarEndpoints
             if (!root.TryGetProperty("Metadata", out var meta) || meta.ValueKind != JsonValueKind.Object)
                 return new WebhookEvent.Invalid("metadata_missing", "Metadata is missing");
             return ScalarKey(meta, "ratingKey") is { } ratingKey
-                ? new WebhookEvent.Scrobble(ratingKey, ScalarKey(meta, "librarySectionID"))
+                ? new WebhookEvent.Scrobble(ratingKey, ScalarKey(meta, "librarySectionID"), WebhookAccountId(root))
                 : new WebhookEvent.Invalid("rating_key_missing", "Metadata.ratingKey is missing");
         }
-        catch (JsonException)
+        catch (Exception ex) when (IsBadJson(ex))
         {
             return new WebhookEvent.Invalid("payload_invalid", "payload is not valid JSON");
+        }
+    }
+
+    /// <summary>Never an error: a scrobble counts whatever its <c>Account</c> looks like.</summary>
+    private static long? WebhookAccountId(JsonElement root)
+    {
+        try
+        {
+            return root.TryGetProperty("Account", out var account) && account.ValueKind == JsonValueKind.Object
+                && account.TryGetProperty("id", out var id)
+                    ? AccountId(ScalarText(id))
+                    : null;
+        }
+        catch (InvalidOperationException) // text that is not valid; see IsBadJson
+        {
+            return null;
         }
     }
 
@@ -338,12 +356,26 @@ public static class PxarEndpoints
             if (collected.Add(raw) is { } keyError)
                 return keyError;
         }
-        if (await AddBodyKeysAsync(ctx.Request, collected) is { } bodyError)
+        var named = new NamedAccount();
+        foreach (var raw in ctx.Request.Query["account_id"])
+        {
+            if (named.Add(raw) is { } accountError)
+                return accountError;
+        }
+        if (await AddBodyAsync(ctx.Request, collected, named) is { } bodyError)
             return bodyError;
 
         var keys = collected.InOrder;
         var scoped = keys.Count > 0;
-        var outcome = worker.TryEnqueue(new TriggerRequest(scoped ? keys : null, apply, source));
+        long? account = null;
+        // A full run is about no account in particular, and a request that names none needs no rules.
+        if (scoped && named.Id is not null)
+        {
+            if (Load(() => settings.Rules, loggers) is not { } rules)
+                return SettingsUnavailable();
+            account = MappedAccount(rules, named.Id);
+        }
+        var outcome = worker.TryEnqueue(new TriggerRequest(scoped ? keys : null, apply, source, account));
         if (outcome == EnqueueOutcome.Rejected)
             return QueueFull(ctx);
         return Results.Json(
@@ -430,14 +462,41 @@ public static class PxarEndpoints
         };
     }
 
+    /// <summary>The one Plex account a trigger request names in <c>account_id</c>, if it names one.</summary>
+    private sealed class NamedAccount
+    {
+        public long? Id { get; private set; }
+
+        /// <summary>
+        /// Takes a value and returns <c>null</c>, or returns the error response. A missing or blank value names nobody
+        /// (Tautulli sends empty values). Anything but one plain decimal id is refused.
+        /// </summary>
+        public IResult? Add(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return null;
+            if (AccountId(raw) is not { } id || (Id is { } other && other != id))
+                return InvalidAccountId();
+            Id = id;
+            return null;
+        }
+
+        public IResult? Add(JsonElement value) => value.ValueKind switch
+        {
+            JsonValueKind.Null => null,
+            _ => AccountText(value) is { } text ? Add(text) : InvalidAccountId(),
+        };
+    }
+
     /// <summary>
     /// Adds the rating keys of a Tautulli JSON body (<c>rating_key</c> string/number, <c>rating_keys</c> array) to
-    /// <paramref name="keys"/> and returns <c>null</c>, or returns the error response. The body is read as a stream
+    /// <paramref name="keys"/>, and its <c>account_id</c> (string/number) to <paramref name="account"/>, and returns
+    /// <c>null</c>, or returns the error response. The body is read as a stream
     /// bounded to <see cref="MaxBodyBytes"/> (413 beyond that). No body means no keys. A body that is not a JSON
     /// object, or that names a key that is not a plain decimal id, is a 400: guessing "full run" from a broken
     /// request would start an unrequested apply run.
     /// </summary>
-    private static async Task<IResult?> AddBodyKeysAsync(HttpRequest request, RatingKeys keys)
+    private static async Task<IResult?> AddBodyAsync(HttpRequest request, RatingKeys keys, NamedAccount account)
     {
         if (request.ContentLength > MaxBodyBytes)
             return TooLarge();
@@ -480,9 +539,11 @@ public static class PxarEndpoints
                         return itemError;
                 }
             }
+            if (doc.RootElement.TryGetProperty("account_id", out var named) && account.Add(named) is { } accountError)
+                return accountError;
             return null;
         }
-        catch (JsonException)
+        catch (Exception ex) when (IsBadJson(ex))
         {
             return BadRequest("invalid_json", "body is not valid JSON");
         }
@@ -560,12 +621,49 @@ public static class PxarEndpoints
             feature.MaxRequestBodySize = max;
     }
 
+    /// <summary>
+    /// What reading a caller's JSON throws when it is not usable: it does not parse, or a string or property name in
+    /// it is not valid text (an unpaired surrogate). The second is only found when that text is read, and looking up
+    /// one property can read the names of others.
+    /// </summary>
+    private static bool IsBadJson(Exception ex) => ex is JsonException or InvalidOperationException;
+
     private static string? ScalarText(JsonElement e) => e.ValueKind switch
     {
         JsonValueKind.String => e.GetString(),
         JsonValueKind.Number when e.TryGetInt64(out var n) && n >= 0 => n.ToString(CultureInfo.InvariantCulture),
         _ => null,
     };
+
+    /// <summary>
+    /// <see cref="ScalarText"/> for an account id. A JSON string that is not valid text (an unpaired surrogate) is
+    /// <c>null</c> instead of a throw.
+    /// </summary>
+    private static string? AccountText(JsonElement e)
+    {
+        try
+        {
+            return ScalarText(e);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>A Plex account id written as a plain decimal id, else <c>null</c>.</summary>
+    private static long? AccountId(string? value) =>
+        long.TryParse(Normalize(value), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : null;
+
+    /// <summary>
+    /// <paramref name="id"/> when a pair names it, else <c>null</c>, which is the owner. Only a paired id may reach
+    /// <see cref="TriggerRequest.PlexAccountId"/>: the worker keeps a schedule for every account it is asked about.
+    /// </summary>
+    private static long? MappedAccount(ReconcileRules rules, long? id) =>
+        // A file edited by hand can hold no list at all, or null entries.
+        id is { } asked && rules.UserMappings?.Exists(pair => pair is not null && pair.PlexAccountId == asked) == true
+            ? asked
+            : null;
 
     private static string? ScalarKey(JsonElement obj, string name) =>
         obj.TryGetProperty(name, out var v) ? Normalize(ScalarText(v)) : null;
@@ -584,6 +682,9 @@ public static class PxarEndpoints
 
     private static IResult InvalidRatingKey() =>
         BadRequest("invalid_rating_key", $"rating keys must be plain decimal ids of at most {MaxRatingKeyDigits} digits");
+
+    private static IResult InvalidAccountId() =>
+        BadRequest("invalid_account_id", "account_id must be one plain decimal Plex account id");
 
     private static IResult CrossOrigin() =>
         Error(StatusCodes.Status403Forbidden, "cross_origin", "cross-origin request refused");
