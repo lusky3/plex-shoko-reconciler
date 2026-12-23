@@ -173,6 +173,10 @@ kid                  [ not synced v ]   -
   working, but another person's play is then not re-checked for them.
 - A history row that names another account, or none that can be read, fails that user's read (P-6), so that nobody's
   plays are saved for somebody else. Such a row does not make an account count as having a play on the Users page (U-1).
+- For U-4 and U-5, the account id stands with the name, as in `sam (id 20)`, when another paired account has the same
+  name or the account is called "owner" (in any case). An account without a name is shown as `Plex account 20`. Reports,
+  the Ledger page and Status use this one rule, so no row reads like another person's or the owner's.
+- The search on a run's page finds the owner's rows by "owner", the word the page shows for them.
 - The wire value of the new ledger kind is `set_user_file_watched`, and the page is `/pxar/users`.
 
 ## Left to the builder

@@ -813,10 +813,8 @@ public static class PxarHtmlRenderer
         return string.Join(", ", parts);
     }
 
-    /// <summary>What the pages call the Plex owner, whose rows name no user.</summary>
-    private const string OwnerName = "owner";
-
-    private static string UserName(string stored) => stored.Length == 0 ? OwnerName : stored;
+    /// <summary>What the pages show for a report's user cell, which is empty for the Plex owner.</summary>
+    internal static string UserName(string stored) => stored.Length == 0 ? SyncUser.OwnerName : stored;
 
     private static readonly string[] RunHeaders =
     [
@@ -968,7 +966,7 @@ public static class PxarHtmlRenderer
                 ReportReader.IsValidRunId(r.RunId) ? RunLink(r.RunId) : r.RunId,
                 r.CreatedAt.Length > 0 ? Time(r.CreatedAt) : "",
                 r.Rule,
-                r.PlexAccountId is null ? OwnerName : userName(r),
+                r.PlexAccountId is null ? SyncUser.OwnerName : userName(r),
                 PxarLabels.ForKind(r.Kind),
                 Labelled(PxarLabels.ForStatus(r.Status), r.Status),
                 r.RatingKey,

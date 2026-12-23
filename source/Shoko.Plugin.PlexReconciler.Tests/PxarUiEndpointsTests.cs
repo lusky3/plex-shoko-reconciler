@@ -328,6 +328,74 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("<td>Plex account 20</td>", await Get("/pxar/ledger"));
     }
 
+    // Two accounts of one name, one named like the owner, one without a name, and one whose name is its own.
+    private static readonly (long Account, string Name, string Shown)[] LookAlikes =
+    [
+        (20, "<b>sam", "<b>sam (id 20)"), (30, "<b>sam", "<b>sam (id 30)"), (40, "Owner", "Owner (id 40)"),
+        (50, " ", "Plex account 50"), (60, "kid", "kid"),
+    ];
+
+    private static string Encoded(string name) => $"<td>{Markup.Encode(name)}</td>";
+
+    [Fact]
+    public async Task AccountsThatLookAlikeAreToldApartOnTheRunReportedAndStatusPages()
+    {
+        // None of the Shoko users exists, so the run leaves every pair out with a row of its own.
+        _rules.UserMappings = [null!, .. LookAlikes.Select((a, i) => new UserMapping(a.Account, a.Name, 90 + i))];
+        var result = await _h.Run(apply: false);
+
+        var run = await Get($"/pxar/runs/{result.RunId}");
+        var reported = await Get("/pxar/reported");
+        var afterRestart = await Get("/pxar");
+        _worker.Update(s => s with { LastRunAt = Start, LastStatus = WorkerStatus.Ok, LastRun = result });
+        var live = await Get("/pxar");
+
+        Assert.All(LookAlikes, a => Assert.Contains(Encoded(a.Shown), run));
+        Assert.Contains(Encoded(string.Join(", ", LookAlikes.Select(a => a.Shown).Order(StringComparer.Ordinal))), reported);
+        foreach (var status in new[] { afterRestart, live })
+            Assert.All(LookAlikes, a => Assert.Contains($"{Markup.Encode(a.Shown)}: User pair not valid", status));
+        Assert.All([run, reported, afterRestart, live], page => Assert.DoesNotContain("<b>", page));
+    }
+
+    [Fact]
+    public async Task AccountsThatLookAlikeAreToldApartOnTheLedgerPage()
+    {
+        foreach (var (account, name, _) in LookAlikes)
+        {
+            _ledger.Record(RunA, PartnerWatch() with { User = new SyncUser(account, name, 2) }, Status.Applied);
+            _rules.UserMappings.Add(new UserMapping(account, name, 2));
+        }
+
+        var page = await Get("/pxar/ledger");
+
+        Assert.All(LookAlikes, a => Assert.Contains(Encoded(a.Shown), page));
+        Assert.DoesNotContain("<b>", page);
+
+        // With one of the two gone, the other's name is its own again.
+        _rules.UserMappings.RemoveAll(pair => pair.PlexAccountId == 30);
+        page = await Get("/pxar/ledger");
+        Assert.Contains(Encoded("<b>sam"), page);
+        Assert.Contains(Encoded("Plex account 30"), page);
+    }
+
+    [Theory]
+    [InlineData("OWNER", new[] { "rkFirst", "rkThird" })] // the page shows "owner" for a row without a user
+    [InlineData("part", new[] { "rkSecond" })]
+    public async Task TheRunPageAndItsCsvSearchTheUserAsShown(string search, string[] found)
+    {
+        Publish(RunA, true, "ok",
+            new Outcome(Act(Rule.R4, "no_shoko_match", "rkFirst"), Status.Reported),
+            new Outcome(Act(Rule.R4, "no_shoko_match", "rkSecond") with { User = new SyncUser(20, "partner", 2) }, Status.Reported),
+            new Outcome(Act(Rule.R4, "no_shoko_match", "rkThird") with { User = new SyncUser(40, "Owner (id 40)", 3) }, Status.Reported));
+
+        foreach (var url in new[] { $"/pxar/runs/{RunA}", $"/pxar/runs/{RunA}/csv" })
+        {
+            var answer = await Get($"{url}?q={search}");
+            foreach (var key in new[] { "rkFirst", "rkSecond", "rkThird" })
+                Assert.Equal(found.Contains(key), answer.Contains(key, StringComparison.Ordinal));
+        }
+    }
+
     [Fact]
     public async Task ServersSectionsStatusAndReportedLinksEscapeDynamicValues()
     {

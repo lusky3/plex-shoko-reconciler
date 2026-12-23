@@ -446,6 +446,28 @@ public sealed class MappedUserRunTests : IDisposable
     }
 
     [Fact]
+    public async Task TheReportShowsTheIdWhereANameDoesNotSayWhoseRowItIs()
+    {
+        _h.NewWatch(play: OwnerPlay);
+        (long Account, string? Name, string Cell)[] accounts =
+        [
+            (20, "=sam", "'=sam (id 20)"), (30, "=sam", "'=sam (id 30)"), (40, "OWNER", "OWNER (id 40)"),
+            (50, " owner ", "owner (id 50)"), (60, " ", "Plex account 60"), (70, null, "Plex account 70"),
+            (80, "kid", "kid"), (90, "=max", "'=max"),
+        ];
+        foreach (var (account, name, _) in accounts)
+        {
+            _h.MapUser(account, name!, (int)account);
+            _h.AddUserPlay("rk1", PartnerPlay, account);
+        }
+
+        var result = await _h.Run();
+
+        Assert.Equal([.. accounts.Select(a => a.Cell).Prepend("")], RunnerHarness.Rows(result).Select(r => r["user"]));
+        Assert.DoesNotContain(_h.Log.Entries, e => e.Message.Contains("sam") || e.Message.Contains("OWNER"));
+    }
+
+    [Fact]
     public async Task ChangingTheOwnerToAPairedUserLeavesThePairOut()
     {
         Unplayed(1);

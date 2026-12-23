@@ -73,7 +73,7 @@ Syncing paired users has not been tried on a live Plex and Shoko server yet. The
 2. On the Status page, follow "Pair users". The link is there once Plex is linked and a server is chosen.
 3. If you want to look before anything is written, first turn off what starts apply runs by itself: polling, "Run when Shoko marks a file watched", and the webhook in Plex or Tautulli. Then restart Shoko: the polling change only applies after a restart, and re-checks that are already waiting can still start an apply run until then. Otherwise an apply run can start before your dry run.
 4. Choose a Shoko user for each Plex account you want to sync and press "Save users". "not synced" removes a pair.
-5. Do a dry run and read the rows with the person's name in the User column. The first apply run after pairing also writes the person's past plays, not only new ones.
+5. Do a dry run and read the rows with the person's name in the User column. The name has the account id with it, for example `sam (id 20)`, when two paired accounts share it or it is "owner". The first apply run after pairing also writes the person's past plays, not only new ones.
 
 What is synced for a paired user:
 
@@ -294,7 +294,7 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
 ```
 
 - `reports/` gets three files per run: the rows as CSV, a small JSON file describing the run (it also records `mylist_rows` and `mylist_ids`, how many MyList rows and distinct MyList ids the run read, and the Run page shows them as "MyList read"), and a static HTML copy of the rows. Run ids look like `20261207T180411Z-ab12cd`. Only the newest 200 runs are kept. Other files you put in the folder are left alone.
-- The CSV columns are `rule`, `kind`, `status`, `rating_key`, `file_id`, `fid`, `eids`, `when`, `reason`, `detail`, `aid`, `release_group`, `anidb_state`, `anidb_viewdate`, `title`, `path`, `user`. `user` is the Plex account name of a paired user (`Plex account <id>` when it has no name) and empty for the Plex owner. `anidb_state` and `anidb_viewdate` are empty for a paired user. Cells that a spreadsheet would run as a formula are prefixed with an apostrophe.
+- The CSV columns are `rule`, `kind`, `status`, `rating_key`, `file_id`, `fid`, `eids`, `when`, `reason`, `detail`, `aid`, `release_group`, `anidb_state`, `anidb_viewdate`, `title`, `path`, `user`. `user` is the Plex account name of a paired user and empty for the Plex owner. The account id is added when another paired account has the same name or the account is called "owner", for example `sam (id 20)`, and an account without a name is `Plex account <id>`. `anidb_state` and `anidb_viewdate` are empty for a paired user. Cells that a spreadsheet would run as a formula are prefixed with an apostrophe.
 - `ledger.sqlite` records every write the plugin made or tried: one row per applied or failed write, with the state before and after. A write that fails the same way again is counted on its existing row. Planned, skipped and reported items are only in the reports.
 
 ## Safety notes

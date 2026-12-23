@@ -216,8 +216,7 @@ public static class PxarUiEndpoints
     }
 
     /// <summary>
-    /// The paired accounts the run shown as the last one left out. A report read from disk names them by their rows,
-    /// and lists two accounts of the same name once.
+    /// The paired accounts the run shown as the last one left out. A report read from disk names them by their rows.
     /// </summary>
     private static List<(string Name, string Reason)> LeftOutUsers(WorkerStatus s, LastRunView last, ReportReader reports)
     {
@@ -513,9 +512,9 @@ public static class PxarUiEndpoints
             try
             {
                 // A file edited by hand can hold one account twice.
-                return UsersPage.Stored(settings.Rules)
-                    .DistinctBy(pair => pair.PlexAccountId)
-                    .ToDictionary(pair => pair.PlexAccountId, pair => pair.PlexAccountName);
+                return UserMapping.ToUsers(UsersPage.Stored(settings.Rules))
+                    .DistinctBy(user => user.PlexAccountId)
+                    .ToDictionary(user => user.PlexAccountId, user => user.Name);
             }
             catch (Exception ex)
             {

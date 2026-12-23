@@ -174,8 +174,12 @@ public sealed record RunFilters(string Rule, string Status, string Reason, strin
         (Rule.Length == 0 || Wire.CurrentRuleName(row.Value("rule")) == Wire.CurrentRuleName(Rule))
         && (Status.Length == 0 || row.Value("status") == Status)
         && (Reason.Length == 0 || row.Value("reason") == Reason)
-        && (Search.Length == 0 || Enumerable.Range(0, ReportWriter.Columns.Count)
-            .Any(i => row.Value(i).Contains(Search, StringComparison.OrdinalIgnoreCase)));
+        && (Search.Length == 0 || ReportWriter.Columns
+            .Any(column => Searched(row, column).Contains(Search, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>The stored value, except that a row of the Plex owner is found by the name the page shows for it.</summary>
+    private static string Searched(ReportRow row, string column) =>
+        column == "user" ? PxarHtmlRenderer.UserName(row.Value(column)) : row.Value(column);
 }
 
 /// <summary>One page of a list: the only place the page count and offset are worked out.</summary>
