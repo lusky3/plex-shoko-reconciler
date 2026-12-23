@@ -10,6 +10,9 @@ namespace Shoko.Plugin.PlexReconciler.Config;
 /// <param name="ShokoUserId">The Shoko user this account's plays are saved for.</param>
 public sealed record UserMapping([property: Key] long PlexAccountId, string PlexAccountName, int ShokoUserId)
 {
+    /// <summary>The ids only: a record that ends up in a log must not name the person.</summary>
+    public override string ToString() => $"UserMapping {{ PlexAccountId = {PlexAccountId}, ShokoUserId = {ShokoUserId} }}";
+
     /// <summary>The user this pair syncs. A file edited by hand can leave the name out.</summary>
     public SyncUser ToUser() => new(PlexAccountId, PlexAccountName ?? "", ShokoUserId);
 

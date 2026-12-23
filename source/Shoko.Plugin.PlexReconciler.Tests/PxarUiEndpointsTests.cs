@@ -320,6 +320,22 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task TheLedgerPageOpensWhenTwoStoredPairsHoldOneAccount()
+    {
+        _ledger.Record(RunA, PartnerWatch(), Status.Applied);
+        // Only a file edited by hand can hold this.
+        _rules.UserMappings.AddRange([new UserMapping(20, "partner", 2), new UserMapping(20, "neighbour", 3)]);
+
+        var page = await Get("/pxar/ledger");
+        Assert.Contains("<td>partner</td>", page);
+        Assert.DoesNotContain("neighbour", page);
+
+        // One account under one name twice is not two people.
+        _rules.UserMappings[1] = new UserMapping(20, "partner", 3);
+        Assert.Contains("<td>partner</td>", await Get("/pxar/ledger"));
+    }
+
+    [Fact]
     public async Task TheLedgerPageStillOpensWhenThePairsCannotBeRead()
     {
         _ledger.Record(RunA, PartnerWatch(), Status.Applied);

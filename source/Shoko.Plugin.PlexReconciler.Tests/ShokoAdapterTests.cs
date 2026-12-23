@@ -432,6 +432,46 @@ public sealed class ShokoAdapterTests
             Times.Never());
     }
 
+    [Theory]
+    [InlineData(null, true)] // asked for the first admin, whom the owner syncs with
+    [InlineData(1, false)] // asked for the mapped user itself
+    public async Task AFailedUserLookupForAMappedUserIsAShokoExceptionThatNamesOnlyTheType(int? ownerSetting, bool listing)
+    {
+        _config.ShokoUserId = ownerSetting;
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetVideoByID(1)).Returns(Video(1, "/x.mkv").Object);
+        var users = Users(User(1, admin: true), User(2));
+        var failure = new InvalidOperationException("boom at /secret/path");
+        if (listing)
+            users.Setup(u => u.GetUsers()).Throws(failure);
+        else
+            users.Setup(u => u.GetUserByID(2)).Throws(failure);
+        var data = new Mock<IUserDataService>(MockBehavior.Strict);
+        var writer = new ShokoWatchWriter(videos.Object, data.Object, users.Object, new FakeSettings(_config));
+
+        var read = Assert.Throws<ShokoException>(() => writer.ReadStats(1, shokoUserId: 2));
+        var write = await Assert.ThrowsAsync<ShokoException>(() =>
+            writer.WriteWatchedAsync(1, Now, TestContext.Current.CancellationToken, shokoUserId: 2));
+
+        Assert.All([read, write], ex => Assert.Equal("Shoko user 2 could not be looked up (InvalidOperationException)", ex.Message));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    public void AFailedUserLookupForTheOwnerIsPassedOnAsItIs(int? ownerSetting)
+    {
+        _config.ShokoUserId = ownerSetting;
+        var videos = new Mock<IVideoService>();
+        videos.Setup(v => v.GetVideoByID(1)).Returns(Video(1, "/x.mkv").Object);
+        var users = new Mock<IUserService>();
+        users.Setup(u => u.GetUsers()).Throws(new InvalidOperationException("boom"));
+        users.Setup(u => u.GetUserByID(1)).Throws(new InvalidOperationException("boom"));
+        var writer = new ShokoWatchWriter(videos.Object, new Mock<IUserDataService>().Object, users.Object, new FakeSettings(_config));
+
+        Assert.Throws<InvalidOperationException>(() => writer.ReadStats(1));
+    }
+
     [Fact]
     public void ReadStatsForAMappedUserReadsThatUsersRecord()
     {
@@ -621,4 +661,3 @@ public sealed class ShokoAdapterTests
         throw new InvalidOperationException("boom at /secret/path");
     }
 }
-

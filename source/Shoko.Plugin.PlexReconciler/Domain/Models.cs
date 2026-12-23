@@ -229,6 +229,9 @@ public sealed record SyncUser(long PlexAccountId, string Name, int ShokoUserId)
         string.IsNullOrWhiteSpace(name)
             ? "Plex account " + plexAccountId.ToString(System.Globalization.CultureInfo.InvariantCulture)
             : name;
+
+    /// <summary>The ids only: a record that ends up in a log must not name the person.</summary>
+    public override string ToString() => $"SyncUser {{ PlexAccountId = {PlexAccountId}, ShokoUserId = {ShokoUserId} }}";
 }
 
 /// <summary>One planned action of a run.</summary>

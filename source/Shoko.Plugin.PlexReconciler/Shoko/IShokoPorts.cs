@@ -50,11 +50,13 @@ public interface IShokoUserReader
 /// </summary>
 public interface IShokoWatchWriter
 {
-    /// <exception cref="ShokoException">No such video or user, or the user is refused.</exception>
+    /// <exception cref="ShokoException">No such video or user, or the mapped user is refused or could not be looked up.</exception>
     ShokoUserStats ReadStats(int videoId, int? shokoUserId = null);
 
     /// <summary>Saves <paramref name="when"/> (whole seconds, UTC) as the video's last played time.</summary>
-    /// <exception cref="ShokoException">No such video or user, the user is refused, or the save failed.</exception>
+    /// <exception cref="ShokoException">
+    /// No such video or user, the mapped user is refused or could not be looked up, or the save failed.
+    /// </exception>
     Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct, int? shokoUserId = null);
 }
 
