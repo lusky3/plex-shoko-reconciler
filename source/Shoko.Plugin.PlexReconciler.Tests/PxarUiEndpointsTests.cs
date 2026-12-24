@@ -37,8 +37,14 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         public IReadOnlyList<PlexSection> Sections { get; set; } =
             [new PlexSection(4, "Anime", "show"), new PlexSection(7, "TV", "show")];
 
-        public Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct = default) =>
-            Throw is { } failure ? throw failure : Task.FromResult(Sections);
+        /// <summary>Runs at the start of every read of the library list.</summary>
+        public Action? OnSections { get; set; }
+
+        public Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct = default)
+        {
+            OnSections?.Invoke();
+            return Throw is { } failure ? throw failure : Task.FromResult(Sections);
+        }
 
         public Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct = default) => throw new NotSupportedException();
 
@@ -1664,6 +1670,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         PublishAs(RunA, "apply", RunSources.Poll, LibraryRow(Reasons.LibraryNotConfirmed));
         _rules.PlexSections = [4, 7];
         _rules.ConfirmedSections = [4];
+        _rules.ConfirmedServer = _config.PlexUrl;
         Assert.Contains(LibraryNotesRow(Reasons.LibraryNotConfirmed), await Get("/pxar"));
 
         // Only a file edited by hand can hold no list at all.
@@ -2357,6 +2364,61 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.SeeOther, (await Post("/pxar/link/sections", ("section", "4"), ("section", "7"))).StatusCode);
         Assert.Equal([4, 7], _rules.PlexSections);
         Assert.Equal([4, 7], _rules.ConfirmedSections);
+    }
+
+    [Fact]
+    public async Task ThePickerConfirmsForTheServerItAskedForTheLibraries()
+    {
+        OfferEveryType();
+        _rules.ConfirmedServer = "http://old:32400";
+        _settings.UpdateRulesThrow = Refused<ReconcileRules>("PlexSections");
+        await Post("/pxar/link/sections", ("section", "7"));
+        Assert.Equal("http://old:32400", _rules.ConfirmedServer);
+
+        // The address changes while Plex is asked: the ids are not known to be the new server's.
+        _settings.UpdateRulesThrow = null;
+        _plex.OnSections = () => _config.PlexUrl = "http://other:32400";
+        await Post("/pxar/link/sections", ("section", "7"));
+        Assert.Equal([7], _rules.ConfirmedSections);
+        Assert.Equal("http://plex:32400", _rules.ConfirmedServer);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnotherServerHoldsFilmsBackUntilThePickerIsSavedAgain(bool unlinkFirst)
+    {
+        _plex.Sections = _h.Plex.Sections = [new PlexSection(7, "Films", "movie")];
+        _rules.PlexSections = [7];
+        _h.Shoko.MyList.Add(RunnerHarness.Ml(1011, 111));
+        _h.AddFile(11, 1011, 111, "/shoko/films/f1.mkv");
+        _h.Plex.Items.Add(new PlexItem("film1", 7, new[] { "/plex/films/f1.mkv" }, 1, Start, "Film (1988)", IsFilm: true));
+        Assert.Equal(HttpStatusCode.SeeOther, (await Post("/pxar/link/sections", ("section", "7"))).StatusCode);
+
+        if (unlinkFirst)
+        {
+            Assert.Equal(HttpStatusCode.SeeOther, (await Post("/pxar/link/unlink")).StatusCode);
+            Assert.Equal("", _config.PlexUrl);
+            _config.PlexToken = PlexSecret;
+        }
+        _config.PlexUrl = "http://other:32400";
+        await _worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Contains(LibraryNotesRow(Reasons.LibraryNotConfirmed), await Get("/pxar"));
+
+        Assert.Equal(HttpStatusCode.SeeOther, (await Post("/pxar/link/sections", ("section", "7"))).StatusCode);
+        Assert.DoesNotContain("Library notes", await Get("/pxar"));
+        await _worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+        Assert.Equal(11, Assert.Single(_h.Shoko.Writes).FileId);
+    }
+
+    [Fact]
+    public void TheNotConfirmedTextNamesBothCauses()
+    {
+        var text = PxarLabels.ForReason(Reasons.LibraryNotConfirmed)!.Description;
+        Assert.Contains("before this plugin synced movies", text);
+        Assert.Contains("the Plex URL has changed", text);
     }
 
     [Fact]

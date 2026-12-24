@@ -213,6 +213,7 @@ public sealed class ReconcileRulesTests : IDisposable
     [InlineData(nameof(ReconcileRules.R2bPolicy))]
     [InlineData(nameof(ReconcileRules.UserMappings))]
     [InlineData(nameof(ReconcileRules.ConfirmedSections))]
+    [InlineData(nameof(ReconcileRules.ConfirmedServer))]
     public void RulesAreDescribedAndNotPasswords(string name)
     {
         var property = typeof(ReconcileRules).GetProperty(name)!;
@@ -279,7 +280,10 @@ public sealed class ReconcileRulesTests : IDisposable
 
         Assert.Equal([4, 7], rules.PlexSections);
         Assert.Empty(rules.ConfirmedSections);
+        Assert.Equal("", rules.ConfirmedServer);
 
+        rules.ConfirmedServer = "http://plex:32400";
+        Assert.Equal("http://plex:32400", JsonSerializer.Deserialize<ReconcileRules>(JsonSerializer.Serialize(rules))!.ConfirmedServer);
         rules.ConfirmedSections = [4, 7];
         Assert.Equal([4, 7], JsonSerializer.Deserialize<ReconcileRules>(JsonSerializer.Serialize(rules))!.ConfirmedSections);
     }

@@ -62,7 +62,10 @@ public static class Reasons
     /// <summary>The movie library has films, and no path of any of them is known to Shoko.</summary>
     public const string LibraryWithoutMatch = "library_without_match";
 
-    /// <summary>The movie library was selected before this plugin synced films and has not been confirmed since.</summary>
+    /// <summary>
+    /// The movie library was not confirmed in the library picker for the current Plex address: it was selected before
+    /// this plugin synced films, or the address has changed since.
+    /// </summary>
     public const string LibraryNotConfirmed = "library_not_confirmed";
 
     // ---- why the planner plans a write (CSV reason) ----

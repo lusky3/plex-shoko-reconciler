@@ -51,7 +51,9 @@ Read in code, not tested on a live server.
 - **M-5** A movie library that was ticked before this version is not written for until the admin saves the library picker
   once. Until then a dry run lists what it would do, an apply run reports its actions as `library_not_confirmed`, and
   Status says so with a link to the picker. Otherwise an install with polling on would write years of film plays right
-  after the update, before anyone could look at them.
+  after the update, before anyone could look at them. The picker also stores the Plex address it listed the libraries
+  from, and the confirmation counts only for exactly that address, because library ids belong to one server. After any
+  change of the address, also to another address of the same server, films wait until the picker is saved again.
 
 - **M-6** The rows about a library (M-2, M-5, P-5) are left out of a run started by a Shoko quick action. Such a run
   covers a few episodes, and a row about something else would hide that it had nothing to change.

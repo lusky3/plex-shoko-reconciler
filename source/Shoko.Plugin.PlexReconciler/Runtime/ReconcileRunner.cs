@@ -39,10 +39,11 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// users are planned without the ledger, so their watch dates are not held back.
 /// </para>
 /// <para>
-/// A film of a movie library that is not in <see cref="ReconcileRules.ConfirmedSections"/> is planned as usual, but an
+/// A film of a movie library that is not confirmed (<see cref="ReconcileRules.Confirms"/>) is planned as usual, but an
 /// apply run writes nothing for it, for the owner or a mapped user, in Plex, Shoko or AniDB. Its actions are listed as
-/// skipped with <c>library_not_confirmed</c>. The library may have been selected before films were synced, and years of
-/// plays would otherwise be written before anyone could look at them.
+/// skipped with <c>library_not_confirmed</c>. The library may have been selected before films were synced, or on another
+/// Plex server where its id was a different library, and years of plays would otherwise be written before anyone could
+/// look at them.
 /// </para>
 /// <para>
 /// The Plex client takes its address and token from the settings on every request, while a run reads them once. So
@@ -95,7 +96,8 @@ public sealed class ReconcileRunner(
     {
         var config = settings.Current;
         // Taken now: the settings object may be the live one, which a save changes in place.
-        var plexServerChanged = PlexServerChangedSince(config.PlexUrl, config.PlexToken);
+        var plexUrl = config.PlexUrl;
+        var plexServerChanged = PlexServerChangedSince(plexUrl, config.PlexToken);
         var rules = settings.Rules;
         var runId = NewRunId(time.GetUtcNow());
         var written = ReadLedger(runId);
@@ -110,7 +112,7 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var (actions, unplayed, titles, mapped, notes, heldKeys) = await PlanAsync(rules, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
+        var (actions, unplayed, titles, mapped, notes, heldKeys) = await PlanAsync(rules, plexUrl, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, genericSync, _resyncs, ledger, logger, runId, apply, WriteBudget(config, limit),
             snapshot.Index.FileState, ct, HoldBackReason(written), heldKeys, plexServerChanged);
@@ -241,11 +243,12 @@ public sealed class ReconcileRunner(
     /// there is to say about the selected libraries and the films held back. The owner comes first, so a failure to
     /// read the owner's data ends the run before anything else is asked.
     /// </summary>
+    /// <param name="plexUrl">The Plex address the run started with.</param>
     /// <exception cref="PlexException">The owner's data could not be read, or the Plex server changed during the reads.</exception>
     private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items, MappedUsersPlan Mapped, IReadOnlyList<LibraryNote> Notes, IReadOnlySet<string> HeldKeys)> PlanAsync(
-        ReconcileRules rules, ShokoSnapshot snapshot, LedgerState written, RunScope scope, Func<bool> plexServerChanged, CancellationToken ct)
+        ReconcileRules rules, string? plexUrl, ShokoSnapshot snapshot, LedgerState written, RunScope scope, Func<bool> plexServerChanged, CancellationToken ct)
     {
-        var reading = await FetchPlexAsync(rules, plexServerChanged, ct).ConfigureAwait(false);
+        var reading = await FetchPlexAsync(rules, plexUrl, plexServerChanged, ct).ConfigureAwait(false);
         var (items, history) = (reading.Items, reading.History);
         var matcher = new PathMatcher(snapshot.Files, rules.PathMap);
         var listed = ReconcilePlanner.Plan(
@@ -416,7 +419,7 @@ public sealed class ReconcileRunner(
     /// confirmed is read like any other, but its films are held back; that is not logged, because it would repeat on
     /// every poll.
     /// </summary>
-    private async Task<LibraryReading> FetchPlexAsync(ReconcileRules rules, Func<bool> plexServerChanged, CancellationToken ct)
+    private async Task<LibraryReading> FetchPlexAsync(ReconcileRules rules, string? plexUrl, Func<bool> plexServerChanged, CancellationToken ct)
     {
         var listed = await plex.GetSectionsAsync(ct).ConfigureAwait(false);
         StopIfPlexServerChanged(plexServerChanged);
@@ -424,8 +427,6 @@ public sealed class ReconcileRunner(
         var history = new PlayHistory();
         var read = new List<PlexSection>();
         var notes = new List<LibraryNote>();
-        // A file edited by hand can hold no list at all.
-        var confirmed = rules.ConfirmedSections ?? [];
         var heldKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var id in rules.PlexSections)
         {
@@ -442,7 +443,7 @@ public sealed class ReconcileRunner(
                 ? await plex.ListFilmsAsync(id, ct).ConfigureAwait(false)
                 : await plex.ListEpisodesAsync(id, ct).ConfigureAwait(false);
             items.AddRange(found);
-            if (isMovie && !confirmed.Contains(id))
+            if (isMovie && !rules.Confirms(id, plexUrl))
             {
                 heldKeys.UnionWith(found.Select(film => film.RatingKey));
                 notes.Add(new LibraryNote(id, section.Title, Reasons.LibraryNotConfirmed));
@@ -553,14 +554,15 @@ public sealed class ReconcileRunner(
         {
             if (ledger.SeenSuccess(action))
                 return new Outcome(action, Status.SkippedLedger);
+            // Before the checks below: the admin has to confirm the library first, whatever else holds the action back.
+            if (apply && IsOfHeldFilm(action))
+                return new Outcome(action, Status.Skipped, Reasons.LibraryNotConfirmed);
             if (holdBackReason is not null && action is { Kind: ActionKind.SetFileWatched, User: null })
                 return new Outcome(action, Status.Skipped, holdBackReason);
             if (!PrerequisiteMet(action))
                 return new Outcome(action, Status.Skipped, Reasons.PrerequisiteNotApplied);
             if (!apply)
                 return new Outcome(action, Status.DryRun);
-            if (IsOfHeldFilm(action))
-                return new Outcome(action, Status.Skipped, Reasons.LibraryNotConfirmed);
             if (stop.IsCancellationRequested)
                 return new Outcome(action, Status.Skipped, Reasons.Shutdown);
             if (budget <= 0)

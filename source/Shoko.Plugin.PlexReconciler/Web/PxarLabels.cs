@@ -79,7 +79,7 @@ public static class PxarLabels
         [Reasons.LibraryWithoutMatch] = new("No film of this library is in Shoko",
             "None of its files has a path that Shoko knows. If the library holds anime, check the Path map in the Rules panel on the Status page."),
         [Reasons.LibraryNotConfirmed] = new("Movie library not confirmed",
-            "It was selected before this plugin synced movies, so nothing is written for it yet. Look at a dry run, then open \"Choose libraries\" on the Status page and save."),
+            "It was selected before this plugin synced movies, or the Plex URL has changed since the libraries were saved, so nothing is written for it yet. Look at a dry run, then open \"Choose libraries\" on the Status page and save."),
         [Reasons.AniDbEpisodeWatched] = new("Episode watched on AniDB", "AniDB has the episode as watched and Plex does not."),
         [Reasons.NewWatch] = new("New watch in Plex", "Plex has a watch that AniDB does not."),
         [Reasons.RewatchNewRelease] = new("Re-watch of a newer release", "Plex has a watch of a newer release of an episode AniDB already has as watched."),

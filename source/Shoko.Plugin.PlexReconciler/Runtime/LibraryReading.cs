@@ -15,8 +15,8 @@ internal sealed record LibraryNote(int Section, string? Title, string Reason);
 /// <param name="Read">The libraries that were read, in the order of the settings.</param>
 /// <param name="Notes">The libraries that were left out, and the movie libraries that are not confirmed.</param>
 /// <param name="HeldKeys">
-/// The rating keys of the films in a movie library that is not in <see cref="ReconcileRules.ConfirmedSections"/>:
-/// they are planned and listed, and nothing is written for them.
+/// The rating keys of the films in a movie library that <see cref="ReconcileRules.Confirms"/> says no to: they are
+/// planned and listed, and nothing is written for them.
 /// </param>
 internal sealed record LibraryReading(
     IReadOnlyList<PlexItem> Items,

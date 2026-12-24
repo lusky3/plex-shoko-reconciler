@@ -13,6 +13,9 @@ public sealed class MovieLibraryRunTests : IDisposable
     private const string Play = "2026-02-10T20:00:00+00:00";
     private const string PartnerPlay = "2026-02-12T20:00:00+00:00";
 
+    private const string Server = "http://plex:32400";
+    private const string OtherServer = "http://other:32400";
+
     private static readonly PlexSection Tv = new(4, "Anime", "show");
 
     private readonly RunnerHarness _h = new();
@@ -22,6 +25,8 @@ public sealed class MovieLibraryRunTests : IDisposable
         _h.Plex.Sections = [Tv, new(7, "Films", "movie")];
         _h.Rules.PlexSections = [4, 7];
         _h.Rules.ConfirmedSections = [4, 7];
+        _h.Config.PlexUrl = Server;
+        _h.Rules.ConfirmedServer = Server;
     }
 
     public void Dispose() => _h.Dispose();
@@ -405,6 +410,75 @@ public sealed class MovieLibraryRunTests : IDisposable
         Assert.Equal([(11, Ts(Play))], _h.Shoko.Writes);
         Assert.Empty(LibraryRows(result));
     }
+
+    [Theory]
+    [InlineData(OtherServer, Server)] // the address was changed in Shoko's settings, without the picker
+    [InlineData("http://PLEX:32400", Server)]
+    [InlineData("", "")] // no address confirms nothing
+    [InlineData(null, null)] // a file edited by hand can hold no value
+    [InlineData(Server, null)]
+    public async Task ALibraryConfirmedForAnotherServerIsNotWritten(string? address, string? confirmed)
+    {
+        _h.Config.PlexUrl = address!;
+        _h.Rules.ConfirmedServer = confirmed!;
+        AddKnownFilm(Play);
+        AddFilmWatchedOnAniDb();
+
+        var result = await _h.Run();
+
+        AssertNothingWritten();
+        Assert.Equal(
+            [("R1", "skipped", "library_not_confirmed"), ("R2", "skipped", "library_not_confirmed")], ItemRows(result));
+        Assert.Equal([("library_not_confirmed", "Films", "id 7")], LibraryRows(result));
+    }
+
+    [Fact]
+    public async Task ATvLibraryIsWrittenAtAnotherServerWithoutConfirmation()
+    {
+        _h.Config.PlexUrl = OtherServer;
+        AddKnownFilm(Play);
+        _h.NewWatch();
+
+        await _h.Run();
+
+        Assert.Equal([(1, Ts(Play))], _h.Shoko.Writes);
+    }
+
+    [Fact]
+    public async Task ARewatchBehindAHeldBackFilmNamesTheLibrary()
+    {
+        _h.Rules.ConfirmedSections = [];
+        AddKnownFilm(Play);
+        _h.Shoko.MyList.Add(Ml(1012, 111));
+        _h.AddFile(12, 1012, 111, "/shoko/films/f1-4k.mkv");
+        AddFilm("film2", ["/plex/films/f1-4k.mkv"], PartnerPlay);
+
+        var held = await _h.Run();
+        var planned = await _h.Run(apply: false);
+
+        AssertNothingWritten();
+        Assert.Equal(
+            [("R2", "skipped", "library_not_confirmed"), ("R3", "skipped", "library_not_confirmed")], ItemRows(held));
+        Assert.Equal([("R2", "dry_run", ""), ("R3", "dry_run", "")], ItemRows(planned));
+    }
+
+    [Fact]
+    public async Task AnUnreadableLedgerRowDoesNotHideThatTheLibraryIsNotConfirmed()
+    {
+        _h.NewWatch();
+        await _h.Run();
+        _h.ExecLedger("UPDATE actions SET when_ts = 'yesterday'");
+        _h.Rules.ConfirmedSections = [];
+        AddKnownFilm(Play);
+
+        var held = await _h.Run(scope: OnlyFilm1);
+        var planned = await _h.Run(apply: false, scope: OnlyFilm1);
+
+        Assert.Equal([("R2", "skipped", "library_not_confirmed")], ItemRows(held));
+        Assert.Equal([("R2", "skipped", "ledger_row_unreadable")], ItemRows(planned)); // a dry run lists what it always did
+    }
+
+    private static RunScope OnlyFilm1 => new(RatingKeys: new HashSet<string> { "film1" });
 
     // ---- quick actions -------------------------------------------------------------------------------------
 

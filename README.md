@@ -103,6 +103,10 @@ The Status page says that a movie library is not confirmed only after a run of t
 
 Until you save, an apply run lists what it would write for these films as `skipped` with `library_not_confirmed`. An episode in a TV library can also wait if the movie library holds the same file or the same AniDB episode. It shows `library_not_confirmed` or `prerequisite_not_applied`. No wrong date is written, and the episode is written after you save.
 
+### After a change of the Plex URL
+
+The confirmation counts only for the Plex URL that was set when you saved the library picker, because another server uses the same library ids for other libraries. When the URL changes, films wait again as described above, until you save the picker. This also happens when you only choose another address of the same server. TV libraries are not affected.
+
 ### A movie library you tick now
 
 Saving the picker confirms the movie libraries you ticked, so the next apply run writes their past plays. If you want to look first, turn off polling, "Run when Shoko marks a file watched" and the webhook in Plex or Tautulli before you save, restart Shoko, and do a dry run.
@@ -189,7 +193,7 @@ Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI
 | Plex URL | `PlexUrl` | empty | Base URL of the Plex Media Server, for example `http://plex:32400`. Set by the server picker, or by hand. A URL with a query, a fragment or a user name in it is refused. Unlinking clears it, and so does a new link that stores a different token than the one it replaces. |
 | Plex token | `PlexToken` | empty | The `X-Plex-Token`. Set by linking with Plex, or paste one. Masked in the settings page. Unlinking clears it. |
 | Plex client identifier | `PlexClientIdentifier` | a new GUID | Sent to plex.tv and the Plex server as `X-Plex-Client-Identifier`. No need to change it. |
-| Plex libraries | `PlexSections` | none | Ids of the Plex libraries to scan, each at least 1. Not in Shoko's settings form: set by "Choose libraries" on the Status page, which also records them as confirmed (see [Movie libraries](#movie-libraries)). Nothing runs while it is empty. |
+| Plex libraries | `PlexSections` | none | Ids of the Plex libraries to scan, each at least 1. Not in Shoko's settings form: set by "Choose libraries" on the Status page, which also records them as confirmed for the current Plex URL (see [Movie libraries](#movie-libraries)). Nothing runs while it is empty. |
 | Path map | `PathMap` | none | Not in Shoko's settings form: edited in the Rules panel on the Status page. Pairs of a Plex path prefix and the Shoko prefix it stands for. The longest matching Plex prefix wins, and only on a folder boundary. `\` and `/` count as the same separator, repeated separators as one, and names are compared in the same Unicode form. An entry with an empty prefix on either side is ignored. |
 | Re-watch of a newer release | `R2bPolicy` | `Record` | Not in Shoko's settings form: set in the Rules panel on the Status page. `Record`: a re-watch of a different release gets its own watch date (R3). `Ignore`: such re-watches are only listed in the report. Applies to paired users too. |
 | User pairs | `UserMappings` | none | Not in Shoko's settings form: set on the Users page. Pairs of a Plex account and the Shoko user its plays are saved for. The Plex owner needs no pair. See [Other Plex users](#other-plex-users). |
@@ -224,7 +228,7 @@ In the `reason` column of a reported row:
 - `library_unavailable`: Plex no longer lists a selected library, so the run left it out. Open "Choose libraries" and save.
 - `library_unsupported`: a selected library is neither a TV nor a movie library, so the run left it out. Untick it under "Choose libraries".
 - `library_without_match`: a movie library has films and Shoko knows none of their paths. If it holds anime, check the path map.
-- `library_not_confirmed`: a movie library was ticked before this version and nothing is written for it yet. See [Movie libraries](#movie-libraries).
+- `library_not_confirmed`: a movie library was ticked before this version, or the Plex URL has changed since you saved the libraries. Nothing is written for it yet. See [Movie libraries](#movie-libraries).
 - `fallback_match`: the file was only found by its folder name and file name, which could be another show's file of the same name. Add a path map entry so the full path matches.
 - `ambiguous_path`: more than one Shoko file fits the path. Fix the path map or remove the duplicate.
 - `unrecognised`: Shoko has no AniDB file id for the file and it isn't linked by hand.

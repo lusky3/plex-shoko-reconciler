@@ -257,14 +257,15 @@ public static class PxarViews
     /// quick action leaves the rows about libraries out. A library that was confirmed after that run is no longer named.
     /// </summary>
     /// <param name="runs">Newest first.</param>
-    public static IReadOnlyList<string> LibraryNotes(IReadOnlyList<RunSummary> runs, ReconcileRules rules)
+    /// <param name="plexUrl">The Plex address in the settings now.</param>
+    public static IReadOnlyList<string> LibraryNotes(IReadOnlyList<RunSummary> runs, ReconcileRules rules, string? plexUrl)
     {
         var newest = runs.FirstOrDefault(
             r => r.Meta.Snapshot != SnapshotState.Unavailable.Value() && r.Meta.Source != RunSources.QuickAction);
         if (newest is null)
             return [];
         // A file edited by hand can hold no list at all.
-        var allConfirmed = (rules.PlexSections ?? []).All((rules.ConfirmedSections ?? []).Contains);
+        var allConfirmed = (rules.PlexSections ?? []).All(id => rules.Confirms(id, plexUrl));
         return
         [
             .. LibraryReasons.Where(reason =>

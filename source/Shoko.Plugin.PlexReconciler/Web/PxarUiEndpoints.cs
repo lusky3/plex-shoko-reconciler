@@ -267,7 +267,7 @@ public static class PxarUiEndpoints
             ShokoUserId = config.ShokoUserId,
             MappedUsers = mapped,
             LeftOutUsers = LeftOutUsers(s, last, reports),
-            LibraryNotes = PxarViews.LibraryNotes(runs, rules),
+            LibraryNotes = PxarViews.LibraryNotes(runs, rules, config.PlexUrl),
             BaseUrl = request.Scheme + "://" + request.Host.Value,
             LoopRunning = s.LoopRunning,
             RunStartedAt = s.RunStartedAt,
@@ -763,6 +763,8 @@ public static class PxarUiEndpoints
         var (picked, error) = ParseLibraryIds(form);
         if (picked is null)
             return BadRequest(error ?? "Select at least one library.", NavPage.Status, back);
+        // Taken before Plex is asked: the ids are confirmed for no other address, even when it changes meanwhile.
+        var server = config.PlexUrl;
         try
         {
             var saved = settings.Rules.PlexSections ?? [];
@@ -781,6 +783,7 @@ public static class PxarUiEndpoints
             {
                 r.PlexSections = [.. picked];
                 r.ConfirmedSections = [.. picked];
+                r.ConfirmedServer = server;
             });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
