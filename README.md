@@ -103,7 +103,7 @@ The Status page says that a movie library is not confirmed only after a run of t
 
 Until you save, an apply run lists what it would write for these films as `skipped` with `library_not_confirmed`. An episode in a TV library also waits, with the same `library_not_confirmed`, in two cases: the movie library holds the same file, or the same person played a film of the same AniDB episode earlier and that play is still waiting. Written first, the later date would make the film's play impossible to write. If the waiting file holds more than one AniDB episode, later plays of its other episodes wait too. An earlier play is written right away. What waits is written after you save.
 
-Press "Apply changes" on the Status page right after you save, or let the next poll run. A webhook or Shoko action for a single episode that comes first can write a later play before an earlier one of the same AniDB episode, and the earlier one is then not written any more.
+Press "Apply changes" on the Status page after you save, or let the next poll run. A webhook or Shoko action for a single episode can come first: a later play of the same AniDB episode then waits, as `prerequisite_not_applied`, until a full apply run has written the earlier play. The exception is `partial_episode` in [the list of reasons](#reasons-you-are-likely-to-see).
 
 ### After a change of the Plex URL
 
@@ -248,7 +248,7 @@ In the `reason` column of a reported row:
 - `no_episodes`: Shoko links the file to no AniDB episode.
 - `eid_mismatch`: AniDB and Shoko link the file to different episodes. Nothing is written for the item until they agree.
 - `multi_version`: one played Plex item holds several files that are different Shoko files, so the plugin can't tell which one was played.
-- `partial_episode`: the file covers several episodes and AniDB has only some of them as watched.
+- `partial_episode`: the file covers several episodes and AniDB has only some of them as watched. A play of such a file is not saved, and is lost for good once a later play of one of its episodes is written.
 - `snapshot_incomplete_multi_episode`: the file covers several episodes, but the MyList Shoko returned has rows for only some of them, so whether AniDB has the rest as watched is not known. Nothing is written for the item, and the same goes for any other item that shares one of those episodes. The admin sees it as "Snapshot incomplete" on the Runs page, with a note that the next fresh read of the AniDB list should settle it. See [Known limitation](#known-limitation-the-mylist-cache).
 - `not_in_snapshot`: the file is not in the AniDB MyList that Shoko holds.
 - `stale_snapshot`: the MyList Shoko returned was empty, so nothing is written from Plex to Shoko for the Plex owner. Get Shoko to sync the MyList, then run again.
@@ -256,7 +256,7 @@ In the `reason` column of a reported row:
 - `no_date`, `unknown_file_age`, `predates_file`: Plex has no usable date for the watch, Shoko has no import date for the file, or the only date is older than the file's import.
 - `ignore_policy`: a re-watch that the "Re-watch of a newer release" setting says to ignore.
 - `no_playback`: a re-watch candidate with no play after the latest known watch and the file's import.
-- `multiple_prerequisites`: a re-watch that needs several other writes of the same run first. It is decided on a later run.
+- `multiple_prerequisites`: a re-watch that needs several other writes of the same run first. Later plays of the same episodes wait for it in that run. A later run writes it once all of those writes are made; if only some are, it becomes `partial_episode`.
 - `deferred_not_played_yet`: a webhook or trigger named the item, but Plex has not recorded a play yet. The plugin checks again after 90 seconds, 2 minutes and 5 minutes (see Webhook timing).
 - `recheck_gave_up`: the item was still not played after the last of those re-checks. A later run looks at it again: the poll, if `PollMinutes` is on, otherwise the next manual or triggered run.
 - `user_mapping_invalid`: a paired user was left out of the run because the pair's Shoko user no longer exists, is the Plex owner's or is Shoko's AniDB user. The detail says which. Fix the pair on the Users page.
@@ -276,7 +276,7 @@ In the `status` and `detail` columns:
 - `failed` with `shoko_changed`: the file changed in Shoko between planning and writing. It is planned again on the next run. Any other detail on a `failed` row is the error from Plex or Shoko, or the name of the error.
 - `skipped` with `library_not_confirmed`: the action comes from a film in a movie library that is not confirmed, or it is a later play of the same AniDB episode that waits for the film. See [Movie libraries](#movie-libraries).
 - `skipped` with `shoko_already_watched`: Shoko already has a watch date for the file. It is left alone.
-- `skipped` with `prerequisite_not_applied`: a re-watch whose first watch was not written in this run.
+- `skipped` with `prerequisite_not_applied`: an earlier play of the same AniDB episode by the same person (or one at exactly the same time, of a file that covers another episode too) is not written yet, because its write failed, was over the limit, or is not part of this run (a webhook or Shoko action covers only some items). If the later play were written first, the earlier one could not be written any more. A full apply run writes them in order. Without polling, that is the next time you press "Apply changes" on the Status page. An earlier play listed as `multiple_prerequisites` takes one more run. If the row keeps coming back, look in the report of a full run for the row of the earlier play: as long as that one fails or is over the limit, the later ones wait. If that row is a first watch with `shoko_already_watched`, Shoko has the watch and AniDB does not: the plays that depend on it, and later plays that share another episode with those, wait until AniDB shows it.
 - `skipped` with `shutdown`: Shoko was stopping. Planned again on the next run.
 - `skipped` with `plex_server_changed`: the Plex URL or token was changed while the run was marking episodes played, so the rest were not sent. Planned again on the next run.
 - `skipped` with `ledger_row_unreadable`: a row of the plugin's ledger can't be read, so the run wrote no watch date of the Plex owner to Shoko. The Status page names the row. See [Safety notes](#safety-notes).

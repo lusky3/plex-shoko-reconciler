@@ -500,9 +500,8 @@ public sealed class ReconcileRunnerTests : IDisposable
         Assert.Contains(("R3", "reported", "no_playback", ""), Reasons(second));
     }
 
-    // The same limit, reached by a failed write.
     [Fact]
-    public async Task AFailedRewatchIsNotPlannedAgainOnceANewerOneIsWritten()
+    public async Task AFailedRewatchIsPlannedAgainBecauseTheNewerOneWaits()
     {
         TwoRewatchedReleases("2026-02-10T20:00:00+00:00", "2026-02-20T20:00:00+00:00");
         _h.Shoko.ThrowOnWrite[1] = new ShokoException("saving failed");
@@ -511,9 +510,9 @@ public sealed class ReconcileRunnerTests : IDisposable
         _h.Shoko.ThrowOnWrite.Clear();
         var second = await _h.Run();
 
-        Assert.Equal((1, 1), (first.Counts["applied"], first.Counts["failed"]));
-        Assert.Equal([2], _h.Shoko.Writes.Select(w => w.FileId));
-        Assert.Contains(("R3", "reported", "no_playback", ""), Reasons(second));
+        Assert.Equal((1, 1), (first.Counts["skipped"], first.Counts["failed"]));
+        Assert.Equal([1, 2], _h.Shoko.Writes.Select(w => w.FileId));
+        Assert.Equal(2, second.Counts["applied"]);
     }
 
     [Fact]

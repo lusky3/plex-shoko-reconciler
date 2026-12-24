@@ -614,7 +614,10 @@ public sealed class MovieLibraryRunTests : IDisposable
 
         AssertNothingWritten();
         Assert.Equal(Enumerable.Repeat(HeldR3, rows), ItemRows(held));
-        Assert.Equal(Enumerable.Repeat(("R3", "dry_run", ""), rows), ItemRows(planned));
+        // With the library confirmed, a run that leaves the film out still has to wait for its play.
+        Assert.Equal(
+            covers == "full" ? [("R3", "dry_run", ""), ("R3", "dry_run", "")] : [("R3", "skipped", "prerequisite_not_applied")],
+            ItemRows(planned));
 
         _h.Rules.ConfirmedSections = [7];
         await _h.Run();
@@ -676,6 +679,23 @@ public sealed class MovieLibraryRunTests : IDisposable
     }
 
     [Fact]
+    public async Task ARewatchWaitsForAHeldBackFilmOfTheSameTimeThatHasAnotherEpisodeToo()
+    {
+        AddRewatches(Play, Play);
+        _h.Shoko.MyList.AddRange([Ml(1011, 112), Ml(1098, 112, Earlier)]);
+        _h.Shoko.Files[11] = _h.Shoko.Files[11] with { EpisodeIds = new[] { 111, 112 } };
+
+        var held = await _h.Run();
+
+        AssertNothingWritten();
+        Assert.Equal([HeldR3, HeldR3], ItemRows(held));
+
+        _h.Rules.ConfirmedSections = [7];
+        await _h.Run();
+        Assert.Equal([(11, Ts(Play)), (1, Ts(Play))], _h.Shoko.Writes);
+    }
+
+    [Fact]
     public async Task AHeldBackFilmHoldsNoOtherEpisodeAndNoOtherUser()
     {
         AddRewatches(Play, PartnerPlay);
@@ -724,6 +744,30 @@ public sealed class MovieLibraryRunTests : IDisposable
         _h.Rules.ConfirmedSections = [7];
         await _h.Run();
         Assert.Equal([(11, Ts(Play)), (1, Ts(PartnerPlay)), (2, Ts(LaterPlay))], _h.Shoko.Writes);
+    }
+
+    [Fact]
+    public async Task ARewatchWaitsForAHeldBackFilmThatNeedsSeveralFirstWatches()
+    {
+        // The film has both episodes, and its play is only reported until their first watches are written.
+        _h.Rules.ConfirmedSections = [];
+        _h.NewWatch(shokoId: 1, fid: 201, eid: 111, key: "rk1", play: "2026-02-01T20:00:00+00:00");
+        _h.NewWatch(shokoId: 2, fid: 202, eid: 112, key: "rk2", play: "2026-02-02T20:00:00+00:00");
+        _h.NewWatch(shokoId: 3, fid: 203, eid: 112, key: "rk3", play: "2026-02-03T20:00:00+00:00");
+        AddKnownFilm(Play);
+        _h.Shoko.MyList.Add(Ml(1011, 112));
+        _h.Shoko.Files[11] = _h.Shoko.Files[11] with { EpisodeIds = new[] { 111, 112 } };
+        _h.NewWatch(shokoId: 4, fid: 204, eid: 111, key: "rk4", play: LaterPlay);
+
+        var held = await _h.Run();
+
+        Assert.Contains(("R3", "reported", ""), ItemRows(held));
+        Assert.Contains(HeldR3, ItemRows(held));
+        Assert.Equal([1, 2, 3], _h.Shoko.Writes.Select(w => w.FileId));
+
+        _h.Rules.ConfirmedSections = [7];
+        await _h.Run();
+        Assert.Equal([1, 2, 3, 11, 4], _h.Shoko.Writes.Select(w => w.FileId));
     }
 
     private static RunScope OnlyFilm1 => new(RatingKeys: new HashSet<string> { "film1" });

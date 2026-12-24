@@ -29,6 +29,11 @@ public static class Reasons
     public const string StaleSnapshot = "stale_snapshot";
     public const string IgnorePolicy = "ignore_policy";
     public const string NoPlayback = "no_playback";
+
+    /// <summary>
+    /// A re-watch that needs several first watches of the same run. A later run plans it once they are all written, so
+    /// later dates of this run wait for it.
+    /// </summary>
     public const string MultiplePrerequisites = "multiple_prerequisites";
 
     /// <summary>
@@ -77,6 +82,7 @@ public static class Reasons
 
     // ---- why the runner did not write a planned action (CSV and ledger detail) ----
 
+    /// <summary>An earlier watch date of the same user and episode is not written yet, so this one waits for it.</summary>
     public const string PrerequisiteNotApplied = "prerequisite_not_applied";
     public const string Shutdown = "shutdown";
     public const string ShokoAlreadyWatched = "shoko_already_watched";
