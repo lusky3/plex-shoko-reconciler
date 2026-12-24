@@ -1,3 +1,4 @@
+using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 
@@ -12,12 +13,17 @@ internal sealed record LibraryNote(int Section, string? Title, string Reason);
 /// <param name="Items">The episodes and films of every library in <paramref name="Read"/>.</param>
 /// <param name="History">The owner's plays in those libraries, by rating key.</param>
 /// <param name="Read">The libraries that were read, in the order of the settings.</param>
-/// <param name="Notes">The libraries that were left out.</param>
+/// <param name="Notes">The libraries that were left out, and the movie libraries that are not confirmed.</param>
+/// <param name="HeldKeys">
+/// The rating keys of the films in a movie library that is not in <see cref="ReconcileRules.ConfirmedSections"/>:
+/// they are planned and listed, and nothing is written for them.
+/// </param>
 internal sealed record LibraryReading(
     IReadOnlyList<PlexItem> Items,
     IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>> History,
     IReadOnlyList<PlexSection> Read,
-    IReadOnlyList<LibraryNote> Notes)
+    IReadOnlyList<LibraryNote> Notes,
+    IReadOnlySet<string> HeldKeys)
 {
     /// <summary>
     /// A note for each movie library that has films while Shoko knows no path of any of them. That is either a library

@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
+using Shoko.Plugin.PlexReconciler.Shoko;
 using static Shoko.Plugin.PlexReconciler.Tests.RunnerHarness;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
@@ -20,6 +21,7 @@ public sealed class MovieLibraryRunTests : IDisposable
     {
         _h.Plex.Sections = [Tv, new(7, "Films", "movie")];
         _h.Rules.PlexSections = [4, 7];
+        _h.Rules.ConfirmedSections = [4, 7];
     }
 
     public void Dispose() => _h.Dispose();
@@ -251,6 +253,159 @@ public sealed class MovieLibraryRunTests : IDisposable
         Assert.Equal(["no_shoko_match"], Rows(result).Select(r => r["reason"]));
     }
 
+    // ---- a movie library that is not confirmed --------------------------------------------------------------
+
+    /// <summary>Film <c>film2</c>, unplayed in Plex and watched on AniDB: R1.</summary>
+    private void AddFilmWatchedOnAniDb()
+    {
+        _h.Shoko.MyList.Add(Ml(1012, 112, "2026-01-05T10:00:00+00:00"));
+        _h.AddFile(12, 1012, 112, "/shoko/films/f2.mkv");
+        AddFilm("film2", ["/plex/films/f2.mkv"]);
+    }
+
+    /// <summary>Rule, status and detail of the rows about a film or episode, by rule.</summary>
+    private static List<(string Rule, string Status, string Detail)> ItemRows(RunResult result) =>
+        [.. Rows(result).Where(r => r["rating_key"] != "").Select(r => (r["rule"], r["status"], r["detail"])).Order()];
+
+    private void AssertNothingWritten()
+    {
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Empty(_h.Shoko.UserWrites);
+        Assert.Empty(_h.Shoko.Syncs);
+        Assert.Empty(_h.Plex.Scrobbles);
+        Assert.Empty(_h.LedgerRows());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // a file edited by hand can hold no list at all
+    public async Task AnUnconfirmedMovieLibraryIsNotWritten(bool noList)
+    {
+        _h.Rules.ConfirmedSections = noList ? null! : [];
+        AddKnownFilm(Play);
+        AddFilmWatchedOnAniDb();
+
+        var result = await _h.Run();
+
+        AssertNothingWritten();
+        Assert.Equal(
+            [("R1", "skipped", "library_not_confirmed"), ("R2", "skipped", "library_not_confirmed")], ItemRows(result));
+        Assert.Equal([("library_not_confirmed", "Films", "id 7")], LibraryRows(result));
+        Assert.Empty(Warnings()); // it would repeat on every poll
+    }
+
+    [Fact]
+    public async Task ADryRunListsWhatAnUnconfirmedLibraryWouldDo()
+    {
+        _h.Rules.ConfirmedSections = [];
+        AddKnownFilm(Play);
+        AddFilmWatchedOnAniDb();
+
+        var result = await _h.Run(apply: false);
+
+        Assert.Equal([("R1", "dry_run", ""), ("R2", "dry_run", "")], ItemRows(result));
+        Assert.Equal([("library_not_confirmed", "Films", "id 7")], LibraryRows(result));
+    }
+
+    [Fact]
+    public async Task APairedUsersFilmIsHeldBackToo()
+    {
+        _h.Rules.ConfirmedSections = [];
+        AddKnownFilm();
+        _h.MapUser();
+        _h.AddUserPlay("film1", PartnerPlay);
+
+        var result = await _h.Run();
+
+        AssertNothingWritten();
+        Assert.Equal([("R2", "skipped", "library_not_confirmed")], ItemRows(result));
+    }
+
+    [Fact]
+    public async Task ARewatchOfAHeldBackFilmIsNotWritten()
+    {
+        _h.Rules.ConfirmedSections = [];
+        AddKnownFilm(Play);
+        _h.Shoko.MyList.Add(Ml(1099, 111, "2026-01-05T10:00:00+00:00")); // an older release, watched
+
+        var result = await _h.Run();
+
+        AssertNothingWritten();
+        Assert.Equal([("R3", "skipped", "library_not_confirmed")], ItemRows(result));
+    }
+
+    [Fact]
+    public async Task AnAlreadyWatchedManualLinkOfAHeldBackFilmIsNotSynced()
+    {
+        AddKnownFilm(Play);
+        _h.Shoko.Files[11] = _h.Shoko.Files[11] with { AniDBFileId = null, ManualLink = true };
+        _h.Shoko.Stats[11] = new ShokoUserStats(1, Ts(Play));
+        _h.Rules.ConfirmedSections = [];
+
+        await _h.Run();
+        AssertNothingWritten();
+
+        _h.Rules.ConfirmedSections = [7];
+        await _h.Run();
+        Assert.Equal([11], _h.Shoko.Syncs);
+    }
+
+    [Fact]
+    public async Task ATvLibraryNeedsNoConfirmation()
+    {
+        _h.Rules.ConfirmedSections = [];
+        _h.NewWatch();
+
+        var result = await _h.Run();
+
+        Assert.Equal([(1, Ts(Play))], _h.Shoko.Writes);
+        Assert.Equal([("library_not_confirmed", "Films", "id 7")], LibraryRows(result));
+    }
+
+    [Fact]
+    public async Task AHeldBackFilmDoesNotUseTheWriteCap()
+    {
+        _h.Rules.ConfirmedSections = [];
+        AddKnownFilm(Play);
+        _h.NewWatch();
+
+        await _h.Run(limit: 1);
+
+        Assert.Equal([(1, Ts(Play))], _h.Shoko.Writes);
+    }
+
+    [Theory]
+    [InlineData(Play, PartnerPlay)]
+    [InlineData(PartnerPlay, Play)]
+    public async Task AFileAlsoInATvLibraryIsHeldBackWithItsFilm(string filmPlay, string episodePlay)
+    {
+        _h.Rules.ConfirmedSections = [4];
+        AddKnownFilm(filmPlay);
+        _h.AddItem("rk1", "/plex/films/f1.mkv", views: 1, last: episodePlay);
+        _h.AddPlay("rk1", episodePlay);
+
+        var result = await _h.Run();
+
+        AssertNothingWritten();
+        Assert.Equal([("R2", "skipped", "library_not_confirmed")], ItemRows(result));
+    }
+
+    [Fact]
+    public async Task AConfirmedLibraryIsWrittenByTheNextRun()
+    {
+        _h.Rules.ConfirmedSections = [4];
+        AddKnownFilm(Play);
+        await _h.Run();
+        AssertNothingWritten();
+
+        _h.Rules.ConfirmedSections.Add(7);
+        var result = await _h.Run();
+        await _h.Run();
+
+        Assert.Equal([(11, Ts(Play))], _h.Shoko.Writes);
+        Assert.Empty(LibraryRows(result));
+    }
+
     // ---- quick actions -------------------------------------------------------------------------------------
 
     [Fact]
@@ -262,5 +417,21 @@ public sealed class MovieLibraryRunTests : IDisposable
 
         Assert.Empty(result.Counts);
         Assert.Empty(Rows(result));
+    }
+
+    [Fact]
+    public async Task AQuickActionRunHasNoRowForAnUnconfirmedLibrary()
+    {
+        _h.Rules.ConfirmedSections = [];
+        AddKnownFilm(Play);
+
+        var nothing = await _h.Run(scope: new RunScope(Eids: new HashSet<int> { 50 }), source: RunSources.QuickAction);
+        var film = await _h.Run(scope: new RunScope(Eids: new HashSet<int> { 111 }), source: RunSources.QuickAction);
+
+        Assert.Empty(nothing.Counts);
+        Assert.Empty(Rows(nothing));
+        Assert.Equal([("R2", "skipped", "library_not_confirmed")], ItemRows(film));
+        Assert.Empty(LibraryRows(film));
+        AssertNothingWritten();
     }
 }

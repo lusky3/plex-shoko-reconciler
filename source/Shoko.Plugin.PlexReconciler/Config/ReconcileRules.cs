@@ -34,6 +34,14 @@ public class ReconcileRules : IPluginConfiguration, IConfigurationWithNewFactory
     [Display(Name = "Users", Description = "Other Plex accounts whose plays are saved as watched for their own Shoko user. The Plex owner needs no entry.")]
     public List<UserMapping> UserMappings { get; set; } = [];
 
+    /// <summary>
+    /// The libraries, of any type, that the library picker saved since films are synced. Nothing is written for a
+    /// selected movie library that is not among them. <see cref="New"/> leaves it empty on purpose: a selection taken
+    /// over from an older version was made before films were synced.
+    /// </summary>
+    [Display(Name = "Confirmed libraries", Description = "Ids of the libraries saved in the library picker since movies are synced. Nothing is written for a selected movie library that is not listed here.")]
+    public List<int> ConfirmedSections { get; set; } = [];
+
     // How Shoko 6.0.0 reads a configuration that is not Newtonsoft-based (ShokoJsonSerializers): property names
     // as declared but matched ignoring case, enums by name.
     private static readonly JsonSerializerOptions LegacyJson = new()
