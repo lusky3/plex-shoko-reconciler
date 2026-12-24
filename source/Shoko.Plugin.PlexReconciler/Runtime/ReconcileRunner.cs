@@ -43,7 +43,7 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// apply run writes nothing for it, for the owner or a mapped user, in Plex, Shoko or AniDB. Its actions are listed as
 /// skipped with <c>library_not_confirmed</c>. The library may have been selected before films were synced, or on another
 /// Plex server where its id was a different library, and years of plays would otherwise be written before anyone could
-/// look at them.
+/// look at them. A later watch date of the same user and AniDB episode waits too (<see cref="UnconfirmedHold"/>).
 /// </para>
 /// <para>
 /// The Plex client takes its address and token from the settings on every request, while a run reads them once. So
@@ -112,10 +112,10 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var (actions, unplayed, titles, mapped, notes, heldKeys, noLibraryRead) = await PlanAsync(rules, plexUrl, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
+        var (actions, unplayed, titles, mapped, notes, hold, noLibraryRead) = await PlanAsync(rules, plexUrl, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, genericSync, _resyncs, ledger, logger, runId, apply, WriteBudget(config, limit),
-            snapshot.Index.FileState, ct, HoldBackReason(written), heldKeys, plexServerChanged);
+            snapshot.Index.FileState, ct, HoldBackReason(written), hold, plexServerChanged);
         var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
         var userUnplayed = UserUnplayed(mapped.Planned, scope, titles);
         var asked = mapped.Planned.FirstOrDefault(plan => plan.User.PlexAccountId == scope.PlexAccountId)?.User;
@@ -241,18 +241,18 @@ public sealed class ReconcileRunner(
     /// <summary>
     /// Every action a full run would plan for the owner, cut down to the ones the scope lists, the requested keys the
     /// owner has not played (<see cref="RunResult.UnplayedRequested"/>), and the same for every mapped user, plus what
-    /// there is to say about the selected libraries, the films held back and whether no library was read. The owner comes first, so a failure to
+    /// there is to say about the selected libraries, what waits for a library to be confirmed and whether no library was read. The owner comes first, so a failure to
     /// read the owner's data ends the run before anything else is asked.
     /// </summary>
     /// <param name="plexUrl">The Plex address the run started with.</param>
     /// <exception cref="PlexException">The owner's data could not be read, or the Plex server changed during the reads.</exception>
-    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items, MappedUsersPlan Mapped, IReadOnlyList<LibraryNote> Notes, IReadOnlySet<string> HeldKeys, bool NoLibraryRead)> PlanAsync(
+    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items, MappedUsersPlan Mapped, IReadOnlyList<LibraryNote> Notes, UnconfirmedHold Hold, bool NoLibraryRead)> PlanAsync(
         ReconcileRules rules, string? plexUrl, ShokoSnapshot snapshot, LedgerState written, RunScope scope, Func<bool> plexServerChanged, CancellationToken ct)
     {
         var reading = await FetchPlexAsync(rules, plexUrl, plexServerChanged, ct).ConfigureAwait(false);
         var (items, history) = (reading.Items, reading.History);
         var matcher = new PathMatcher(snapshot.Files, rules.PathMap);
-        var listed = ReconcilePlanner.Plan(
+        var planned = ReconcilePlanner.Plan(
             items,
             history,
             matcher,
@@ -260,7 +260,8 @@ public sealed class ReconcileRunner(
             rules.R2bPolicy,
             snapshot.Fresh,
             written.R1Marked,
-            written.AppliedSets).Where(scope.Lists).ToList();
+            written.AppliedSets);
+        var listed = planned.Where(scope.Lists).ToList();
         var byKey = new Dictionary<string, PlexItem>(StringComparer.Ordinal);
         foreach (var item in items)
             byKey.TryAdd(item.RatingKey, item);
@@ -271,7 +272,9 @@ public sealed class ReconcileRunner(
         // Not inside the mapped users' reads: a failure there only leaves that user out.
         StopIfPlexServerChanged(plexServerChanged);
         IReadOnlyList<LibraryNote> notes = [.. reading.Notes, .. LibraryReading.WithoutMatch(reading.Read, items, matcher)];
-        return (listed, unplayed, byKey, mapped, notes, reading.HeldKeys, reading.Read.Count == 0);
+        var hold = new UnconfirmedHold(
+            reading.HeldKeys, [.. planned, .. mapped.Planned.SelectMany(user => user.All)], ledger.SeenSuccess);
+        return (listed, unplayed, byKey, mapped, notes, hold, reading.Read.Count == 0);
     }
 
     /// <summary>
@@ -491,7 +494,7 @@ public sealed class ReconcileRunner(
     /// existing row). A write that turns out unnecessary at the last moment (Shoko already has a date) shows up in
     /// the report and nowhere else. An action's <see cref="ReconcileAction.User"/> says whose Shoko data it is about;
     /// the hold-back reason, the MyList state and the AniDB sync are the owner's, so they apply only when it is null.
-    /// The films of an unconfirmed library are held back for every user.
+    /// What waits for a movie library to be confirmed (<see cref="UnconfirmedHold"/>) is held back for every user.
     /// </summary>
     private sealed class Executor(
         IPlexClient plex,
@@ -507,7 +510,7 @@ public sealed class ReconcileRunner(
         FileStateLookup fileState,
         CancellationToken stop,
         string? holdBackReason,
-        IReadOnlySet<string> heldKeys,
+        UnconfirmedHold hold,
         Func<bool> plexServerChanged)
     {
         /// <summary>What became of each SET of this run, per Shoko user (<c>null</c>: the owner) and file.</summary>
@@ -557,7 +560,7 @@ public sealed class ReconcileRunner(
             if (ledger.SeenSuccess(action))
                 return new Outcome(action, Status.SkippedLedger);
             // Before the checks below: the admin has to confirm the library first, whatever else holds the action back.
-            if (apply && IsOfHeldFilm(action))
+            if (apply && hold.Holds(action))
                 return new Outcome(action, Status.Skipped, Reasons.LibraryNotConfirmed);
             if (holdBackReason is not null && action is { Kind: ActionKind.SetFileWatched, User: null })
                 return new Outcome(action, Status.Skipped, holdBackReason);
@@ -573,13 +576,6 @@ public sealed class ReconcileRunner(
                 ? new Outcome(action, Status.Skipped, Reasons.PlexServerChanged)
                 : null;
         }
-
-        /// <summary>
-        /// Whether a film of an unconfirmed library is behind the action, for whichever user. A file that is in a TV
-        /// library too counts: its date may be the film's.
-        /// </summary>
-        private bool IsOfHeldFilm(ReconcileAction action) =>
-            (action.RatingKey is { } key && heldKeys.Contains(key)) || action.SourceRatingKeys.Any(heldKeys.Contains);
 
         /// <summary>Asked right before each mark; once true it is not asked again, so a change back does not count.</summary>
         private bool PlexServerChanged() => _plexServerChanged = _plexServerChanged || plexServerChanged();

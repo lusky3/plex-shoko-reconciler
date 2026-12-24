@@ -60,6 +60,10 @@ Read in code, not tested on a live server.
   A picker page that was opened for another address is refused and saves nothing, also when the address changes while
   the save checks the libraries.
 
+  While a watch date of such a film waits, a later watch date of the same user and AniDB episode waits too, also in a
+  run that does not cover the film, and so do the later ones of the other episodes of a file that waits. Only plays
+  after the last known watch count, so the film's play would otherwise be lost. An earlier date is written.
+
 - **M-6** The rows about a library (M-2, M-5, P-5) are left out of a run started by a Shoko quick action. Such a run
   covers a few episodes, and a row about something else would hide that it had nothing to change.
 

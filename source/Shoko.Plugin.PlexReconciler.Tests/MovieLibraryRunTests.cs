@@ -381,7 +381,7 @@ public sealed class MovieLibraryRunTests : IDisposable
 
         AssertNothingWritten(); // its play as the first watch would be a wrong date
         Assert.Equal(
-            [("R2", "skipped", "library_not_confirmed"), ("R3", "skipped", "prerequisite_not_applied")], ItemRows(held));
+            [("R2", "skipped", "library_not_confirmed"), ("R3", "skipped", "library_not_confirmed")], ItemRows(held));
 
         _h.Rules.ConfirmedSections = [7];
         await _h.Run();
@@ -555,6 +555,175 @@ public sealed class MovieLibraryRunTests : IDisposable
 
         Assert.Equal([("R2", "skipped", "library_not_confirmed")], ItemRows(held));
         Assert.Equal([("R2", "skipped", "ledger_row_unreadable")], ItemRows(planned)); // a dry run lists what it always did
+    }
+
+    // ---- plays after a held one -----------------------------------------------------------------------------
+
+    private const string Earlier = "2026-01-05T10:00:00+00:00";
+    private const string LaterPlay = "2026-02-14T20:00:00+00:00";
+    private static readonly (string, string, string) HeldR3 = ("R3", "skipped", "library_not_confirmed");
+
+    /// <summary>AniDB episode 111, watched in an older release. The film and Shoko file 1 (TV item rk1) are files of it.</summary>
+    private void AddRewatches(string filmPlay, string episodePlay)
+    {
+        _h.Rules.ConfirmedSections = [];
+        _h.Shoko.MyList.Add(Ml(1099, 111, Earlier));
+        AddKnownFilm(filmPlay);
+        _h.NewWatch(eid: 111, play: episodePlay);
+    }
+
+    /// <summary>The same for a paired user (Shoko user 2); the owner has watched nothing.</summary>
+    private void AddUserRewatches(string filmPlay, string episodePlay)
+    {
+        _h.Rules.ConfirmedSections = [];
+        _h.MapUser();
+        _h.Shoko.UserEpisodes[2] = [new EpisodeWatch(111, Ts(Earlier))];
+        AddKnownFilm();
+        _h.Shoko.MyList.Add(Ml(12345, 111));
+        _h.AddFile(1, 12345, 111, "/shoko/a/e1.mkv");
+        _h.AddItem("rk1", "/plex/a/e1.mkv");
+        _h.AddUserPlay("film1", filmPlay);
+        _h.AddUserPlay("rk1", episodePlay);
+    }
+
+    [Theory]
+    [InlineData("full", 2)]
+    [InlineData("rating key", 1)]
+    [InlineData("file", 1)]
+    [InlineData("quick action", 1)]
+    public async Task ARewatchAfterAHeldBackFilmWaitsForItWhateverTheRunCovers(string covers, int rows)
+    {
+        // Written now, the later play would become the date after which plays count, and the film's would be lost.
+        AddRewatches(Play, PartnerPlay);
+        if (covers == "quick action")
+        {
+            // File 1 also has episode 112, which the film does not have.
+            _h.Shoko.MyList.AddRange([Ml(12345, 112), Ml(1098, 112, Earlier)]);
+            _h.Shoko.Files[1] = _h.Shoko.Files[1] with { EpisodeIds = new[] { 111, 112 } };
+        }
+        var scope = covers switch
+        {
+            "rating key" => new RunScope(RatingKeys: new HashSet<string> { "rk1" }),
+            "file" => new RunScope(FileId: 1),
+            "quick action" => new RunScope(Eids: new HashSet<int> { 112 }),
+            _ => RunScope.Full,
+        };
+
+        var held = await _h.Run(scope: scope);
+        var planned = await _h.Run(apply: false, scope: scope);
+
+        AssertNothingWritten();
+        Assert.Equal(Enumerable.Repeat(HeldR3, rows), ItemRows(held));
+        Assert.Equal(Enumerable.Repeat(("R3", "dry_run", ""), rows), ItemRows(planned));
+
+        _h.Rules.ConfirmedSections = [7];
+        await _h.Run();
+        Assert.Equal([(11, Ts(Play)), (1, Ts(PartnerPlay))], _h.Shoko.Writes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APairedUsersRewatchAfterTheirHeldBackFilmWaitsForIt(bool onlyTheEpisode)
+    {
+        AddUserRewatches(Play, PartnerPlay);
+        var scope = onlyTheEpisode ? new RunScope(RatingKeys: new HashSet<string> { "rk1" }, PlexAccountId: 20) : RunScope.Full;
+
+        var held = await _h.Run(scope: scope);
+
+        AssertNothingWritten();
+        Assert.Equal(Enumerable.Repeat(HeldR3, onlyTheEpisode ? 1 : 2), ItemRows(held));
+
+        _h.Rules.ConfirmedSections = [7];
+        await _h.Run();
+        Assert.Equal([(2, 11, Ts(Play)), (2, 1, Ts(PartnerPlay))], _h.Shoko.UserWrites);
+    }
+
+    [Fact]
+    public async Task AnEpisodeBehindAHeldBackFilmsFirstWatchIsHeldInItsOwnRunToo()
+    {
+        _h.Rules.ConfirmedSections = [];
+        AddKnownFilm(Play);
+        _h.NewWatch(eid: 111, play: PartnerPlay);
+
+        var held = await _h.Run(scope: new RunScope(RatingKeys: new HashSet<string> { "rk1" }));
+
+        AssertNothingWritten();
+        Assert.Equal([HeldR3], ItemRows(held));
+    }
+
+    [Fact]
+    public async Task ARewatchBeforeAHeldBackFilmIsWritten()
+    {
+        AddRewatches(PartnerPlay, Play);
+
+        await _h.Run();
+        Assert.Equal([(1, Ts(Play))], _h.Shoko.Writes);
+
+        _h.Rules.ConfirmedSections = [7];
+        await _h.Run();
+        Assert.Equal([(1, Ts(Play)), (11, Ts(PartnerPlay))], _h.Shoko.Writes);
+    }
+
+    [Fact]
+    public async Task ARewatchAtTheSameTimeAsAHeldBackFilmIsWritten()
+    {
+        AddRewatches(Play, Play); // the episode gets the date it would get from the film
+
+        await _h.Run();
+
+        Assert.Equal([(1, Ts(Play))], _h.Shoko.Writes);
+    }
+
+    [Fact]
+    public async Task AHeldBackFilmHoldsNoOtherEpisodeAndNoOtherUser()
+    {
+        AddRewatches(Play, PartnerPlay);
+        _h.NewWatch(shokoId: 2, fid: 222, key: "rk2", play: LaterPlay); // episode 50
+        _h.MapUser();
+        _h.Shoko.UserEpisodes[2] = [new EpisodeWatch(111, Ts(Earlier))];
+        _h.AddUserPlay("rk1", LaterPlay);
+
+        await _h.Run();
+
+        Assert.Equal([(2, Ts(LaterPlay))], _h.Shoko.Writes);
+        Assert.Equal([(2, 1, Ts(LaterPlay))], _h.Shoko.UserWrites);
+    }
+
+    [Fact]
+    public async Task AFilmTheLedgerHasAsWrittenHoldsNothingBack()
+    {
+        AddUserRewatches(Play, PartnerPlay);
+        _h.Rules.ConfirmedSections = [7];
+        await _h.Run(scope: OnlyFilm1);
+        Assert.Equal([(2, 11, Ts(Play))], _h.Shoko.UserWrites);
+        _h.Shoko.UserStats.Clear(); // unmarked in Shoko since, so it is planned again
+
+        _h.Rules.ConfirmedSections = [];
+        var result = await _h.Run();
+
+        Assert.Equal([(2, 11, Ts(Play)), (2, 1, Ts(PartnerPlay))], _h.Shoko.UserWrites);
+        Assert.Equal([("R3", "applied", ""), ("R3", "skipped_ledger", "")], ItemRows(result));
+    }
+
+    [Fact]
+    public async Task ARewatchThatWaitsHoldsTheOnesAfterItToo()
+    {
+        // File 1 has episodes 111 and 112 and waits for the film (111). Were file 2 (112) written now, its later date
+        // would lose the play of file 1.
+        AddRewatches(Play, PartnerPlay);
+        _h.Shoko.MyList.AddRange([Ml(12345, 112), Ml(1098, 112, Earlier)]);
+        _h.Shoko.Files[1] = _h.Shoko.Files[1] with { EpisodeIds = new[] { 111, 112 } };
+        _h.NewWatch(shokoId: 2, fid: 222, eid: 112, key: "rk2", play: LaterPlay);
+
+        var held = await _h.Run();
+
+        AssertNothingWritten();
+        Assert.Equal([HeldR3, HeldR3, HeldR3], ItemRows(held));
+
+        _h.Rules.ConfirmedSections = [7];
+        await _h.Run();
+        Assert.Equal([(11, Ts(Play)), (1, Ts(PartnerPlay)), (2, Ts(LaterPlay))], _h.Shoko.Writes);
     }
 
     private static RunScope OnlyFilm1 => new(RatingKeys: new HashSet<string> { "film1" });

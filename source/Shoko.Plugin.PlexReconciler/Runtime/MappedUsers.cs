@@ -7,10 +7,12 @@ using Shoko.Plugin.PlexReconciler.Shoko;
 namespace Shoko.Plugin.PlexReconciler.Runtime;
 
 /// <summary>What one mapped user's part of a run is.</summary>
-/// <param name="Listed">The user's planned actions that the run's scope lists.</param>
+/// <param name="All">Every action planned for the user, whatever the run's scope is.</param>
+/// <param name="Listed">Those of them that the scope lists.</param>
 /// <param name="History">The plays of the user's Plex account in the libraries the run read, by rating key.</param>
 internal sealed record UserPlan(
     SyncUser User,
+    IReadOnlyList<ReconcileAction> All,
     IReadOnlyList<ReconcileAction> Listed,
     IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>> History);
 
@@ -122,8 +124,8 @@ internal sealed class MappedUsers(IPlexClient plex, IShokoUserReader users, ILog
         ct.ThrowIfCancellationRequested();
         var history = plays.Sorted();
         var watches = users.ReadWatches(user.ShokoUserId);
-        var listed = MappedUserPlanner.Plan(user, items, history, matcher, watches, rules.R2bPolicy).Where(scope.Lists).ToList();
-        return new UserPlan(user, listed, history);
+        var all = MappedUserPlanner.Plan(user, items, history, matcher, watches, rules.R2bPolicy);
+        return new UserPlan(user, all, [.. all.Where(scope.Lists)], history);
     }
 
     private LeftOutUser ReadFailed(SyncUser user, Exception ex) => LeaveOut(user, Reasons.UserReadFailed, ex.GetType().Name);

@@ -101,11 +101,11 @@ Earlier versions read nothing from a movie library. So that years of plays are n
 
 The Status page says that a movie library is not confirmed only after a run of the new version. Don't take a Status page without that note to mean there is nothing to confirm.
 
-Until you save, an apply run lists what it would write for these films as `skipped` with `library_not_confirmed`. An episode in a TV library can also wait if the movie library holds the same file or the same AniDB episode. It shows `library_not_confirmed` or `prerequisite_not_applied`. No wrong date is written, and the episode is written after you save.
+Until you save, an apply run lists what it would write for these films as `skipped` with `library_not_confirmed`. An episode in a TV library also waits, with the same `library_not_confirmed`, in two cases: the movie library holds the same file, or the same person played a film of the same AniDB episode earlier and that play is still waiting. Written first, the later date would make the film's play impossible to write. If the waiting file holds more than one AniDB episode, later plays of its other episodes wait too. An earlier play is written right away. What waits is written after you save.
 
 ### After a change of the Plex URL
 
-The confirmation counts only for the Plex URL that was set when you saved the library picker, because another server uses the same library ids for other libraries. When the URL changes, films wait again as described above, until you save the picker or set the earlier URL again. This also happens when you only choose another address of the same server. TV libraries are not affected.
+The confirmation counts only for the Plex URL that was set when you saved the library picker, because another server uses the same library ids for other libraries. When the URL changes, films wait again as described above, until you save the picker or set the earlier URL again. This also happens when you only choose another address of the same server. TV libraries need no confirmation.
 
 ### A movie library you tick now
 
@@ -272,7 +272,7 @@ In the `status` and `detail` columns:
 - `capped`: the run reached "Max writes per run". The row is written on a later run, or raise the setting.
 - `skipped_ledger`: the ledger says this write was already made.
 - `failed` with `shoko_changed`: the file changed in Shoko between planning and writing. It is planned again on the next run. Any other detail on a `failed` row is the error from Plex or Shoko, or the name of the error.
-- `skipped` with `library_not_confirmed`: the action comes from a film in a movie library that is not confirmed. See [Movie libraries](#movie-libraries).
+- `skipped` with `library_not_confirmed`: the action comes from a film in a movie library that is not confirmed, or it is a later play of the same AniDB episode that waits for the film. See [Movie libraries](#movie-libraries).
 - `skipped` with `shoko_already_watched`: Shoko already has a watch date for the file. It is left alone.
 - `skipped` with `prerequisite_not_applied`: a re-watch whose first watch was not written in this run.
 - `skipped` with `shutdown`: Shoko was stopping. Planned again on the next run.
