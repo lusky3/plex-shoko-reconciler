@@ -43,7 +43,8 @@ Any of these makes the feature a failure even if positions sync:
 
 ## Findings
 
-Read in the source of Shoko 6.0.1, Shoko Relay 1.1.0 and python-plexapi. Nothing was tested on a live server.
+Read in the source of Shoko 6.0.1, Shoko Relay 1.1.0 and python-plexapi. What was tested on a live
+server is listed under "To check on a live server".
 
 - Shoko stores a position per file and user. Its "last updated" time also moves when only the audio or subtitle choice
   changes, so it doesn't prove that the position changed.
@@ -145,12 +146,17 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
 
 ## To check on a live server
 
-Before any code is written, because the design rests on them:
+Checked before any code was written, because the design rests on them. All three passed on 2026-12-23, on one server
+with one unwatched episode and the owner's token:
 
-1. Plex changes `lastViewedAt` when an unwatched item is stopped halfway. If not, every "both changed" case is reported.
-2. Writing a position to Plex changes `viewOffset`, adds no play to the history and does not mark the item played.
-   If it does either, the direction to Plex is dropped.
-3. The server's settings give the played threshold to the owner's token.
+1. Plex changes `lastViewedAt` when an unwatched item is stopped partway. Passed: it was empty before and set after.
+2. Writing a position with `POST /:/timeline` changes `viewOffset`, adds no play to the history and does not mark the
+   item played. Passed for a position at half of the item. The write also moves `lastViewedAt`.
+3. The server's settings give the played threshold to the owner's token. Passed: `LibraryVideoPlayedThreshold`.
+
+Because of the second result, `lastViewedAt` can be the time of the plugin's own write. W-2 stays safe: at that moment
+both sides hold the same position, and any later change in Shoko has a later time. A test covers this, also for the
+case that the stored position was lost.
 
 Before release:
 
