@@ -614,7 +614,10 @@ public sealed class MovieLibraryRunTests : IDisposable
 
         AssertNothingWritten();
         Assert.Equal(Enumerable.Repeat(HeldR3, rows), ItemRows(held));
-        Assert.Equal(Enumerable.Repeat(("R3", "dry_run", ""), rows), ItemRows(planned));
+        // With the library confirmed, a run that leaves the film out still has to wait for its play.
+        Assert.Equal(
+            covers == "full" ? [("R3", "dry_run", ""), ("R3", "dry_run", "")] : [("R3", "skipped", "prerequisite_not_applied")],
+            ItemRows(planned));
 
         _h.Rules.ConfirmedSections = [7];
         await _h.Run();

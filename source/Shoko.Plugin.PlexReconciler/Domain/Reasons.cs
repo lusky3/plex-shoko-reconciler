@@ -77,6 +77,7 @@ public static class Reasons
 
     // ---- why the runner did not write a planned action (CSV and ledger detail) ----
 
+    /// <summary>An earlier watch date of the same user and episode is not written yet, so this one waits for it.</summary>
     public const string PrerequisiteNotApplied = "prerequisite_not_applied";
     public const string Shutdown = "shutdown";
     public const string ShokoAlreadyWatched = "shoko_already_watched";

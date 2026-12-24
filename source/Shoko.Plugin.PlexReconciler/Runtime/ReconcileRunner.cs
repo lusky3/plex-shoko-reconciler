@@ -39,6 +39,12 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// users are planned without the ledger, so their watch dates are not held back.
 /// </para>
 /// <para>
+/// A watch date is not written while an earlier one of the same user and AniDB episode is planned and not written, also
+/// when that one is outside the run's scope (<see cref="WatchDateOrder"/>). Written first, the later date would make the
+/// earlier play impossible to write. It is listed as skipped with <c>prerequisite_not_applied</c> until a run that
+/// covers both writes them in order.
+/// </para>
+/// <para>
 /// A film of a movie library that is not confirmed (<see cref="ReconcileRules.Confirms"/>) is planned as usual, but an
 /// apply run writes nothing for it, for the owner or a mapped user, in Plex, Shoko or AniDB. Its actions are listed as
 /// skipped with <c>library_not_confirmed</c>. The library may have been selected before films were synced, or on another
@@ -115,7 +121,7 @@ public sealed class ReconcileRunner(
         var plan = await PlanAsync(apply, rules, plexUrl, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, genericSync, _resyncs, ledger, logger, runId, apply, WriteBudget(config, limit),
-            snapshot.Index.FileState, ct, HoldBackReason(written), plan.Hold, plexServerChanged);
+            snapshot.Index.FileState, ct, HoldBackReason(written), plan.Hold, plan.Order, plexServerChanged);
         var outcomes = plan.Listed.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
         var userUnplayed = UserUnplayed(plan.Mapped.Planned, scope, plan.Items);
         var asked = plan.Mapped.Planned.FirstOrDefault(user => user.User.PlexAccountId == scope.PlexAccountId)?.User;
@@ -245,6 +251,7 @@ public sealed class ReconcileRunner(
     /// <param name="Items">The items of the libraries read, by rating key.</param>
     /// <param name="Mapped">The plans of the mapped users, and who was left out.</param>
     /// <param name="Notes">What there is to say about the selected libraries.</param>
+    /// <param name="Order">Which of the watch dates planned for every user have to wait for which.</param>
     /// <param name="Hold">What this run holds back until a movie library is confirmed.</param>
     /// <param name="NoLibraryRead">Whether none of the selected libraries was read.</param>
     private sealed record RunPlan(
@@ -253,16 +260,17 @@ public sealed class ReconcileRunner(
         IReadOnlyDictionary<string, PlexItem> Items,
         MappedUsersPlan Mapped,
         IReadOnlyList<LibraryNote> Notes,
+        WatchDateOrder Order,
         UnconfirmedHold Hold,
         bool NoLibraryRead);
 
     /// <summary>
     /// Every action a full run would plan for the owner, cut down to the ones the scope lists, the requested keys the
     /// owner has not played, and the same for every mapped user, plus what there is to say about the selected
-    /// libraries, what waits for a library to be confirmed and whether no library was read. The owner comes first, so
-    /// a failure to read the owner's data ends the run before anything else is asked.
+    /// libraries, the order of the watch dates, what waits for a library to be confirmed and whether no library was
+    /// read. The owner comes first, so a failure to read the owner's data ends the run before anything else is asked.
     /// </summary>
-    /// <param name="apply">Whether the run writes. A dry run holds nothing back.</param>
+    /// <param name="apply">Whether the run writes. A dry run holds no film back.</param>
     /// <param name="plexUrl">The Plex address the run started with.</param>
     /// <exception cref="PlexException">The owner's data could not be read, or the Plex server changed during the reads.</exception>
     private async Task<RunPlan> PlanAsync(
@@ -292,12 +300,10 @@ public sealed class ReconcileRunner(
         // Not inside the mapped users' reads: a failure there only leaves that user out.
         StopIfPlexServerChanged(plexServerChanged);
         IReadOnlyList<LibraryNote> notes = [.. reading.Notes, .. LibraryReading.WithoutMatch(reading.Read, items, matcher)];
-        // Only an apply run holds anything back: a dry run lists what an apply would do once the libraries are confirmed.
-        var hold = apply
-            ? new UnconfirmedHold(
-                reading.HeldKeys, [.. planned, .. mapped.Planned.SelectMany(user => user.All)], ledger.SeenSuccess)
-            : UnconfirmedHold.Nothing;
-        return new RunPlan(listed, unplayed, byKey, mapped, notes, hold, reading.Read.Count == 0);
+        var order = new WatchDateOrder([.. planned, .. mapped.Planned.SelectMany(user => user.All)], ledger.SeenSuccess);
+        // Only an apply run holds films back: a dry run lists what an apply would do once the libraries are confirmed.
+        var hold = apply ? new UnconfirmedHold(reading.HeldKeys, order, ledger.SeenSuccess) : UnconfirmedHold.Nothing;
+        return new RunPlan(listed, unplayed, byKey, mapped, notes, order, hold, reading.Read.Count == 0);
     }
 
     /// <summary>
@@ -486,7 +492,8 @@ public sealed class ReconcileRunner(
     /// <summary>
     /// One user's writes: R1 (Plex only) first, then every R2 before any R3: an R3 may depend on an R2 of this run.
     /// The R3s go oldest play first: Shoko gives the episode the date of the file written last, and a later run only
-    /// plans the plays after the ones already written, so the ones the cap cuts off must be the newest.
+    /// plans the plays after the ones already written, so an older one has to be written before a newer one of its
+    /// episode (<see cref="WatchDateOrder"/>).
     /// </summary>
     internal static List<ReconcileAction> ExecutionOrder(IReadOnlyList<ReconcileAction> actions, RunScope scope)
     {
@@ -534,11 +541,9 @@ public sealed class ReconcileRunner(
         CancellationToken stop,
         string? holdBackReason,
         UnconfirmedHold hold,
+        WatchDateOrder order,
         Func<bool> plexServerChanged)
     {
-        /// <summary>What became of each SET of this run, per Shoko user (<c>null</c>: the owner) and file.</summary>
-        private readonly Dictionary<(int? ShokoUser, int File), Status> _setStatus = [];
-
         /// <summary>Set once the Plex server in the settings is no longer the one the run read from; it stays set.</summary>
         private bool _plexServerChanged;
 
@@ -571,8 +576,7 @@ public sealed class ReconcileRunner(
                     });
                     throw;
                 }
-                if (action is { Kind: ActionKind.SetFileWatched, FileId: { } fileId })
-                    _setStatus[(action.User?.ShokoUserId, fileId)] = outcome.Status;
+                order.Record(outcome);
                 outcomes.Add(outcome);
             }
         }
@@ -587,7 +591,7 @@ public sealed class ReconcileRunner(
                 return new Outcome(action, Status.Skipped, Reasons.LibraryNotConfirmed);
             if (holdBackReason is not null && action is { Kind: ActionKind.SetFileWatched, User: null })
                 return new Outcome(action, Status.Skipped, holdBackReason);
-            if (!PrerequisiteMet(action))
+            if (order.Waits(action))
                 return new Outcome(action, Status.Skipped, Reasons.PrerequisiteNotApplied);
             if (!apply)
                 return new Outcome(action, Status.DryRun);
@@ -602,11 +606,6 @@ public sealed class ReconcileRunner(
 
         /// <summary>Asked right before each mark; once true it is not asked again, so a change back does not count.</summary>
         private bool PlexServerChanged() => _plexServerChanged = _plexServerChanged || plexServerChanged();
-
-        /// <summary>A prerequisite SET that never ran in this run (out of scope) has no status and is not met, nor is another user's.</summary>
-        private bool PrerequisiteMet(ReconcileAction action) =>
-            action.DependsOnFileId is not { } dependency
-            || _setStatus.TryGetValue((action.User?.ShokoUserId, dependency), out var status) && status == (apply ? Status.Applied : Status.DryRun);
 
         private async Task<Outcome> WriteAsync(ReconcileAction action)
         {
