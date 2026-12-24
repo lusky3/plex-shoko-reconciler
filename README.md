@@ -103,7 +103,7 @@ The Status page says that a movie library is not confirmed only after a run of t
 
 Until you save, an apply run lists what it would write for these films as `skipped` with `library_not_confirmed`. An episode in a TV library also waits, with the same `library_not_confirmed`, in two cases: the movie library holds the same file, or the same person played a film of the same AniDB episode earlier and that play is still waiting. Written first, the later date would make the film's play impossible to write. If the waiting file holds more than one AniDB episode, later plays of its other episodes wait too. An earlier play is written right away. What waits is written after you save.
 
-Press "Apply changes" on the Status page right after you save, or let the next poll run. A webhook or Shoko action for a single episode that comes first can write a later play before an earlier one of the same AniDB episode, and the earlier one is then not written any more.
+Press "Apply changes" on the Status page after you save, or let the next poll run. A webhook or Shoko action for a single episode that comes first loses nothing: a later play of the same AniDB episode waits, as `prerequisite_not_applied`, until a full apply run writes the earlier play and then the later one.
 
 ### After a change of the Plex URL
 
@@ -276,7 +276,7 @@ In the `status` and `detail` columns:
 - `failed` with `shoko_changed`: the file changed in Shoko between planning and writing. It is planned again on the next run. Any other detail on a `failed` row is the error from Plex or Shoko, or the name of the error.
 - `skipped` with `library_not_confirmed`: the action comes from a film in a movie library that is not confirmed, or it is a later play of the same AniDB episode that waits for the film. See [Movie libraries](#movie-libraries).
 - `skipped` with `shoko_already_watched`: Shoko already has a watch date for the file. It is left alone.
-- `skipped` with `prerequisite_not_applied`: a re-watch whose first watch was not written in this run.
+- `skipped` with `prerequisite_not_applied`: an earlier play of the same AniDB episode by the same person is not written yet, because its write failed, was over the limit, or is not part of this run (a webhook or Shoko action covers only some items). If the later play were written first, the earlier one could not be written any more. The next full apply run writes them in order. Without polling, that is the next time you press "Apply changes" on the Status page. If the row keeps coming back, look in the report of a full run for the row of the earlier play: as long as that one is not written, the later ones wait.
 - `skipped` with `shutdown`: Shoko was stopping. Planned again on the next run.
 - `skipped` with `plex_server_changed`: the Plex URL or token was changed while the run was marking episodes played, so the rest were not sent. Planned again on the next run.
 - `skipped` with `ledger_row_unreadable`: a row of the plugin's ledger can't be read, so the run wrote no watch date of the Plex owner to Shoko. The Status page names the row. See [Safety notes](#safety-notes).
