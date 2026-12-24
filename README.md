@@ -103,7 +103,7 @@ The Status page says that a movie library is not confirmed only after a run of t
 
 Until you save, an apply run lists what it would write for these films as `skipped` with `library_not_confirmed`. An episode in a TV library also waits, with the same `library_not_confirmed`, in two cases: the movie library holds the same file, or the same person played a film of the same AniDB episode earlier and that play is still waiting. Written first, the later date would make the film's play impossible to write. If the waiting file holds more than one AniDB episode, later plays of its other episodes wait too. An earlier play is written right away. What waits is written after you save.
 
-Press "Apply changes" on the Status page after you save, or let the next poll run. A webhook or Shoko action for a single episode that can come first: a later play of the same AniDB episode then waits, as `prerequisite_not_applied`, until a full apply run writes the earlier play and then the later one. The exception is `partial_episode` in [the list of reasons](#reasons-you-are-likely-to-see).
+Press "Apply changes" on the Status page after you save, or let the next poll run. A webhook or Shoko action for a single episode can come first: a later play of the same AniDB episode then waits, as `prerequisite_not_applied`, until a full apply run writes the earlier play and then the later one. The exception is `partial_episode` in [the list of reasons](#reasons-you-are-likely-to-see).
 
 ### After a change of the Plex URL
 
