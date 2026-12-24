@@ -37,7 +37,7 @@ Any of these makes the feature a failure even if positions sync:
 
 | Approach | Trade-off |
 |---|---|
-| **A. Remember the last position both sides had (proposed)** | The side that differs from it is the one that changed. Needs one stored row per item. |
+| **A. Remember the last position seen on each side (proposed)** | The side that differs from it is the one that changed. Needs one stored row per item. |
 | B. The newest time wins | Nothing to store, but the times can't be trusted alone (see Findings). |
 | C. The furthest position wins | Simple, but wrong for anyone who went back. |
 
@@ -49,7 +49,10 @@ Read in the source of Shoko 6.0.1, Shoko Relay 1.1.0 and python-plexapi. Nothing
   changes, so it doesn't prove that the position changed.
 - Saving a position with the reason `PlaybackProgress` skips Shoko's "95% is watched" rule. AniDB is told only when
   the watched state changes.
-- A position can carry its own duration (`ProgressDuration`) when it belongs to another timeline than the file's.
+- A position can carry its own duration (`ProgressDuration`) when it belongs to another timeline than the file's. Shoko
+  6.0.0 doesn't have this yet, and the plugin builds against its interfaces.
+- A triggered run reads the MyList, every Shoko file and every selected library, and publishes a report. Only 200
+  reports are kept. Pauses and stops come far too often for that.
 - Plex has one position (`viewOffset`) per item, not per file. Shoko Relay writes it with `/:/timeline`,
   python-plexapi also with `/:/progress`. python-plexapi notes that time 0 does not work there.
 - Shoko Relay reads `viewOffset` from the `media.pause` and `media.stop` webhooks.
@@ -61,34 +64,49 @@ Read in the source of Shoko 6.0.1, Shoko Relay 1.1.0 and python-plexapi. Nothing
 - **I-1** Only an item whose Plex paths match exactly one Shoko file by full path. An item with several files is left
   out, because Plex does not say which one was played.
 - **I-2** Not when either side has the item as watched, or when Plex has a play of it in its history.
-- **I-3** Not when Shoko's position carries its own duration.
+- **I-3** Not when Shoko's position carries its own duration. The plugin looks for that property at run time, so it
+  keeps working on Shoko 6.0.0.
 - **I-4** Positions under 60 seconds count as none. Two positions less than 5 seconds apart count as the same.
 - **I-5** A position at or past Plex's played threshold is not copied, in either direction. The threshold is read from
   the server. When it can't be read, 90% counts towards Shoko, and nothing is written to Plex in that run. Shoko's own
   threshold is a server setting that plugins can't read, and A-3 keeps it from being applied.
 
-### Which position wins (W)
+### Which position wins, for the owner (W)
 
-The plugin stores, per user, Plex item and Shoko file, the last position both sides had.
+For each Plex item and Shoko file the plugin stores the last position it saw on each side.
 
 | Since then | Result |
 |---|---|
 | Only Plex changed | Copy to Shoko |
-| Only Shoko changed | Copy to Plex (owner only) |
+| Only Shoko changed | Copy to Plex |
 | Neither changed | Nothing |
-| Both changed | Copy the one whose time is newer by at least 2 minutes, else report `position_conflict` |
+| Both changed | Copy the one that is certainly newer (W-2), else report `position_conflict` |
 | Nothing stored, one side has a position | Copy it |
 | Nothing stored, both have one | As "both changed" |
 
-- **W-1** A side that went back to none counts as changed. Nothing is copied then, so a cleared position does not come
-  back from the other side.
-- **W-2** When a time needed for the comparison is missing, the result is `position_conflict`.
-- **W-3** The stored position changes only after a successful write, or when both sides already agree.
-- **W-4** A stored position belongs to one Plex server. After a change of server it is ignored.
+- **W-1** A side that went back to none is stored as such, and nothing is copied. The other side's old position does not
+  come back, and a later change on either side is again "only one changed".
+- **W-2** "Certainly newer" needs a time that can be trusted:
+  - Plex is newer when its `lastViewedAt` is later than Shoko's "last updated". That time can be too late but never too
+    early, so this is safe.
+  - Shoko is newer only when the plugin itself saw the position change, through Shoko's save event, and that was later
+    than Plex's `lastViewedAt`. "Last updated" is not enough, because a new subtitle choice moves it too.
+  - The difference must be at least 2 minutes. A missing time means a conflict.
+- **W-3** What is stored changes after a successful write, when both sides agree, and for W-1. A conflict stays until
+  someone plays the item again on either side, which gives a clear time.
+- **W-4** What is stored belongs to one Plex server. After a change of server it is ignored.
+
+### Paired users (B)
+
+- **B-1** Their position comes from the webhook only and goes to Shoko only. Nothing is stored for them, and the W table
+  does not apply.
+- **B-2** The webhook is sent when they pause or stop, so its position is the current one. It is written also when it is
+  earlier than Shoko's, because people go back.
+- **B-3** It is dropped when Shoko has the file as watched, or when Shoko's position was saved after the webhook arrived.
 
 ### Writing (A)
 
-- **A-1** Both sides are read again right before a write. If either changed since planning, the write is dropped with
+- **A-1** Both sides are read again right before a write; for a paired user only Shoko, as Plex doesn't show theirs. If either changed since planning, the write is dropped with
   `position_changed`.
 - **A-2** Nothing is written to a Plex item that is being played at that moment. If that can't be read, nothing is
   written to Plex in that run.
@@ -99,22 +117,25 @@ The plugin stores, per user, Plex item and Shoko file, the last position both si
 
 ### Triggers (T)
 
-- **T-1** Every run copies the owner's positions for the items in its scope.
-- **T-2** The webhook accepts `media.pause` and `media.stop` while the feature is on. For the owner it starts a run for
-  that item. For a paired user it copies the position in the webhook to their Shoko user.
-- **T-3** For a paired user the webhook's position is the newest by definition, unless Shoko's changed after the
-  webhook arrived.
-- **T-4** A position saved in Shoko by something else queues a run for that item, at most once per minute per file. The
-  plugin's own saves don't.
-- **T-5** A run started by T-2 or T-4 handles positions only. It never writes a watch date or marks anything played.
+- **T-1** Every full run copies the owner's positions and lists them in its report. When the MyList can't be read the run
+  ends before that, as today.
+- **T-2** The webhook accepts `media.pause` and `media.stop` while the feature is on.
+- **T-3** A position saved in Shoko by something else is copied too, at most once per minute per file. The plugin's own
+  saves don't count.
+- **T-4** T-2 and T-3 don't start a run. They use a light path that reads only the one Plex item and the one Shoko file,
+  needs no MyList, publishes no report, and can only copy a position. It never writes a watch date or marks anything
+  played. It never overlaps a run: requests wait, and for one item and user the newest replaces an older one.
+- **T-5** To find the Plex item of a Shoko file, the light path uses the item list of the latest read of the libraries.
+  When a file isn't in it, the libraries are listed again, at most once an hour.
+- **T-6** The write cap counts per run. The light path writes at most one position per request.
 
 ### Settings, pages and storage (U)
 
 - **U-1** One setting, "Sync resume positions", off by default.
 - **U-2** Report rows use rule `R5`, with the old and the new position. Run and Reported pages show them as times.
-- **U-3** Positions have their own ledger table with one row per item. They are not added to the list of writes, which
+- **U-3** Positions have their own ledger table with one row per item, which also holds the time and result of the last copy. They are not added to the list of writes, which
   would grow with every pause. An older version ignores the table.
-- **U-4** Status says when paired users exist but no webhook token is set, because their positions then don't sync.
+- **U-4** Status shows the latest copies and open conflicts, including those of the light path. It also says when paired users exist but no webhook token is set, because their positions then don't sync.
 
 ### Documentation (D)
 

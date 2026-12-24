@@ -23,7 +23,7 @@ a run finds nothing in it and does not say so. After this change films sync like
 
 | Approach | Trade-off |
 |---|---|
-| **A. Ask Plex for each library's type at the start of a run (proposed)** | One more request per run. Nothing new is stored, and existing selections work. |
+| **A. Ask Plex for each library's type at the start of a run (proposed)** | One more request per run. The type is always right. Only the confirmation in M-5 is stored. |
 | B. Store the type with the selection | No extra request, but old selections have no type and it can become wrong. |
 | C. Ask every library for films and episodes | No type needed, but every library is listed twice, and unsupported types still fail silently. |
 
@@ -48,6 +48,11 @@ Read in code, not tested on a live server.
 - **M-3** The change check of the Plex address and token covers the library list too.
 - **M-4** When the list itself can't be read, the run fails as for any other Plex error while planning.
 
+- **M-5** A movie library that was ticked before this version is not written for until the admin saves the library picker
+  once. Until then a dry run lists what it would do, an apply run reports its actions as `library_not_confirmed`, and
+  Status says so with a link to the picker. Otherwise an install with polling on would write years of film plays right
+  after the update, before anyone could look at them.
+
 ### Planning and writing (P)
 
 - **P-1** R1 to R4 apply to a film exactly as to an episode, also for paired users and for files linked by hand.
@@ -69,7 +74,7 @@ Read in code, not tested on a live server.
 ### Documentation (D)
 
 - **D-1** README: movie libraries, mixed libraries, and split films. SPEC: the reading step and the new reasons.
-- **D-2** The release notes say that a movie library ticked earlier starts to sync with this version, past plays
+- **D-2** The release notes say that a movie library ticked earlier has to be confirmed (M-5), that past plays are
   included, and advise a dry run first.
 
 ## To check on a live server
