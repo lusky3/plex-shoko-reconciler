@@ -1,6 +1,7 @@
 # Resume position
 
-Status: approved on 2026-12-23, not implemented yet. Target: after movie libraries.
+Status: approved on 2026-12-23, not implemented yet. Changed on 2026-12-24 while
+planning, and that change waits for approval: I-1, I-2, I-6, W-1, B-3, A-6, T-2 and T-4. Target: `0.1.0-rc.10`.
 
 ## Intent
 
@@ -63,14 +64,18 @@ server is listed under "To check on a live server".
 ### Which items (I)
 
 - **I-1** Only an item whose Plex paths match exactly one Shoko file by full path. An item with several files is left
-  out, because Plex does not say which one was played.
-- **I-2** Not when either side has the item as watched, or when Plex has a play of it in its history.
+  out, because Plex does not say which one was played. A Shoko file that several Plex items use is left out too, for
+  example a file with two episodes: each item has its own position, and they would overwrite each other.
+- **I-2** Not when either side has the item as watched, or when Plex has a play of it in its history. For a paired user the
+  history is that account's. When the history can't be read, nothing is copied for the item.
 - **I-3** Not when Shoko's position carries its own duration. The plugin looks for that property at run time, so it
   keeps working on Shoko 6.0.0.
 - **I-4** Positions under 60 seconds count as none. Two positions less than 5 seconds apart count as the same.
 - **I-5** A position at or past Plex's played threshold is not copied, in either direction. The threshold is read from
   the server. When it can't be read, 90% counts towards Shoko, and nothing is written to Plex in that run. Shoko's own
   threshold is a server setting that plugins can't read, and A-3 keeps it from being applied.
+- **I-6** Not for a film of a movie library that is not confirmed (`specs/movie-libraries.md`). A dry run lists it, as
+  it does for watch dates.
 
 ### Which position wins, for the owner (W)
 
@@ -86,7 +91,8 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
 | Nothing stored, both have one | As "both changed" |
 
 - **W-1** A side that went back to none is stored as such, and nothing is copied. The other side's old position does not
-  come back, and a later change on either side is again "only one changed".
+  come back, and a later change on either side is again "only one changed". When the other side changed
+  in the same time, W-2 decides: if the side without a position is the newer one, both are stored and nothing is copied.
 - **W-2** "Certainly newer" needs a time that can be trusted:
   - Plex is newer when its `lastViewedAt` is later than Shoko's "last updated". That time can be too late but never too
     early, so this is safe.
@@ -103,7 +109,10 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
   does not apply.
 - **B-2** The webhook is sent when they pause or stop, so its position is the current one. It is written also when it is
   earlier than Shoko's, because people go back.
-- **B-3** It is dropped when Shoko has the file as watched, or when Shoko's position was saved after the webhook arrived.
+- **B-3** It is dropped when Shoko has the file as watched, or when Shoko's data for it was saved later than 2 minutes
+  before the webhook arrived. The 2 minutes cover a webhook that was delayed on its way. A save by the plugin itself does
+  not count, so that a pause followed by a stop copies both. A webhook that is delayed for longer can't be recognised,
+  because the design does not rely on a time inside it.
 
 ### Writing (A)
 
@@ -115,17 +124,22 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
   and date stay as they were.
 - **A-4** Positions are written after all watch dates and marks, and share "Max writes per run" with them.
 - **A-5** A dry run lists what it would copy and stores nothing.
+- **A-6** After a write to Plex the item is read again, at most twice, after 1 and after 4 more seconds. If Plex does not
+  show the new position, the write counts as failed with `position_not_saved` and nothing is stored. Otherwise the next
+  run would take Plex's old position for a new one and copy it over Shoko's. After two such failures in a row, a run
+  writes no further position to Plex.
 
 ### Triggers (T)
 
 - **T-1** Every full run copies the owner's positions and lists them in its report. When the MyList can't be read the run
   ends before that, as today.
-- **T-2** The webhook accepts `media.pause` and `media.stop` while the feature is on.
+- **T-2** The webhook accepts `media.pause` and `media.stop` while the feature is on. One from the owner is handled 10
+  seconds later, because Plex can send a webhook before it has saved what the webhook is about.
 - **T-3** A position saved in Shoko by something else is copied too, at most once per minute per file. The plugin's own
   saves don't count.
-- **T-4** T-2 and T-3 don't start a run. They use a light path that reads only the one Plex item and the one Shoko file,
-  needs no MyList, publishes no report, and can only copy a position. It never writes a watch date or marks anything
-  played. It never overlaps a run: requests wait, and for one item and user the newest replaces an older one.
+- **T-4** T-2 and T-3 don't start a run. They use a light path that reads only the one Plex item with its history and the
+  one Shoko file, needs no MyList, publishes no report, and can only copy a position. It never writes a watch date or
+  marks anything played. It never overlaps a run: requests wait, and for one item and user the newest replaces an older one.
 - **T-5** To find the Plex item of a Shoko file, the light path uses the item list of the latest read of the libraries.
   When a file isn't in it, the libraries are listed again, at most once an hour.
 - **T-6** The write cap counts per run. The light path writes at most one position per request.
@@ -160,5 +174,6 @@ case that the stored position was lost.
 
 Before release:
 
-4. The pause and stop webhooks carry `viewOffset` and the account id, also for a paired user.
+4. The pause and stop webhooks carry `viewOffset` and the account id, also for a paired user, and the history of one
+   item can be asked for with `metadataItemID`.
 5. A position goes from Plex to Shoko and back without a further write in the next run.
