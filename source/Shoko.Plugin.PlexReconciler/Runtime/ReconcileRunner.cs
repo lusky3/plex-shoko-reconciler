@@ -499,7 +499,7 @@ public sealed class ReconcileRunner(
     {
         var marks = actions.Where(a => a.Kind == ActionKind.MarkPlexPlayed);
         var sets = actions.Where(a => a.Kind == ActionKind.SetFileWatched).ToList();
-        var rewatches = sets.Where(a => a.Rule == Rule.R3).OrderBy(a => a.When); // stable: equal dates keep the planner's order
+        var rewatches = WatchDateOrder.InOrder(sets.Where(a => a.Rule == Rule.R3));
         return [.. marks.Concat(sets.Where(a => a.Rule != Rule.R3)).Concat(rewatches).Where(scope.Executes)];
     }
 

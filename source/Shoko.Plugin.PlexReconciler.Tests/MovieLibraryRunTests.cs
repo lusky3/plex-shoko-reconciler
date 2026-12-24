@@ -679,6 +679,23 @@ public sealed class MovieLibraryRunTests : IDisposable
     }
 
     [Fact]
+    public async Task ARewatchWaitsForAHeldBackFilmOfTheSameTimeThatHasAnotherEpisodeToo()
+    {
+        AddRewatches(Play, Play);
+        _h.Shoko.MyList.AddRange([Ml(1011, 112), Ml(1098, 112, Earlier)]);
+        _h.Shoko.Files[11] = _h.Shoko.Files[11] with { EpisodeIds = new[] { 111, 112 } };
+
+        var held = await _h.Run();
+
+        AssertNothingWritten();
+        Assert.Equal([HeldR3, HeldR3], ItemRows(held));
+
+        _h.Rules.ConfirmedSections = [7];
+        await _h.Run();
+        Assert.Equal([(11, Ts(Play)), (1, Ts(Play))], _h.Shoko.Writes);
+    }
+
+    [Fact]
     public async Task AHeldBackFilmHoldsNoOtherEpisodeAndNoOtherUser()
     {
         AddRewatches(Play, PartnerPlay);

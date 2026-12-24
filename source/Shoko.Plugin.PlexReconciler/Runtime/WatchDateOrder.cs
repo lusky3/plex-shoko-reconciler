@@ -6,9 +6,10 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// Which watch dates of a run have to be written before which. The planner counts only plays after the last known
 /// watch of an episode (R3). A later date of the same episode written first would become that watch, and the earlier
 /// play would never be written. So a date waits for every earlier one of the same user (the owner, or that Shoko user)
-/// that shares an AniDB episode with it. A re-watch that is only reported because it needs several first watches of this
-/// run (<see cref="Reasons.MultiplePrerequisites"/>) is such an earlier date too: a later run plans it once they are all
-/// written. Nothing waits for a play reported as <see cref="Reasons.PartialEpisode"/>, a known limit (SPEC.md, 5.4).
+/// that shares an AniDB episode with it, and for some of the same date (<see cref="Before"/>). A re-watch that is only
+/// reported because it needs several first watches of this run (<see cref="Reasons.MultiplePrerequisites"/>) is such an
+/// earlier date too: a later run plans it once they are all written. Nothing waits for a play reported as
+/// <see cref="Reasons.PartialEpisode"/>, a known limit (SPEC.md, 5.4).
 /// </summary>
 internal sealed class WatchDateOrder
 {
@@ -26,7 +27,7 @@ internal sealed class WatchDateOrder
     public WatchDateOrder(IEnumerable<ReconcileAction> planned, Func<ReconcileAction, bool> alreadyWritten)
     {
         _alreadyWritten = alreadyWritten;
-        Sets = [.. planned.Where(IsPlannedDate).Select(a => a with { Kind = ActionKind.SetFileWatched }).OrderBy(a => a.When)];
+        Sets = [.. InOrder(planned.Where(IsPlannedDate).Select(a => a with { Kind = ActionKind.SetFileWatched }))];
         foreach (var set in Sets)
         {
             foreach (var eid in set.Eids)
@@ -39,18 +40,28 @@ internal sealed class WatchDateOrder
         }
     }
 
-    /// <summary>The planned SETs of every user, oldest first. A report that counts is in here as the SET it will be.</summary>
+    /// <summary>The planned SETs of every user, <see cref="InOrder"/>. A report that counts is in here as the SET it will be.</summary>
     public IReadOnlyList<ReconcileAction> Sets { get; }
 
     /// <summary>
     /// The planned SETs that <paramref name="action"/> has to follow, one of them more than once when they share several
-    /// episodes. Equal dates are not among them: the episode gets the same date from either.
+    /// episodes. One with an equal date is among them only when it comes first and has an episode the action does not
+    /// have: that episode would lose the date. The others get the same date from either.
     /// </summary>
     public IEnumerable<ReconcileAction> Before(ReconcileAction action) =>
         action.Kind != ActionKind.SetFileWatched
             ? []
             : action.Eids.SelectMany(eid =>
-                _setsByEpisode.GetValueOrDefault((action.User?.ShokoUserId, eid), []).TakeWhile(set => set.When < action.When));
+                _setsByEpisode.GetValueOrDefault((action.User?.ShokoUserId, eid), [])
+                    .TakeWhile(set => set.When <= action.When && set != action)
+                    .Where(set => set.When < action.When || !set.Eids.All(action.Eids.Contains)));
+
+    /// <summary>
+    /// The order one user's SETs are written in: oldest first, and of equal dates the one with the most episodes, then
+    /// the planner's order. <see cref="Before"/> only looks back in this order, so no two SETs wait for each other.
+    /// </summary>
+    public static IEnumerable<ReconcileAction> InOrder(IEnumerable<ReconcileAction> sets) =>
+        sets.OrderBy(set => set.When).ThenByDescending(set => set.Eids.Count);
 
     /// <summary>
     /// Whether the action has to wait for a later run: the first watch it depends on was not written in this run, or an

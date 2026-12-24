@@ -219,6 +219,101 @@ public sealed class WatchDateOrderRunTests : IDisposable
         Assert.Equal([(1, Ts(First))], Written());
     }
 
+    // ---- equal dates and files with several episodes -----------------------------------------------------------
+
+    /// <summary>
+    /// Files 5 (episodes 111 and 112) and 4 (112) were played at the same time. Written first, file 4 would lose the
+    /// play of file 5 for episode 111. The planner lists file 4 first, by rating key.
+    /// </summary>
+    private void TwoPlaysAtTheSameTime(bool partner = false)
+    {
+        WatchedBefore(111, partner);
+        WatchedBefore(112, partner);
+        Release(5, Second, [111, 112], partner);
+        Release(4, Second, [112], partner);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APlayWaitsForAWaitingOneOfTheSameTimeThatHasAnotherEpisodeToo(bool partner)
+    {
+        TwoPlaysAtTheSameTime(partner);
+        Release(11, First, [111], partner);
+        FailWrite(11);
+
+        for (var i = 0; i < 2; i++)
+            Assert.Equal([Failed, Waits, Waits], Rows(await Run()));
+        Assert.Empty(Written(partner));
+
+        _h.Shoko.ThrowOnWrite.Clear();
+        await Run();
+        Assert.Equal([(11, Ts(First)), (5, Ts(Second)), (4, Ts(Second))], Written(partner));
+    }
+
+    [Fact]
+    public async Task APlayWaitsForAFailedOneOfTheSameTimeThatHasAnotherEpisodeToo()
+    {
+        TwoPlaysAtTheSameTime();
+        FailWrite(5);
+
+        Assert.Equal([Failed, Waits], Rows(await Run()));
+
+        _h.Shoko.ThrowOnWrite.Clear();
+        await Run();
+        Assert.Equal([5, 4], Written().Select(w => w.File));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunWaitsForAPlayOfTheSameTimeItLeavesOutThatHasAnotherEpisodeToo(bool apply)
+    {
+        TwoPlaysAtTheSameTime();
+
+        Assert.Equal([Waits], Rows(await Run(apply, Only("rk4"))));
+
+        await Run();
+        Assert.Equal([5, 4], Written().Select(w => w.File));
+    }
+
+    /// <summary>Files 4 (112 and 113) and 5 (111 and 112): each has an episode the other does not have.</summary>
+    private void TwoOverlappingPlaysAtTheSameTime()
+    {
+        foreach (var eid in new[] { 111, 112, 113 })
+            WatchedBefore(eid);
+        Release(5, Second, [111, 112]);
+        Release(4, Second, [112, 113]);
+    }
+
+    [Fact]
+    public async Task OfTwoOverlappingPlaysAtTheSameTimeOnlyTheSecondWaits()
+    {
+        TwoOverlappingPlaysAtTheSameTime();
+        FailWrite(4);
+
+        Assert.Equal([Waits], Rows(await Run(scope: Only("rk5"))));
+        Assert.Equal([Failed, Waits], Rows(await Run()));
+
+        _h.Shoko.ThrowOnWrite.Clear();
+        Assert.Equal([Applied, Applied], Rows(await Run()));
+        Assert.Equal([4, 5], Written().Select(w => w.File));
+    }
+
+    // A known limit (SPEC.md, section 5.4): only a play after the latest known watch counts as a re-watch.
+    [Fact]
+    public async Task KnownLimitTheSecondOfTwoOverlappingPlaysAtTheSameTimeIsLostWhenItsWriteFails()
+    {
+        TwoOverlappingPlaysAtTheSameTime();
+        FailWrite(5);
+
+        Assert.Equal([Applied, Failed], Rows(await Run()));
+
+        _h.Shoko.ThrowOnWrite.Clear();
+        Assert.Equal(("reported", "no_playback", ""), Row(await Run(), 5));
+        Assert.Equal([4], Written().Select(w => w.File));
+    }
+
     [Fact]
     public async Task OtherEpisodesAndOtherUsersDoNotWait()
     {
