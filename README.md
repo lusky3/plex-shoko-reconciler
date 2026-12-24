@@ -35,7 +35,7 @@ Add the plugin's repository to Shoko, then install from there:
 3. Open Settings > Plugin Management > Browse, find "Plex AniDB Reconciler" and press "Install". Shoko shows the release notes first; confirm there.
 4. When the plugin is listed under Installed with a "Restart required" badge, restart Shoko. Plugins register their services when the server starts.
 
-Shoko shows a release candidate by its number: `v0.1.0-rc.8` is `0.1.0-dev.8` or `0.1.0.8`.
+Shoko shows a release candidate by its number: `v0.1.0-rc.9` is `0.1.0-dev.9` or `0.1.0.9`.
 
 ### Updating to a newer release candidate
 
@@ -43,7 +43,7 @@ If you ticked a movie library in an earlier version, read [Movie libraries](#mov
 
 Install the new version from Browse as above and restart Shoko. All releases so far are release candidates, which Shoko files under its Dev channel. A stable Shoko server doesn't list those under "Check For Updates" and doesn't install them by itself. On Shoko 6.0.1 you can change that for all plugins with the environment variable `SHOKO_PLUGIN_UPDATE_CHANNEL=Dev`.
 
-Update Shoko to 6.0.1 before you go from rc.7 or older to rc.8. Those candidates were all plain `0.1.0`, and Shoko 6.0.0 takes that for a newer version than `0.1.0.8`: it goes on loading the old one, and Browse lists rc.8 only under "Show older versions". If you stay on 6.0.0, uninstall the old version first, with "Remove plugin configuration" unticked, then install `0.1.0-dev.8` from "Show older versions". Uninstalling leaves the ledger and the reports in place.
+Update Shoko to 6.0.1 before you go from rc.7 or older to rc.8 or newer. Those candidates were all plain `0.1.0`, and Shoko 6.0.0 takes that for a newer version than `0.1.0.9`: it goes on loading the old one, and Browse lists the new one only under "Show older versions". If you stay on 6.0.0, uninstall the old version first, with "Remove plugin configuration" unticked, then install `0.1.0-dev.9` from "Show older versions". Uninstalling leaves the ledger and the reports in place.
 
 ### By hand
 
