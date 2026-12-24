@@ -54,10 +54,10 @@ public sealed record ShokoUserWatches(
     IReadOnlyDictionary<int, ShokoUserStats> ByVideo,
     IReadOnlyList<EpisodeWatch> Episodes);
 
-/// <summary>One Plex library item (an episode) with every file path of its media parts.</summary>
+/// <summary>One Plex library item (an episode or a film) with every file path of its media parts.</summary>
 /// <param name="Title">
-/// Report only: what a person calls the episode (see <see cref="DisplayTitle"/>), or null when Plex sent nothing
-/// usable. It comes from Plex metadata, so treat it as untrusted text.
+/// Report only: what a person calls the item (see <see cref="DisplayTitle"/> and <see cref="FilmTitle"/>), or null
+/// when Plex sent nothing usable. It comes from Plex metadata, so treat it as untrusted text.
 /// </param>
 public sealed record PlexItem(
     string RatingKey,
@@ -65,7 +65,8 @@ public sealed record PlexItem(
     EquatableArray<string> Paths,
     int ViewCount,
     DateTimeOffset? LastViewedAt,
-    string? Title = null)
+    string? Title = null,
+    bool IsFilm = false)
 {
     /// <summary>
     /// <c>Show S01E05 Episode title</c>, leaving out whatever is missing: <c>Show E05</c>, <c>S01E05 Episode title</c>,
@@ -76,6 +77,15 @@ public sealed record PlexItem(
         var code = Numbered('S', season) + Numbered('E', episode);
         var text = string.Join(' ', new[] { show?.Trim(), code, title?.Trim() }.Where(part => !string.IsNullOrEmpty(part)));
         return text.Length == 0 ? null : text;
+    }
+
+    /// <summary><c>Film (1988)</c>, or just the title when the year is missing or 0. Null without a title.</summary>
+    public static string? FilmTitle(string? title, int? year)
+    {
+        var name = title?.Trim();
+        if (string.IsNullOrEmpty(name))
+            return null;
+        return year is > 0 ? string.Create(CultureInfo.InvariantCulture, $"{name} ({year})") : name;
     }
 
     private static string Numbered(char prefix, int? number) =>

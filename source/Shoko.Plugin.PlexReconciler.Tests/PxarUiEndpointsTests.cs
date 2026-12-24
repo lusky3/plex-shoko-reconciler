@@ -42,6 +42,8 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
         public Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct = default) => throw new NotSupportedException();
 
+        public Task<IReadOnlyList<PlexItem>> ListFilmsAsync(int section, CancellationToken ct = default) => throw new NotSupportedException();
+
         public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct = default) =>
             throw new NotSupportedException();
 

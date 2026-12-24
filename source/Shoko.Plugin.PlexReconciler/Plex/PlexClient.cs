@@ -13,7 +13,7 @@ public sealed record PlexConnection(string BaseUrl, string Token, string ClientI
 }
 
 /// <summary>
-/// Plex Media Server HTTP client: library sections, paged episode watch state, accounts, play history per account, and scrobble writes.
+/// Plex Media Server HTTP client: library sections, paged episode and film watch state, accounts, play history per account, and scrobble writes.
 /// Error messages name the backend, method, and host-less path, never the token or raw response payload.
 /// </summary>
 public sealed class PlexClient : IPlexClient
@@ -138,15 +138,22 @@ public sealed class PlexClient : IPlexClient
         }
     }
 
-    public async Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct = default)
+    public Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct = default) =>
+        ListItemsAsync(section, "type=4", ParseEpisode, ct);
+
+    public Task<IReadOnlyList<PlexItem>> ListFilmsAsync(int section, CancellationToken ct = default) =>
+        ListItemsAsync(section, "type=1", ParseFilm, ct);
+
+    private async Task<IReadOnlyList<PlexItem>> ListItemsAsync(
+        int section, string query, Func<JsonElement, int, PlexItem> parse, CancellationToken ct)
     {
         var path = $"/library/sections/{section.ToString(CultureInfo.InvariantCulture)}/all";
-        var raw = await PagedAsync(path, "type=4", EpisodeSignature, ct).ConfigureAwait(false);
+        var raw = await PagedAsync(path, query, ItemSignature, ct).ConfigureAwait(false);
         try
         {
             var items = new List<PlexItem>(raw.Count);
             foreach (var entry in raw)
-                items.Add(ParseEpisode(entry, section));
+                items.Add(parse(entry, section));
             return items;
         }
         catch (Exception ex) when (IsMalformedBody(ex))
@@ -539,15 +546,24 @@ public sealed class PlexClient : IPlexClient
         return container;
     }
 
-    private static PlexItem ParseEpisode(JsonElement m, int section)
+    private static PlexItem ParseEpisode(JsonElement m, int section) => ParseItem(m, section) with { Title = ParseDisplayTitle(m) };
+
+    private static PlexItem ParseFilm(JsonElement m, int section) =>
+        ParseItem(m, section) with
+        {
+            IsFilm = true,
+            Title = PlexItem.FilmTitle(OptionalText(m, "title"), OptionalIndex(m, "year")),
+        };
+
+    /// <summary>What episodes and films have in common: everything but the title.</summary>
+    private static PlexItem ParseItem(JsonElement m, int section)
     {
         if (m.ValueKind != JsonValueKind.Object)
-            throw new InvalidDataException("Episode entry is not an object");
+            throw new InvalidDataException("Item entry is not an object");
         if (!m.TryGetProperty("ratingKey", out var rkEl) || rkEl.ValueKind == JsonValueKind.Null)
             throw new InvalidDataException("Missing ratingKey");
 
-        return new PlexItem(
-            ParseScalarString(rkEl), section, ParsePartPaths(m), ParseViewCount(m), ParseLastViewedAt(m), ParseDisplayTitle(m));
+        return new PlexItem(ParseScalarString(rkEl), section, ParsePartPaths(m), ParseViewCount(m), ParseLastViewedAt(m));
     }
 
     /// <summary>The title is only shown in reports, so nothing in it fails the item: an unusable part is left out.</summary>
@@ -561,7 +577,7 @@ public sealed class PlexClient : IPlexClient
     private static string? OptionalText(JsonElement entry, string name) =>
         entry.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
 
-    /// <summary>A season or episode number, sent as a number or as digits in a string; anything else is null.</summary>
+    /// <summary>A season or episode number or a year, sent as a number or as digits in a string; anything else is null.</summary>
     private static int? OptionalIndex(JsonElement entry, string name)
     {
         if (!entry.TryGetProperty(name, out var el))
@@ -574,7 +590,7 @@ public sealed class PlexClient : IPlexClient
         };
     }
 
-    /// <summary>The file path of every part of every media version of an episode.</summary>
+    /// <summary>The file path of every part of every media version of an item.</summary>
     private static List<string> ParsePartPaths(JsonElement episode)
     {
         var paths = new List<string>();
@@ -627,7 +643,7 @@ public sealed class PlexClient : IPlexClient
         return IsZeroNumber(lvEl) ? null : ParseEpochUtc(lvEl);
     }
 
-    private static string? EpisodeSignature(JsonElement m) =>
+    private static string? ItemSignature(JsonElement m) =>
         m.TryGetProperty("ratingKey", out var rk) && rk.ValueKind != JsonValueKind.Null
             ? TokenSignature(rk)
             : null;

@@ -33,11 +33,22 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         public async Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct)
         {
+            await GateAsync(ct);
+            return await inner.ListEpisodesAsync(section, ct);
+        }
+
+        public async Task<IReadOnlyList<PlexItem>> ListFilmsAsync(int section, CancellationToken ct)
+        {
+            await GateAsync(ct);
+            return await inner.ListFilmsAsync(section, ct);
+        }
+
+        private async Task GateAsync(CancellationToken ct)
+        {
             if (Hold is { } hold)
                 await hold.WaitAsync(ct);
             if (Throw is { } failure)
                 throw failure;
-            return await inner.ListEpisodesAsync(section, ct);
         }
 
         public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct) =>

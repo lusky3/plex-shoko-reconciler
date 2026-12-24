@@ -91,7 +91,13 @@ internal sealed class FakePlex : IPlexClient
     public Action<string>? OnScrobble { get; set; }
     public int Reads { get; private set; }
 
-    /// <summary>Runs at the start of every episode listing.</summary>
+    /// <summary>The server's libraries. While <c>null</c>, ids 1 to 9, all TV libraries.</summary>
+    public IReadOnlyList<PlexSection>? Sections { get; set; }
+
+    /// <summary>The section of every history read, the owner's and the accounts', in order.</summary>
+    public List<int> HistoryReads { get; } = [];
+
+    /// <summary>Runs at the start of every episode or film listing.</summary>
     public Action? OnList { get; set; }
 
     /// <summary>Runs at the start of every read of the owner's history.</summary>
@@ -104,18 +110,23 @@ internal sealed class FakePlex : IPlexClient
     public TimeProvider? ScrobbleClock { get; set; }
 
     public Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<PlexSection>>([]);
+        Task.FromResult(Sections ?? [.. Enumerable.Range(1, 9).Select(id => new PlexSection(id, $"Library {id}", PlexSectionTypes.Show))]);
 
-    public Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct)
+    public Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct) => List(section, films: false, ct);
+
+    public Task<IReadOnlyList<PlexItem>> ListFilmsAsync(int section, CancellationToken ct) => List(section, films: true, ct);
+
+    private Task<IReadOnlyList<PlexItem>> List(int section, bool films, CancellationToken ct)
     {
         Reads++;
         OnList?.Invoke();
         ct.ThrowIfCancellationRequested();
-        return Task.FromResult<IReadOnlyList<PlexItem>>(Items.Where(i => i.Section == section).ToList());
+        return Task.FromResult<IReadOnlyList<PlexItem>>(Items.Where(i => i.Section == section && i.IsFilm == films).ToList());
     }
 
     public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct)
     {
+        HistoryReads.Add(section);
         OnHistory?.Invoke();
         var inSection = Items.Where(i => i.Section == section).Select(i => i.RatingKey).ToHashSet();
         return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>>(
@@ -131,6 +142,7 @@ internal sealed class FakePlex : IPlexClient
     public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetAccountHistoryAsync(int section, long accountId, CancellationToken ct)
     {
         AccountReads.Add(accountId);
+        HistoryReads.Add(section);
         OnAccountRead?.Invoke(accountId);
         ct.ThrowIfCancellationRequested();
         if (FailForAccount.Contains(accountId))
