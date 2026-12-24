@@ -31,7 +31,17 @@ public sealed class UsersPageTests : IAsyncDisposable
 
     private sealed class CapturingLogs : ILoggerProvider, ILogger
     {
-        public List<string> Lines { get; } = [];
+        private readonly List<string> _lines = [];
+
+        /// <summary>A copy: the host can still log the end of a request after its answer has arrived.</summary>
+        public IReadOnlyList<string> Lines
+        {
+            get
+            {
+                lock (_lines)
+                    return [.. _lines];
+            }
+        }
 
         public ILogger CreateLogger(string categoryName) => this;
 
@@ -46,8 +56,8 @@ public sealed class UsersPageTests : IAsyncDisposable
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            lock (Lines)
-                Lines.Add(formatter(state, exception) + " " + exception);
+            lock (_lines)
+                _lines.Add(formatter(state, exception) + " " + exception);
         }
     }
 
