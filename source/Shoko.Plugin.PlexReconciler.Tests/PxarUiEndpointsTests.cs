@@ -1095,6 +1095,19 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ReportedExplainsFilmsNotInShokoNextToTheReason()
+    {
+        PublishAs(RunA, "apply", null,
+            new Outcome(Act(Rule.R4, Reasons.NoShokoMatch, "a"), Status.Reported),
+            new Outcome(Act(Rule.R4, Reasons.FilmNotInShoko, "b"), Status.Reported));
+
+        var page = await Get("/pxar/reported");
+
+        Assert.Contains("<small>film_not_in_shoko</small><br><span class=\"note\">Not in Shoko. Expected for films that aren&#39;t anime.</span></td>", page);
+        Assert.Contains("<small>no_shoko_match</small></td>", page); // the others are explained in the legend
+    }
+
+    [Fact]
     public async Task ReportedWithoutRunsSaysSo()
     {
         Assert.Contains("No complete run report yet", await Get("/pxar/reported"));
@@ -1337,6 +1350,35 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains($"<a href=\"/pxar/runs/{RunA}\">{RunA}</a>", page);
         Assert.Contains("would make 2 writes", page);
         Assert.DoesNotContain(RunC, page);
+    }
+
+    private const string CountsHeldFilms =
+        "Films of a movie library that is not confirmed are counted there, but apply does not write them until you save the libraries.";
+
+    [Fact]
+    public async Task TheApplyConfirmationSaysWhenTheDryRunCountedFilmsThatAreNotWritten()
+    {
+        _rules.PlexSections = [4, 7];
+        _rules.ConfirmedServer = _config.PlexUrl;
+        PublishAs(RunA, "plan", "web_ui",
+            LibraryRow(Reasons.LibraryNotConfirmed),
+            new Outcome(Act(Rule.R2, "new_watch", "rk2", ActionKind.SetFileWatched), Status.DryRun));
+
+        Assert.Contains(CountsHeldFilms + " <a href=\"/pxar/link/sections\">Choose libraries</a>", await Get("/pxar/run/apply"));
+
+        // Saved since that dry run: apply does write them now.
+        _rules.ConfirmedSections = [4, 7];
+        Assert.DoesNotContain("not confirmed", await Get("/pxar/run/apply"));
+    }
+
+    [Fact]
+    public async Task TheApplyConfirmationDoesNotMentionFilmsWhenTheNewestDryRunHeldNoneBack()
+    {
+        _rules.PlexSections = [4, 7];
+        PublishAs(RunA, "plan", "web_ui", LibraryRow(Reasons.LibraryNotConfirmed));
+        PublishAs(RunB, "plan", "web_ui", LibraryRow(Reasons.LibraryWithoutMatch));
+
+        Assert.DoesNotContain("not confirmed", await Get("/pxar/run/apply"));
     }
 
     [Fact]
@@ -1636,7 +1678,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
     /// <summary>The "Library notes" row of the Status page for these reasons, in this order.</summary>
     private static string LibraryNotesRow(params string[] reasons) =>
-        "<th scope=\"row\">Library notes</th><td>"
+        "<th scope=\"row\">Library notes from the last run</th><td>"
         + string.Concat(reasons.Select(reason => $"{PxarLabels.ForReason(reason)!.Name} <small>{reason}</small><br>"))
         + "<a href=\"/pxar/link/sections\">Choose libraries</a></td>";
 
@@ -1714,7 +1756,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
         var page = await Get("/pxar");
 
-        Assert.Contains("<th scope=\"row\">Library notes</th><td>Library not found in Plex <small>library_unavailable</small></td>", page);
+        Assert.Contains("<th scope=\"row\">Library notes from the last run</th><td>Library not found in Plex <small>library_unavailable</small></td>", page);
         Assert.DoesNotContain("href=\"/pxar/link/sections\"", page);
     }
 
@@ -1846,6 +1888,11 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public void HiddenElementsStayHiddenDespiteButtonStyles() =>
         Assert.Contains("[hidden]{display:none!important}", PxarStyle.Css);
+
+    // Beside a long library name and a badge a flex item would otherwise be squeezed on a narrow screen.
+    [Fact]
+    public void ACheckboxKeepsItsSize() =>
+        Assert.Contains("input[type=checkbox]{flex-shrink:0;width:1.1rem;height:1.1rem;", PxarStyle.Css);
 
     [Fact]
     public async Task TheTokenConfirmPageChangesNothing()

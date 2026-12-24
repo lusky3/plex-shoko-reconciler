@@ -187,6 +187,22 @@ public sealed class MovieLibraryRunTests : IDisposable
         Assert.Equal([4, 4], _h.Plex.HistoryReads); // the owner's, then the paired user's
     }
 
+    [Fact]
+    public async Task ALibraryListedTwiceInTheSettingsIsReadAndReportedOnce()
+    {
+        _h.Rules.PlexSections = [4, 7, 8, 4, 7, 8];
+        _h.Rules.ConfirmedSections = [];
+        _h.NewWatch();
+
+        var result = await _h.Run();
+
+        Assert.Equal([(1, Ts(Play))], _h.Shoko.Writes);
+        Assert.Equal([4, 7], _h.Plex.HistoryReads);
+        Assert.Equal(2, _h.Plex.Reads);
+        Assert.Equal([("library_not_confirmed", "Films", "id 7"), ("library_unavailable", "", "id 8")], LibraryRows(result));
+        Assert.Single(Warnings());
+    }
+
     // ---- the library list itself ---------------------------------------------------------------------------
 
     [Fact]
@@ -249,6 +265,17 @@ public sealed class MovieLibraryRunTests : IDisposable
     }
 
     [Fact]
+    public async Task FilmsWithoutAPathSayNothingAboutTheLibrary()
+    {
+        AddFilm("film1", []);
+        Assert.Empty(LibraryRows(await _h.Run()));
+
+        // Beside a film that has one they change nothing either.
+        AddFilm("film2", ["/plex/films/f2.mkv"]);
+        Assert.Equal([("library_without_match", "Films", "id 7")], LibraryRows(await _h.Run()));
+    }
+
+    [Fact]
     public async Task ATvLibraryWithoutAMatchGetsNoSuchRow()
     {
         _h.AddItem("rk1", "/plex/a/e1.mkv");
@@ -308,6 +335,7 @@ public sealed class MovieLibraryRunTests : IDisposable
 
         var result = await _h.Run(apply: false);
 
+        AssertNothingWritten();
         Assert.Equal([("R1", "dry_run", ""), ("R2", "dry_run", "")], ItemRows(result));
         Assert.Equal([("library_not_confirmed", "Films", "id 7")], LibraryRows(result));
     }
@@ -324,6 +352,57 @@ public sealed class MovieLibraryRunTests : IDisposable
 
         AssertNothingWritten();
         Assert.Equal([("R2", "skipped", "library_not_confirmed")], ItemRows(result));
+    }
+
+    [Fact]
+    public async Task APairedUsersRewatchOfAHeldBackFilmIsNotWritten()
+    {
+        _h.Rules.ConfirmedSections = [];
+        AddKnownFilm();
+        _h.MapUser();
+        _h.AddUserPlay("film1", PartnerPlay);
+        _h.Shoko.UserEpisodes[2] = [new EpisodeWatch(111, Ts("2026-01-05T10:00:00+00:00"))]; // watched in another file
+
+        var result = await _h.Run();
+
+        AssertNothingWritten();
+        Assert.Equal([("R3", "skipped", "library_not_confirmed")], ItemRows(result));
+    }
+
+    [Fact]
+    public async Task AnEpisodeWatchedAfterAHeldBackFilmWaitsForIt()
+    {
+        // Another file of the film's AniDB episode is in the TV library, and was played after the film.
+        _h.Rules.ConfirmedSections = [];
+        AddKnownFilm(Play);
+        _h.NewWatch(eid: 111, play: PartnerPlay);
+
+        var held = await _h.Run();
+
+        AssertNothingWritten(); // its play as the first watch would be a wrong date
+        Assert.Equal(
+            [("R2", "skipped", "library_not_confirmed"), ("R3", "skipped", "prerequisite_not_applied")], ItemRows(held));
+
+        _h.Rules.ConfirmedSections = [7];
+        await _h.Run();
+        Assert.Equal([(11, Ts(Play)), (1, Ts(PartnerPlay))], _h.Shoko.Writes);
+    }
+
+    [Fact]
+    public async Task AnEpisodeWatchedBeforeAHeldBackFilmIsWritten()
+    {
+        _h.Rules.ConfirmedSections = [];
+        AddKnownFilm(PartnerPlay);
+        _h.NewWatch(eid: 111, play: Play);
+
+        var held = await _h.Run();
+
+        Assert.Equal([(1, Ts(Play))], _h.Shoko.Writes);
+        Assert.Equal([("R2", "applied", ""), ("R3", "skipped", "library_not_confirmed")], ItemRows(held));
+
+        _h.Rules.ConfirmedSections = [7];
+        await _h.Run();
+        Assert.Equal([(1, Ts(Play)), (11, Ts(PartnerPlay))], _h.Shoko.Writes);
     }
 
     [Fact]
@@ -486,6 +565,17 @@ public sealed class MovieLibraryRunTests : IDisposable
     public async Task AQuickActionRunHasNoLibraryRows()
     {
         _h.Plex.Sections = [Tv];
+
+        var result = await _h.Run(scope: new RunScope(Eids: new HashSet<int> { 50 }), source: RunSources.QuickAction);
+
+        Assert.Empty(result.Counts);
+        Assert.Empty(Rows(result));
+    }
+
+    [Fact]
+    public async Task AQuickActionRunHasNoRowForALibraryWithoutAMatch()
+    {
+        AddFilm("film1", ["/plex/films/f1.mkv"], Play);
 
         var result = await _h.Run(scope: new RunScope(Eids: new HashSet<int> { 50 }), source: RunSources.QuickAction);
 

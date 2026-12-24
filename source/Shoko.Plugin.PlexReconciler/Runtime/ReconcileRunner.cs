@@ -429,10 +429,11 @@ public sealed class ReconcileRunner(
         var read = new List<PlexSection>();
         var notes = new List<LibraryNote>();
         var heldKeys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var id in rules.PlexSections)
+        // A file edited by hand can name a library twice.
+        foreach (var id in rules.PlexSections.Distinct())
         {
             var section = listed.FirstOrDefault(s => s.Key == id);
-            if (section is not { Type: PlexSectionTypes.Show or PlexSectionTypes.Movie })
+            if (section is null || !PlexSectionTypes.CanBeSynced(section.Type))
             {
                 var reason = section is null ? Reasons.LibraryUnavailable : Reasons.LibraryUnsupported;
                 logger.LogWarning("Plex library {SectionId} is left out of this run: {Reason}", id, reason);

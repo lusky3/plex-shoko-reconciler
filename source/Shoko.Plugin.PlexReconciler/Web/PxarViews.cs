@@ -169,6 +169,9 @@ public sealed record ApplyConfirmView
     /// <summary>The newest full dry run, when there is one.</summary>
     public RunSummary? LatestDryRun { get; init; }
 
+    /// <summary>That dry run had a movie library that is still not confirmed, so apply will not write for its films.</summary>
+    public bool CountsUnconfirmedFilms { get; init; }
+
     public required IReadOnlyList<string> MissingSettings { get; init; }
     public required bool PlexTokenStored { get; init; }
     public required bool PlexServerChosen { get; init; }
@@ -276,13 +279,10 @@ public static class PxarViews
         ];
     }
 
-    /// <summary>Whether a run can read the library: only TV and movie libraries are synced.</summary>
-    public static bool CanBeSynced(PlexSection library) => library.Type is PlexSectionTypes.Show or PlexSectionTypes.Movie;
-
     /// <summary>
     /// Whether the library picker lists the library and accepts it. One of another type counts only while it is saved,
     /// so that it can be seen and unticked.
     /// </summary>
     public static bool IsOffered(PlexSection library, IReadOnlyCollection<int> saved) =>
-        CanBeSynced(library) || saved.Contains(library.Key);
+        PlexSectionTypes.CanBeSynced(library.Type) || saved.Contains(library.Key);
 }

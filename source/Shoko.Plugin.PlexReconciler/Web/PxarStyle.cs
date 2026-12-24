@@ -108,7 +108,7 @@ public static partial class PxarStyle
         label:has(>input[type=checkbox]){flex-direction:row;align-items:center;gap:.6rem;font-size:.95rem;color:var(--text);padding:.35rem 0;min-height:2.25rem}
         select,input:not([type=checkbox],[type=hidden]){min-height:2.25rem;padding:.35rem .65rem;border:1px solid var(--border);border-radius:.375rem;background-color:var(--input);color:var(--text);font:inherit}
         select option{background-color:var(--input);color:var(--text)}
-        input[type=checkbox]{width:1.1rem;height:1.1rem;accent-color:var(--primary)}
+        input[type=checkbox]{flex-shrink:0;width:1.1rem;height:1.1rem;accent-color:var(--primary)}
         fieldset{margin:.5rem 0 1rem;padding:.5rem 1rem .75rem;border:1px solid var(--border);border-radius:var(--radius);background:var(--panel-alt)}
         legend{padding:0 .4rem;color:var(--muted);font-size:.85rem}
         ol{padding-left:1.4rem}

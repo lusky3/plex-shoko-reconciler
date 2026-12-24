@@ -109,11 +109,21 @@ The confirmation counts only for the Plex URL that was set when you saved the li
 
 ### A movie library you tick now
 
-Saving the picker confirms the movie libraries you ticked, so the next apply run writes their past plays. If you want to look first, turn off polling, "Run when Shoko marks a file watched" and the webhook in Plex or Tautulli before you save, restart Shoko, and do a dry run.
+Saving the picker confirms the movie libraries you ticked, so the next apply run writes their past plays. If you want to look first, do it in this order:
+
+1. Turn off what starts apply runs by itself: polling, "Run when Shoko marks a file watched", and the webhook in Plex or Tautulli.
+2. Restart Shoko. A changed poll interval only applies after a restart, and re-checks that are already waiting can still start an apply run until then.
+3. Tick the library in the picker and press "Save libraries".
+4. Do a dry run and read it on the Runs page.
+5. When it looks right, turn on again what you turned off, and restart Shoko so that polling starts. With polling on, the first apply run starts right after that restart.
+
+### Going back to rc.8
+
+If you go back to `0.1.0-rc.8`, films are no longer synced: that version finds nothing in a movie library. The plays already written stay. It does not know the confirmation either, and drops it when it saves the libraries, the path map, the re-watch rule or the user pairs. After you upgrade again, films then wait until you save the picker. If it saved none of these, the confirmation can still count, and the next apply run writes films.
 
 ### Libraries with other films
 
-A movie library can also hold films that aren't anime. A film with no file that Shoko knows is reported as `film_not_in_shoko`, which is expected. The Reported page lists that reason last. When a movie library has films and Shoko knows none of them, the run adds one `library_without_match` row: if the library holds anime, check the path map.
+A movie library can also hold films that aren't anime. A film with no file that Shoko knows is reported as `film_not_in_shoko`, which is expected. The Reported page lists that reason last. When a movie library has films and Shoko knows none of them, not counting films that Plex lists without a file, the run adds one `library_without_match` row: if the library holds anime, check the path map.
 
 ### Films with several files
 
@@ -225,8 +235,8 @@ In the `reason` column of a reported row:
 
 - `no_shoko_match`: no Shoko file has the Plex item's path. Add or fix a path map entry. In a Shoko Relay library this is expected, see [Running alongside Shoko Relay](#running-alongside-shoko-relay).
 - `film_not_in_shoko`: no file of a film is at a path Shoko knows. Expected for films that aren't anime; see [Movie libraries](#movie-libraries).
-- `library_unavailable`: Plex no longer lists a selected library, so the run left it out. Open "Choose libraries" and save.
-- `library_unsupported`: a selected library is neither a TV nor a movie library, so the run left it out. Untick it under "Choose libraries".
+- `library_unavailable`: Plex no longer lists a selected library, so the run left it out. Open "Choose libraries" and save. That also confirms the movie libraries that are ticked, so read [Movie libraries](#movie-libraries) first.
+- `library_unsupported`: a selected library is neither a TV nor a movie library, so the run left it out. Untick it under "Choose libraries" and save. That also confirms the movie libraries that are ticked, so read [Movie libraries](#movie-libraries) first.
 - `library_without_match`: a movie library has films and Shoko knows none of their paths. If it holds anime, check the path map.
 - `library_not_confirmed`: a movie library was ticked before this version, or the Plex URL has changed since you saved the libraries. Nothing is written for it yet. See [Movie libraries](#movie-libraries).
 - `fallback_match`: the file was only found by its folder name and file name, which could be another show's file of the same name. Add a path map entry so the full path matches.

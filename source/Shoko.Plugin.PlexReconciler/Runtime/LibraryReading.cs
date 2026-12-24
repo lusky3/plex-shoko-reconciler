@@ -27,14 +27,15 @@ internal sealed record LibraryReading(
 {
     /// <summary>
     /// A note for each movie library that has films while Shoko knows no path of any of them. That is either a library
-    /// without anime or a wrong path map, and its rows alone would not tell.
+    /// without anime or a wrong path map, and its rows alone would not tell. A film Plex lists without a path says
+    /// nothing about either, so it does not count.
     /// </summary>
     public static IEnumerable<LibraryNote> WithoutMatch(
         IReadOnlyList<PlexSection> read, IReadOnlyList<PlexItem> items, PathMatcher matcher)
     {
         foreach (var section in read.Where(s => s.Type == PlexSectionTypes.Movie))
         {
-            var films = items.Where(i => i.Section == section.Key).ToList();
+            var films = items.Where(i => i.Section == section.Key && i.Paths.Any()).ToList();
             if (films.Count > 0 && films.All(film => film.Paths.All(path => matcher.Lookup(path) is NoMatch)))
                 yield return new LibraryNote(section.Key, section.Title, Reasons.LibraryWithoutMatch);
         }

@@ -9,6 +9,9 @@ public static class PlexSectionTypes
 {
     public const string Show = "show";
     public const string Movie = "movie";
+
+    /// <summary>Whether a run can read a library of this type: only TV and movie libraries are synced.</summary>
+    public static bool CanBeSynced(string type) => type is Show or Movie;
 }
 
 /// <summary>An account of the Plex server. <see cref="Name"/> is untrusted text and may be empty.</summary>

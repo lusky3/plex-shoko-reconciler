@@ -313,7 +313,7 @@ public static class PxarHtmlRenderer
             ("Synced users", SyncedUsers(v.MappedUsers)),
         };
         if (v.LibraryNotes.Count > 0)
-            rows.Add(("Library notes", LibraryNotes(v.LibraryNotes, canPickLibraries)));
+            rows.Add(("Library notes from the last run", LibraryNotes(v.LibraryNotes, canPickLibraries)));
         if (v.LeftOutUsers.Count > 0)
             rows.Add(("Left out of the last run", LeftOutUsers(v.LeftOutUsers)));
         plex.Append(KeyValues([.. rows]));
@@ -713,6 +713,11 @@ public static class PxarHtmlRenderer
             var started = RunStarted(dry.RunId) is { } at ? Raw(" (started ") + Time(at) + Raw(")") : Raw("");
             var writes = dry.Counts.GetValueOrDefault(Domain.Status.DryRun.Value());
             sb.Append($"<p>The newest full dry run, {RunLink(dry.RunId).Html}{started.Html}, would make {E(Plural(writes, "write", "writes"))}.</p>");
+            if (v.CountsUnconfirmedFilms)
+            {
+                sb.Append("<p>Films of a movie library that is not confirmed are counted there, but apply does not write them until you save the libraries."
+                    + (v.PlexTokenStored && v.PlexServerChosen ? " " + Link("/pxar/link/sections", "Choose libraries").Html : "") + "</p>");
+            }
         }
         else
         {
@@ -792,7 +797,7 @@ public static class PxarHtmlRenderer
         var boxes = string.Concat(offered.Select(s =>
             $"<div><label><input type=\"checkbox\" name=\"section\" value=\"{E(s.Key)}\"{(selected.Contains(s.Key) ? " checked" : "")}> "
             + $"{E(s.Title)} <span class=\"note\">({E(s.Type)}, id {E(s.Key)})</span>"
-            + (PxarViews.CanBeSynced(s) ? "" : " " + Span("warn", "not supported").Html) + "</label></div>"));
+            + (PlexSectionTypes.CanBeSynced(s.Type) ? "" : " " + Span("warn", "not supported").Html) + "</label></div>"));
         var others = libraries.Count - offered.Count;
         var leftOut = others == 0 ? ""
             : $"<p class=\"note\">{Plural(others, "other library is", "other libraries are")} not listed: only TV and movie libraries can be synced.</p>";
@@ -969,11 +974,16 @@ public static class PxarHtmlRenderer
         return Layout("Reported", body, NavPage.Reported, isSectionPage: true);
     }
 
+    /// <summary>
+    /// The reason with a link to its rows. Films that Shoko does not know are expected and can be many, so what that
+    /// means stands beside them and not only in the folded legend.
+    /// </summary>
     private static Markup ReasonLink(string runId, ReasonCount c)
     {
         var href = Url("/pxar/runs/" + runId, ("status", Domain.Status.Reported.Value()), ("rule", c.Rule), ("reason", c.Reason));
         return PxarLabels.ForReason(c.Reason) is { } label
             ? Link(href, label.Name) + Raw($" <small>{E(c.Reason)}</small>")
+                + (c.Reason == Reasons.FilmNotInShoko ? Raw("<br>") + Span("note", label.Description) : Raw(""))
             : Link(href, c.Reason);
     }
 

@@ -438,10 +438,13 @@ public static class PxarUiEndpoints
     {
         var config = settings.Current;
         var rules = settings.Rules;
+        var dryRun = reports.Runs().FirstOrDefault(r => r.Meta.Full && r.Meta.Mode != RunModes.Apply);
         return Page(PxarHtmlRenderer.ApplyConfirm(new ApplyConfirmView
         {
             MaxWrites = config.MaxWrites,
-            LatestDryRun = reports.Runs().FirstOrDefault(r => r.Meta.Full && r.Meta.Mode != RunModes.Apply),
+            LatestDryRun = dryRun,
+            CountsUnconfirmedFilms = dryRun is not null
+                && PxarViews.LibraryNotes([dryRun], rules, config.PlexUrl).Contains(Reasons.LibraryNotConfirmed),
             MissingSettings = ReconcileWorker.MissingSettings(config, rules),
             PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),
             PlexServerChosen = !string.IsNullOrEmpty(config.PlexUrl),
