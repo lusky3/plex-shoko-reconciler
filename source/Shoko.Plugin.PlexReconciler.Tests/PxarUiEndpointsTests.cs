@@ -1682,6 +1682,22 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ARunThatReadNoLibraryIsExplainedWithALinkToThePicker()
+    {
+        _h.Plex.Sections = [];
+        await _worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+
+        var page = await Get("/pxar");
+
+        Assert.Contains("<th scope=\"row\">Last result</th><td><span class=\"bad\">No library read</span> <small>no_library_read</small></td>", page);
+        Assert.Matches("<div class=\"problem\">None of the selected Plex libraries could be read[^<]*<a href=\"/pxar/link/sections\">Choose libraries</a></div>", page);
+
+        // Without a server the picker cannot open.
+        _config.PlexUrl = "";
+        Assert.Matches("<div class=\"problem\">None of the selected Plex libraries could be read[^<]*</div>", await Get("/pxar"));
+    }
+
+    [Fact]
     public async Task AQuickActionReportDoesNotHideTheLibraryNotes()
     {
         PublishAs(RunA, "apply", RunSources.Poll, LibraryRow(Reasons.LibraryUnavailable));

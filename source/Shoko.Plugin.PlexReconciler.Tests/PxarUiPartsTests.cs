@@ -112,6 +112,7 @@ public sealed class PxarUiPartsTests
     [InlineData("snapshot_unavailable", "MyList unavailable", ProblemKind.SnapshotUnavailable)]
     [InlineData("failed", "1 write(s) failed", ProblemKind.FailedWrites)]
     [InlineData("ledger_unreadable", "Ledger row 1 cannot be read", ProblemKind.LedgerUnreadable)]
+    [InlineData("no_library_read", "None of the selected Plex libraries could be read", ProblemKind.NoLibraryRead)]
     [InlineData("error:PlexException", "any text", ProblemKind.PlexError)]
     [InlineData("error:LedgerUnavailableException", "the ledger is unavailable: locked (SQLite error 5)", ProblemKind.LedgerUnavailable)]
     [InlineData("error:InvalidOperationException", "InvalidOperationException", ProblemKind.Unexpected)]

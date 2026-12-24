@@ -255,6 +255,20 @@ public sealed class ReconcileScheduledActionTests : IDisposable
         Assert.DoesNotContain(100m, reports.Values);
     }
 
+    [Fact]
+    public async Task Execute_FailsWhenNoLibraryCouldBeRead()
+    {
+        _h.Plex.Sections = [];
+        var reports = new Reports();
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => Preview().Execute(reports, Ct));
+
+        Assert.Equal(WorkerStatus.NoLibraryRead, _worker.Status.LastStatus);
+        Assert.Contains(OnlyRunMeta().RunId, failure.Message);
+        Assert.Contains("None of the selected Plex libraries could be read", failure.Message);
+        Assert.DoesNotContain(100m, reports.Values);
+    }
+
     // The action and the Status page must not disagree about a run: both use the worker's reading of it.
     [Fact]
     public async Task Execute_FailsWithTheReasonTheWorkerRecorded()

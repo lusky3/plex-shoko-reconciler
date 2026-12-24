@@ -45,6 +45,8 @@ Read in code, not tested on a live server.
   (`type=1`) for type `movie`.
 - **M-2** A selected library that Plex no longer lists, or whose type is neither, is not read. The run goes on with the
   others, logs one warning per library, and adds one report row (`library_unavailable` or `library_unsupported`).
+  A run that could read none of its selected libraries compared nothing: it ends as `no_library_read`, counts as failed
+  and settles no re-check.
 - **M-3** The change check of the Plex address and token covers the library list too.
 - **M-4** When the list itself can't be read, the run fails as for any other Plex error while planning.
 

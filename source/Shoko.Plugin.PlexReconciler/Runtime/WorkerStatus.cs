@@ -6,9 +6,10 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// <summary>Immutable health snapshot of the worker; replaced as a whole so readers never see a torn update.</summary>
 /// <param name="LastRun">Result of the last attempt; <c>null</c> when it threw or was skipped as not configured.</param>
 /// <param name="LastRunAt">When the last attempt ended, whatever its outcome.</param>
-/// <param name="ConsecutiveFailures">Runs in a row that threw, failed a write or found no snapshot.</param>
+/// <param name="ConsecutiveFailures">Runs in a row that did not end <c>ok</c>: they threw or got one of the failed statuses below.</param>
 /// <param name="LastStatus">
-/// <c>waiting</c>, <c>ok</c>, <c>failed</c>, <c>snapshot_unavailable</c>, <c>ledger_unreadable</c>, <c>not_configured</c> or <c>error:Type</c>.
+/// <c>waiting</c>, <c>ok</c>, <c>failed</c>, <c>snapshot_unavailable</c>, <c>ledger_unreadable</c>, <c>no_library_read</c>,
+/// <c>not_configured</c> or <c>error:Type</c>.
 /// </param>
 /// <param name="Heartbeat">Last time the loop was seen alive (start, idle beat or finished run).</param>
 /// <param name="RunStartedAt">Set while a run is active.</param>
@@ -57,6 +58,9 @@ public sealed record WorkerStatus(
 
     /// <summary>The <see cref="LastStatus"/> of a run that held back the Plex owner's watch dates because a ledger row cannot be read.</summary>
     public const string LedgerUnreadable = "ledger_unreadable";
+
+    /// <summary>The <see cref="LastStatus"/> of a run that could read none of the selected Plex libraries, so it compared nothing.</summary>
+    public const string NoLibraryRead = "no_library_read";
 
     /// <summary>What <see cref="LastStatus"/> starts with after a run that threw; the exception's type name follows.</summary>
     public const string ErrorPrefix = "error:";

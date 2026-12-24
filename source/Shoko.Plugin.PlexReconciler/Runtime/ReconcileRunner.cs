@@ -112,7 +112,7 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var (actions, unplayed, titles, mapped, notes, heldKeys) = await PlanAsync(rules, plexUrl, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
+        var (actions, unplayed, titles, mapped, notes, heldKeys, noLibraryRead) = await PlanAsync(rules, plexUrl, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, genericSync, _resyncs, ledger, logger, runId, apply, WriteBudget(config, limit),
             snapshot.Index.FileState, ct, HoldBackReason(written), heldKeys, plexServerChanged);
@@ -153,6 +153,7 @@ public sealed class ReconcileRunner(
             UnplayedRequested = unplayed,
             UserUnplayed = userUnplayed,
             LeftOutUsers = mapped.LeftOut,
+            NoLibraryRead = noLibraryRead,
         };
     }
 
@@ -240,12 +241,12 @@ public sealed class ReconcileRunner(
     /// <summary>
     /// Every action a full run would plan for the owner, cut down to the ones the scope lists, the requested keys the
     /// owner has not played (<see cref="RunResult.UnplayedRequested"/>), and the same for every mapped user, plus what
-    /// there is to say about the selected libraries and the films held back. The owner comes first, so a failure to
+    /// there is to say about the selected libraries, the films held back and whether no library was read. The owner comes first, so a failure to
     /// read the owner's data ends the run before anything else is asked.
     /// </summary>
     /// <param name="plexUrl">The Plex address the run started with.</param>
     /// <exception cref="PlexException">The owner's data could not be read, or the Plex server changed during the reads.</exception>
-    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items, MappedUsersPlan Mapped, IReadOnlyList<LibraryNote> Notes, IReadOnlySet<string> HeldKeys)> PlanAsync(
+    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items, MappedUsersPlan Mapped, IReadOnlyList<LibraryNote> Notes, IReadOnlySet<string> HeldKeys, bool NoLibraryRead)> PlanAsync(
         ReconcileRules rules, string? plexUrl, ShokoSnapshot snapshot, LedgerState written, RunScope scope, Func<bool> plexServerChanged, CancellationToken ct)
     {
         var reading = await FetchPlexAsync(rules, plexUrl, plexServerChanged, ct).ConfigureAwait(false);
@@ -270,7 +271,7 @@ public sealed class ReconcileRunner(
         // Not inside the mapped users' reads: a failure there only leaves that user out.
         StopIfPlexServerChanged(plexServerChanged);
         IReadOnlyList<LibraryNote> notes = [.. reading.Notes, .. LibraryReading.WithoutMatch(reading.Read, items, matcher)];
-        return (listed, unplayed, byKey, mapped, notes, reading.HeldKeys);
+        return (listed, unplayed, byKey, mapped, notes, reading.HeldKeys, reading.Read.Count == 0);
     }
 
     /// <summary>

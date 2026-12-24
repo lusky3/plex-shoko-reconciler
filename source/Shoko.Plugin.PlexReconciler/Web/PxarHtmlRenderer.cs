@@ -296,7 +296,7 @@ public static class PxarHtmlRenderer
 
         sb.Append(Summary(v));
         var plex = new StringBuilder();
-        var canPickLibraries = v.PlexTokenStored && v.PlexUrl.Length > 0;
+        var canPickLibraries = CanPickLibraries(v);
         if (v.Problem.IsPlex)
             plex.Append(Problem(v));
         var rows = new List<(string Label, Markup Value)>
@@ -629,6 +629,7 @@ public static class PxarHtmlRenderer
         WorkerStatus.Failed => Span("bad", "Writes failed"),
         WorkerStatus.SnapshotUnavailable => Span("bad", "MyList unavailable"),
         WorkerStatus.LedgerUnreadable => Span("bad", "Watch dates held back"),
+        WorkerStatus.NoLibraryRead => Span("bad", "No library read"),
         WorkerStatus.NotConfigured => Span("warn", "Did not start"),
         WorkerStatus.Waiting => Span("warn", "Waiting for Shoko to start"),
         _ => Span("bad", "Failed"),
@@ -642,6 +643,9 @@ public static class PxarHtmlRenderer
         : last.Status == WorkerStatus.NotConfigured ? "none (run did not start)"
         : Threw(last.Status) ? "none (run failed)"
         : "none yet";
+
+    /// <summary>Whether the library picker can open: it asks the chosen server.</summary>
+    private static bool CanPickLibraries(StatusView v) => v.PlexTokenStored && v.PlexUrl.Length > 0;
 
     private static string Problem(StatusView v)
     {
@@ -663,6 +667,8 @@ public static class PxarHtmlRenderer
                 Markup.Text(p.Detail + ". ") + (v.Last.RunId is { } runId ? RunLink(runId) : Raw("")),
             ProblemKind.LedgerUnreadable =>
                 Markup.Text(p.Detail + " ") + (v.Last.RunId is { } heldBack ? RunLink(heldBack) : Raw("")),
+            ProblemKind.NoLibraryRead =>
+                Markup.Text(p.Detail + " ") + (CanPickLibraries(v) ? Link("/pxar/link/sections", "Choose libraries") : Raw("")),
             ProblemKind.NotConfigured => NotConfigured(v),
             _ => Markup.Text($"The run stopped on an unexpected error ({p.Detail}). Shoko's log has the details."),
         };
