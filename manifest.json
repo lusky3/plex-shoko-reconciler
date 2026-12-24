@@ -14,6 +14,25 @@
   "is_meta": false,
   "releases": [
     {
+      "version": "0.1.0.8",
+      "tag": "v0.1.0-rc.8",
+      "released_at": "2026-12-24T00:52:42.3545566Z",
+      "channel": "Dev",
+      "release_notes": "Eighth release candidate. It can sync other people on your Plex server, and it fixes three bugs in the Plex owner\u0027s sync.\n\n- **Other Plex users.** Pair a Plex account with a Shoko user on the new Users page (\u0022Pair users\u0022 on the Status page). That person\u0027s plays are then saved for their own Shoko user, from Plex to Shoko only: nothing is written to Plex for them and nothing goes to AniDB. The first apply run after pairing also saves their past plays, so do a dry run first.\n- **Re-watch dates.** Several re-watches of one episode in the same run are now saved oldest first, so the episode keeps the latest date.\n- **Plex address or token changed during a run.** The run now stops before it writes anything, instead of mixing the data of two servers.\n- **Unreadable text in a Plex list** is now reported as a bad answer from Plex, not as an internal error.\n- **Updates in Shoko.** Shoko saw every earlier candidate as the same version, \u00600.1.0\u0060, so it offered no update and could keep the old files. From this one on each candidate has its own number; Shoko shows this one as \u00600.1.0-dev.8\u0060 or \u00600.1.0.8\u0060. Update Shoko to 6.0.1 first: Shoko 6.0.0 takes the old \u00600.1.0\u0060 for the newer version and keeps loading it. The README has the steps if you stay on 6.0.0.\n- **Documentation.** The README now has the address to add in Shoko\u0027s plugin manager, and a section on using the plugin next to Shoko Relay. Libraries that use Relay can\u0027t be synced by this plugin.\n\nIf your Tautulli trigger should also work for paired users, add \u0060account_id\u0060 to its data as shown on the Status page.\n\nNothing needs migrating. The changes have been tested with automated tests only, not on a live server, so please report anything odd.",
+      "is_meta": false,
+      "dependencies": [],
+      "archives": [
+        {
+          "runtime": "any",
+          "abstraction": "6.0.0",
+          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.8/PlexAniDBReconciler-v0.1.0-rc.8-any.zip",
+          "checksum": "sha256:3db2b9616461afd00f61a72faa4bcca1a6c0e6a873533943f7b8088b52c1a3b1",
+          "packed_size": 324709,
+          "unpacked_size": 842171
+        }
+      ]
+    },
+    {
       "version": "0.1.0",
       "tag": "v0.1.0-rc.7",
       "released_at": "2026-12-08T02:43:34.2402917Z",
