@@ -7,7 +7,12 @@
         <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
         <!-- packages.lock.json records every package a restore resolved; CI restores in locked mode. -->
         <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-        <Version>0.1.0-rc.7</Version>
+        <Version>0.1.0-rc.8</Version>
+        <!--
+            0.1.0-rc.8 becomes 0.1.0.8 and 0.1.0 stays 0.1.0. Shoko and shoko-build read only this version, and its
+            fourth number is how they tell one pre-release from the next.
+        -->
+        <AssemblyVersion>$(Version.Replace('-rc.', '.'))</AssemblyVersion>
         <RootNamespace>Shoko.Plugin.PlexReconciler</RootNamespace>
     </PropertyGroup>
 

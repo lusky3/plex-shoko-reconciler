@@ -64,7 +64,7 @@ Four jobs:
 
 ### `release.yml`
 
-Builds and packages the plugin for a tag with `dotnet shoko-build`. Before building it checks that the tag is a version number (a suffixed tag must be a pre-release), that the tagged commit is on `main`, that the manifest id matches the plugin id, and that the tag matches the project's `<Version>`. It builds with warnings as errors and runs the tests before packaging, and writes SHA-256 sums of the zip files.
+Builds and packages the plugin for a tag with `dotnet shoko-build`. Before building it checks that the tag is a version number (a suffixed tag must be a pre-release), that the tagged commit is on `main`, that the manifest id matches the plugin id, and that the tag matches the project's `<Version>`. Name a release candidate `-rc.N`: the project turns that number into the fourth part of the assembly version, which is how Shoko tells one candidate from the next. It builds with warnings as errors and runs the tests before packaging, and writes SHA-256 sums of the zip files.
 
 On a published GitHub release, a second job checks the zip files against those sums, uploads them and `SHA256SUMS.txt` to the release, and commits the updated `manifest.json` to the `metadata` branch. A GitHub pre-release goes to the `Dev` channel and everything else to `Stable`. A release waits for earlier release runs to finish, and the second job fails instead of overwriting when the `metadata` branch moved after the build read it. Run by hand, the workflow only builds and uploads a workflow artifact.
 

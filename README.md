@@ -23,11 +23,31 @@ This is about the owner of the Plex server and one Shoko user. Other people who 
 
 ## Install
 
-Releases are published on the [GitHub releases page](https://github.com/lusky3/plex-shoko-reconciler/releases). The first ones are release candidates, from `v0.1.0-rc.1` on. The `manifest.json` in the repository root is only a seed with an empty `releases` list: the manifest that lists the releases is the one on the repository's `metadata` branch. To build the plugin yourself instead, see [Build and test](#build-and-test).
+Add the plugin's repository to Shoko, then install from there:
 
-For each release, the release workflow attaches a zip per runtime to the GitHub release (named `<name>-<tag>-<runtime>.zip`), with their checksums in `SHA256SUMS.txt`, and commits the updated `manifest.json` to the `metadata` branch. Unpack the zip into Shoko's plugins folder and restart Shoko: plugins register their services when the server starts.
+1. In Shoko's Web UI, open Settings > Plugin Management > Repositories and press "Add Repository".
+2. Enter a name, for example `Plex AniDB Reconciler`, and this manifest URL:
 
-To get a zip without publishing a release, run the Release workflow by hand with a tag. A manual run builds the package and uploads it as a workflow artifact only.
+   ``` text
+   https://raw.githubusercontent.com/lusky3/plex-shoko-reconciler/metadata/manifest.json
+   ```
+
+3. Open Settings > Plugin Management > Browse, find "Plex AniDB Reconciler" and press "Install". Shoko shows the release notes first; confirm there.
+4. When the plugin is listed under Installed with a "Restart required" badge, restart Shoko. Plugins register their services when the server starts.
+
+Shoko shows a release candidate by its number: `v0.1.0-rc.8` is `0.1.0-dev.8` or `0.1.0.8`.
+
+### Updating to a newer release candidate
+
+Install the new version from Browse as above and restart Shoko. All releases so far are release candidates, which Shoko files under its Dev channel. A stable Shoko server doesn't list those under "Check For Updates" and doesn't install them by itself. On Shoko 6.0.1 you can change that for all plugins with the environment variable `SHOKO_PLUGIN_UPDATE_CHANNEL=Dev`.
+
+Update Shoko to 6.0.1 before you go from rc.7 or older to rc.8. Those candidates were all plain `0.1.0`, and Shoko 6.0.0 takes that for a newer version than `0.1.0.8`: it goes on loading the old one, and Browse lists rc.8 only under "Show older versions". If you stay on 6.0.0, uninstall the old version first, with "Remove plugin configuration" unticked, then install `0.1.0-dev.8` from "Show older versions". Uninstalling leaves the ledger and the reports in place.
+
+### By hand
+
+Every release on the [GitHub releases page](https://github.com/lusky3/plex-shoko-reconciler/releases) has a zip, with its checksum in `SHA256SUMS.txt`. Unpack it into a folder of its own in Shoko's `plugins` folder and restart Shoko. When you replace an older version, delete that version's folder, but keep `plugins/d043353b-3a04-449b-9dd8-71d7c039987b`: it holds the ledger and the reports (see [Where things live](#where-things-live)).
+
+To build the plugin yourself, see [Build and test](#build-and-test).
 
 ## First run
 
@@ -108,6 +128,26 @@ Limits you may run into:
 
 If you go back to `0.1.0-rc.7`, paired users are no longer synced. That version does not take their ledger rows for the owner's, and the watches already saved stay in Shoko. It drops the pairs when it saves the libraries, the path map or the re-watch rule, so check the Users page after you upgrade again.
 
+## Running alongside Shoko Relay
+
+[Shoko Relay](https://github.com/natyusha/ShokoRelay) is another Shoko plugin. It gives Plex its metadata from Shoko and has a watched sync of its own. This section is based on the source code of both (Relay 1.1.0); the two have not been tested together.
+
+You don't need Relay for this plugin. This one works with TV libraries that use any Plex agent, because it finds the Shoko file by its path.
+
+Relay libraries are the exception: this plugin can't sync them. Relay has Plex scan a folder of links named `!ShokoRelayVFS`, and Shoko doesn't know the files by those paths. If you select such a library, its episodes are reported as `no_shoko_match` and nothing is written for them. A path map entry doesn't help, because the file names differ too.
+
+If you use both, give each plugin its own libraries:
+
+- In this plugin, select only the libraries that don't use Relay.
+- Let Relay sync its own libraries. Its sync leaves other libraries alone unless you fill in its "Temporary Library Filter", so don't enter a library there that this plugin syncs.
+
+Watches then meet in Shoko. A play that this plugin saves can reach a Relay library with Relay's sync from Shoko to Plex, which you start by hand. A play in a Relay library is saved to Shoko by Relay, and this plugin marks the episode played in your other library once the AniDB MyList has it as watched. That last step is for the Plex owner only, and only for an episode never played there.
+
+Two things to know when both save watches for the same Shoko user:
+
+- This plugin never replaces a watch date that a file already has in Shoko. Relay can: with its "Ignore Rewatches" setting off, its webhook saves the date of a new play over the old one. Turn that setting on to keep the first date.
+- Both can use a Plex webhook at the same time. Plex accepts several webhook addresses, and each plugin has its own.
+
 ## Settings
 
 Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI can't draw lists or choices there, so four settings live on the plugin's own pages instead: the Plex libraries, the path map, the re-watch rule and the user pairs. The libraries are chosen with "Choose libraries" on the Status page, the path map and the re-watch rule are edited in the Rules panel on the Status page (press "Save rules"), and the user pairs on the Users page ("Pair users" on the Status page). On the first start after an upgrade from `0.1.0-rc.3`, the libraries, path map and re-watch rule you had are copied across and a backup of those three settings (and nothing else, so no token) is kept as `plex-reconciler.legacy-rules.json` next to the plugin's configuration. Shoko keeps each plugin's configuration files in `configuration/<plugin id>/` under its data directory, so for this plugin that is `configuration/d043353b-3a04-449b-9dd8-71d7c039987b/`.
@@ -147,7 +187,7 @@ A Plex item that was played and then marked unwatched (view count 0, but with hi
 
 In the `reason` column of a reported row:
 
-- `no_shoko_match`: no Shoko file has the Plex item's path. Add or fix a path map entry.
+- `no_shoko_match`: no Shoko file has the Plex item's path. Add or fix a path map entry. In a Shoko Relay library this is expected, see [Running alongside Shoko Relay](#running-alongside-shoko-relay).
 - `fallback_match`: the file was only found by its folder name and file name, which could be another show's file of the same name. Add a path map entry so the full path matches.
 - `ambiguous_path`: more than one Shoko file fits the path. Fix the path map or remove the duplicate.
 - `unrecognised`: Shoko has no AniDB file id for the file and it isn't linked by hand.
@@ -360,7 +400,7 @@ NuGet packages are locked: each project has a `packages.lock.json`, CI restores 
 
 `pnpm run check` runs `oxlint`, `tsc --noEmit`, `vitest run --coverage` and `node scripts/factory-guardrails.mjs`. `pnpm run check:all` runs that and then the .NET build and tests in Release.
 
-The release zip is produced by `dotnet shoko-build` (from `Shoko.BuildTools`, restored with `dotnet tool restore`). The exact command is in `.github/workflows/release.yml`.
+The release zip is produced by `dotnet shoko-build` (from `Shoko.BuildTools`, restored with `dotnet tool restore`). The exact command is in `.github/workflows/release.yml`. To get a zip without publishing a release, run the Release workflow by hand with a tag: it uploads the package as a workflow artifact only. The `manifest.json` in the repository root is only a seed. The one that lists the releases is on the `metadata` branch, and the workflow updates it for each release.
 
 ## More
 
