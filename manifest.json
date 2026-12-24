@@ -14,6 +14,25 @@
   "is_meta": false,
   "releases": [
     {
+      "version": "0.1.0.9",
+      "tag": "v0.1.0-rc.9",
+      "released_at": "2026-12-24T11:03:32.9975835Z",
+      "channel": "Dev",
+      "release_notes": "Ninth release candidate. It syncs Plex movie libraries, and it fixes two bugs that could lose the date of a re-watch.\n\n**If you ticked a movie library in an earlier version, do this after the update:**\n\n1. Do a dry run from the Status page and read it on the Runs page.\n2. Follow \u0022Choose libraries\u0022 on the Status page and press \u0022Save libraries\u0022. Until then nothing is written for films.\n3. Press \u0022Apply changes\u0022. This also writes the past plays of those films.\n\nDon\u0027t rely on the Status page alone: it mentions an unconfirmed movie library only after the first run of this version. If you tick a movie library for the first time, saving it lets the next apply run write its past plays. The README has the steps to look first.\n\nWhat is new:\n\n- **Movie libraries.** Films in the movie libraries you choose are synced under the same rules as episodes, for the Plex owner and for paired users. Shoko finds them by file path, so the path map applies. Films that Shoko doesn\u0027t know are listed as \u0022Film not in Shoko\u0022, which is expected for films that aren\u0027t anime.\n- **Confirmation per server.** Saving the libraries counts for the Plex URL set at that moment. If the URL changes, films wait until you save again. TV libraries need no confirmation.\n- **Library problems are visible.** A library that Plex no longer lists, or of a type that can\u0027t be synced, is left out with a row in the report, and the others go on. A run that could read none of the selected libraries now counts as failed.\n- **Re-watch dates.** A webhook for one episode, or a failed write, could save a later re-watch before an earlier one of the same episode, and the earlier date was then lost. The later one now waits, listed as \u0060skipped\u0060 with \u0060prerequisite_not_applied\u0060, until a full apply run has written the earlier one. If polling is off, that is the next time you press \u0022Apply changes\u0022.\n\nKnown limit: a file that covers several episodes, only some of them watched before, can still lose a re-watch date.\n\nComing from rc.7 or older, update Shoko to 6.0.1 first. The README says why, and what to do if you stay on 6.0.0. If you go back to rc.8, films are no longer synced, and what was already written stays.\n\nThe changes have been tested with automated tests only, not on a live server, so please report anything odd.",
+      "is_meta": false,
+      "dependencies": [],
+      "archives": [
+        {
+          "runtime": "any",
+          "abstraction": "6.0.0",
+          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.9/PlexAniDBReconciler-v0.1.0-rc.9-any.zip",
+          "checksum": "sha256:e8869de5257ab3d22298ca011a9ac23224bed89a8f0ce68fd9ee02359d07d142",
+          "packed_size": 336363,
+          "unpacked_size": 875679
+        }
+      ]
+    },
+    {
       "version": "0.1.0.8",
       "tag": "v0.1.0-rc.8",
       "released_at": "2026-12-24T00:52:42.3545566Z",
