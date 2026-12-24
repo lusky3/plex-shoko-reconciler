@@ -1,6 +1,6 @@
 # Movie libraries
 
-Status: approved on 2026-12-24, not implemented yet. Target: 0.1.0-rc.9.
+Status: approved on 2026-12-23, not implemented yet. Target: 0.1.0-rc.9.
 
 ## Intent
 
@@ -52,6 +52,9 @@ Read in code, not tested on a live server.
   once. Until then a dry run lists what it would do, an apply run reports its actions as `library_not_confirmed`, and
   Status says so with a link to the picker. Otherwise an install with polling on would write years of film plays right
   after the update, before anyone could look at them.
+
+- **M-6** The rows about a library (M-2, M-5, P-5) are left out of a run started by a Shoko quick action. Such a run
+  covers a few episodes, and a row about something else would hide that it had nothing to change.
 
 ### Planning and writing (P)
 
