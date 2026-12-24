@@ -7,7 +7,8 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// watch of an episode (R3). A later date of the same episode written first would become that watch, and the earlier
 /// play would never be written. So a date waits for every earlier one of the same user (the owner, or that Shoko user)
 /// that shares an AniDB episode with it. A re-watch that is only reported because it needs several first watches of this
-/// run (<see cref="Reasons.MultiplePrerequisites"/>) is such an earlier date too: the next run plans it.
+/// run (<see cref="Reasons.MultiplePrerequisites"/>) is such an earlier date too: a later run plans it once they are all
+/// written. Nothing waits for a play reported as <see cref="Reasons.PartialEpisode"/>, a known limit (SPEC.md, 5.4).
 /// </summary>
 internal sealed class WatchDateOrder
 {
@@ -75,8 +76,8 @@ internal sealed class WatchDateOrder
 
     /// <summary>
     /// False when waiting for this one would never end: it is written, or Shoko already has the file as watched, whose
-    /// date is never overwritten, or it depends on a first watch that no run writes. A failed, capped or skipped SET is
-    /// planned again by the next run.
+    /// date is never overwritten, or it depends on a first watch that no run writes. A failed, capped or skipped SET can
+    /// be planned again by a later run.
     /// </summary>
     private bool CanStillBeWritten(ReconcileAction set)
     {

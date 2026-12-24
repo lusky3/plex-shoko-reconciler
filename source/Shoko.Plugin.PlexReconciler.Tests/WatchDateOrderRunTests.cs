@@ -423,6 +423,24 @@ public sealed class WatchDateOrderRunTests : IDisposable
         Assert.Equal([(1, Ts(Second))], Written());
     }
 
+    // ---- what can still be lost --------------------------------------------------------------------------------
+
+    // A known limit (SPEC.md, section 5.4): nothing waits for a play reported as partial_episode.
+    [Fact]
+    public async Task KnownLimitAPlayOfAPartlyWatchedFileIsLostToALaterPlayOfOneOfItsEpisodes()
+    {
+        WatchedBefore(112);
+        Release(1, "2026-02-01T20:00:00+00:00", [111]);
+        Release(5, First, [111, 112]);
+        Release(4, Second, [112]);
+
+        Assert.Equal(("reported", "partial_episode", ""), Row(await Run(), 5));
+        Assert.Equal([1, 4], Written().Select(w => w.File));
+
+        Assert.Equal(("reported", "no_playback", ""), Row(await Run(), 5));
+        Assert.Equal([1, 4], Written().Select(w => w.File));
+    }
+
     // ---- dry runs ----------------------------------------------------------------------------------------------
 
     [Theory]

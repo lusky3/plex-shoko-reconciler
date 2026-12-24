@@ -31,7 +31,8 @@ public static class Reasons
     public const string NoPlayback = "no_playback";
 
     /// <summary>
-    /// A re-watch that needs several first watches of the same run. The next run plans it, so later dates wait for it.
+    /// A re-watch that needs several first watches of the same run. A later run plans it once they are all written, so
+    /// later dates of this run wait for it.
     /// </summary>
     public const string MultiplePrerequisites = "multiple_prerequisites";
 
