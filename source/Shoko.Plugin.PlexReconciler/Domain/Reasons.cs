@@ -64,7 +64,8 @@ public static class Reasons
 
     /// <summary>
     /// The movie library was not confirmed in the library picker for the current Plex address: it was selected before
-    /// this plugin synced films, or the address has changed since.
+    /// this plugin synced films, or the address has changed since. Also the reason of a TV library's action that waits
+    /// for a held film.
     /// </summary>
     public const string LibraryNotConfirmed = "library_not_confirmed";
 

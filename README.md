@@ -103,6 +103,8 @@ The Status page says that a movie library is not confirmed only after a run of t
 
 Until you save, an apply run lists what it would write for these films as `skipped` with `library_not_confirmed`. An episode in a TV library also waits, with the same `library_not_confirmed`, in two cases: the movie library holds the same file, or the same person played a film of the same AniDB episode earlier and that play is still waiting. Written first, the later date would make the film's play impossible to write. If the waiting file holds more than one AniDB episode, later plays of its other episodes wait too. An earlier play is written right away. What waits is written after you save.
 
+Press "Apply changes" on the Status page right after you save, or let the next poll run. A webhook or Shoko action for a single episode that comes first can write a later play before an earlier one of the same AniDB episode, and the earlier one is then not written any more.
+
 ### After a change of the Plex URL
 
 The confirmation counts only for the Plex URL that was set when you saved the library picker, because another server uses the same library ids for other libraries. When the URL changes, films wait again as described above, until you save the picker or set the earlier URL again. This also happens when you only choose another address of the same server. TV libraries need no confirmation.
@@ -115,7 +117,7 @@ Saving the picker confirms the movie libraries you ticked, so the next apply run
 2. Restart Shoko. A changed poll interval only applies after a restart, and re-checks that are already waiting can still start an apply run until then.
 3. Tick the library in the picker and press "Save libraries".
 4. Do a dry run and read it on the Runs page. If it doesn't look right, untick the library and save before you go on.
-5. When it looks right, turn on again what you turned off, and restart Shoko so that polling starts. With polling on, the first apply run starts right after that restart.
+5. When it looks right, turn on again what you turned off, and restart Shoko so that polling starts. With polling on, the first apply run starts right after that restart; with polling off, press "Apply changes" on the Status page first.
 
 ### Going back to rc.8
 

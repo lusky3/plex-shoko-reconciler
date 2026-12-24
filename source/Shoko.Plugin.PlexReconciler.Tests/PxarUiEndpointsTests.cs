@@ -2567,6 +2567,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var text = PxarLabels.ForReason(Reasons.LibraryNotConfirmed)!.Description;
         Assert.Contains("before this plugin synced movies", text);
         Assert.Contains("the Plex URL has changed", text);
+        Assert.Contains("An episode of a TV library with this reason", text);
     }
 
     [Fact]
