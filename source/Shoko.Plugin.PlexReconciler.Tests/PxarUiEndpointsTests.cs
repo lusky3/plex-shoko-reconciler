@@ -184,6 +184,10 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     private Task<HttpResponseMessage> Post(string url, params (string, string)[] fields) =>
         Send(HttpMethod.Post, url, origin: "http://localhost", content: fields.Length == 0 ? null : Form(fields));
 
+    /// <summary>Saves the library picker as a page opened for the current server would.</summary>
+    private Task<HttpResponseMessage> PostLibraries(params (string, string)[] fields) =>
+        Post("/pxar/link/sections", [("server", _config.PlexUrl), .. fields]);
+
     private async Task<string> Get(string url)
     {
         var r = await Send(HttpMethod.Get, url);
@@ -2057,7 +2061,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
         var sections = await Get("/pxar/link/sections");
         Assert.Contains("type=\"checkbox\" name=\"section\" value=\"4\"", sections);
-        var save = await Post("/pxar/link/sections", ("section", "7"), ("section", "4"), ("section", "4"));
+        var save = await PostLibraries(("section", "7"), ("section", "4"), ("section", "4"));
         Assert.Equal(HttpStatusCode.SeeOther, save.StatusCode);
         Assert.Equal("/pxar?saved=libraries", save.Headers.Location!.OriginalString);
         Assert.Equal([4, 7], _rules.PlexSections);
@@ -2211,7 +2215,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     public async Task AnUnreachablePlexServerPointsAtTheServerPicker()
     {
         _plex.Throw = new PlexException("Plex GET /library/sections failed: HttpRequestException");
-        foreach (var r in new[] { await Send(HttpMethod.Get, "/pxar/link/sections"), await Post("/pxar/link/sections", ("section", "4")) })
+        foreach (var r in new[] { await Send(HttpMethod.Get, "/pxar/link/sections"), await PostLibraries(("section", "4")) })
         {
             Assert.Equal(HttpStatusCode.BadGateway, r.StatusCode);
             var page = await Body(r);
@@ -2388,11 +2392,11 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
             $"{Checkbox(8, ticked: true)} Music <span class=\"note\">(artist, id 8)</span> <span class=\"warn\">not supported</span>", page);
         Assert.Contains("1 other library is not listed", page);
 
-        var kept = await Post("/pxar/link/sections", ("section", "4"), ("section", "8"));
+        var kept = await PostLibraries(("section", "4"), ("section", "8"));
         Assert.Equal(HttpStatusCode.SeeOther, kept.StatusCode);
         Assert.Equal([4, 8], _rules.PlexSections);
 
-        var dropped = await Post("/pxar/link/sections", ("section", "4"));
+        var dropped = await PostLibraries(("section", "4"));
         Assert.Equal(HttpStatusCode.SeeOther, dropped.StatusCode);
         Assert.Equal([4], _rules.PlexSections);
         Assert.DoesNotContain("value=\"8\"", await Get("/pxar/link/sections"));
@@ -2404,7 +2408,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         OfferEveryType();
         _rules.PlexSections = [4];
 
-        var r = await Post("/pxar/link/sections", ("section", "4"), ("section", "8"));
+        var r = await PostLibraries(("section", "4"), ("section", "8"));
 
         Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
         Assert.Contains("Unknown library.", await Body(r));
@@ -2419,12 +2423,12 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _rules.PlexSections = [4];
 
         _settings.UpdateRulesThrow = Refused<ReconcileRules>("PlexSections");
-        Assert.Equal(HttpStatusCode.BadRequest, (await Post("/pxar/link/sections", ("section", "4"), ("section", "7"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PostLibraries(("section", "4"), ("section", "7"))).StatusCode);
         Assert.Equal([4], _rules.PlexSections);
         Assert.Empty(_rules.ConfirmedSections);
 
         _settings.UpdateRulesThrow = null;
-        Assert.Equal(HttpStatusCode.SeeOther, (await Post("/pxar/link/sections", ("section", "4"), ("section", "7"))).StatusCode);
+        Assert.Equal(HttpStatusCode.SeeOther, (await PostLibraries(("section", "4"), ("section", "7"))).StatusCode);
         Assert.Equal([4, 7], _rules.PlexSections);
         Assert.Equal([4, 7], _rules.ConfirmedSections);
     }
@@ -2435,15 +2439,65 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         OfferEveryType();
         _rules.ConfirmedServer = "http://old:32400";
         _settings.UpdateRulesThrow = Refused<ReconcileRules>("PlexSections");
-        await Post("/pxar/link/sections", ("section", "7"));
+        await PostLibraries(("section", "7"));
         Assert.Equal("http://old:32400", _rules.ConfirmedServer);
 
         // The address changes while Plex is asked: the ids are not known to be the new server's.
         _settings.UpdateRulesThrow = null;
         _plex.OnSections = () => _config.PlexUrl = "http://other:32400";
-        await Post("/pxar/link/sections", ("section", "7"));
+        await PostLibraries(("section", "7"));
         Assert.Equal([7], _rules.ConfirmedSections);
         Assert.Equal("http://plex:32400", _rules.ConfirmedServer);
+    }
+
+    [Theory]
+    [InlineData("http://old:32400")]
+    [InlineData("http://PLEX:32400")] // compared exactly, like the confirmation
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task APickerPageOfAnotherServerIsRefusedAndSavesNothing(string? server)
+    {
+        OfferEveryType();
+        _rules.PlexSections = [4];
+        var asked = 0;
+        _plex.OnSections = () => asked++;
+
+        var r = server is null
+            ? await Post("/pxar/link/sections", ("section", "7"))
+            : await Post("/pxar/link/sections", ("server", server), ("section", "7"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("This page was opened for another Plex server or an earlier version. Open the library list again.", page);
+        Assert.Contains("<a href=\"/pxar/link/sections\">Back to the library list</a>", page);
+        Assert.Equal(0, asked);
+        Assert.Equal([4], _rules.PlexSections);
+        Assert.Empty(_rules.ConfirmedSections);
+        Assert.Equal("", _rules.ConfirmedServer);
+    }
+
+    [Fact]
+    public async Task ThePickerPageNamesTheServerItAsked()
+    {
+        const string Address = "http://plex:32400/\"<b>";
+        _config.PlexUrl = Address;
+        // The address changes while Plex is asked: the page still belongs to the one before.
+        _plex.OnSections = () => _config.PlexUrl = "http://other:32400";
+
+        var page = await Get("/pxar/link/sections");
+
+        Assert.Contains($"<input type=\"hidden\" name=\"server\" value=\"{Markup.Encode(Address)}\">", page);
+        Assert.DoesNotContain("<b>", page);
+        Assert.DoesNotContain("http://other:32400", page);
+
+        // Sent back as a browser would, it saves while the address is that one.
+        _plex.OnSections = null;
+        _config.PlexUrl = Address;
+        var field = System.Text.RegularExpressions.Regex.Match(page, "name=\"server\" value=\"([^\"]*)\"").Groups[1].Value;
+        var save = await Post("/pxar/link/sections", ("server", WebUtility.HtmlDecode(field)), ("section", "7"));
+        Assert.Equal(HttpStatusCode.SeeOther, save.StatusCode);
+        Assert.Equal([7], _rules.ConfirmedSections);
+        Assert.Equal(Address, _rules.ConfirmedServer);
     }
 
     [Theory]
@@ -2456,7 +2510,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _h.Shoko.MyList.Add(RunnerHarness.Ml(1011, 111));
         _h.AddFile(11, 1011, 111, "/shoko/films/f1.mkv");
         _h.Plex.Items.Add(new PlexItem("film1", 7, new[] { "/plex/films/f1.mkv" }, 1, Start, "Film (1988)", IsFilm: true));
-        Assert.Equal(HttpStatusCode.SeeOther, (await Post("/pxar/link/sections", ("section", "7"))).StatusCode);
+        Assert.Equal(HttpStatusCode.SeeOther, (await PostLibraries(("section", "7"))).StatusCode);
 
         if (unlinkFirst)
         {
@@ -2470,7 +2524,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Empty(_h.Shoko.Writes);
         Assert.Contains(LibraryNotesRow(Reasons.LibraryNotConfirmed), await Get("/pxar"));
 
-        Assert.Equal(HttpStatusCode.SeeOther, (await Post("/pxar/link/sections", ("section", "7"))).StatusCode);
+        Assert.Equal(HttpStatusCode.SeeOther, (await PostLibraries(("section", "7"))).StatusCode);
         Assert.DoesNotContain("Library notes", await Get("/pxar"));
         await _worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
         Assert.Equal(11, Assert.Single(_h.Shoko.Writes).FileId);
@@ -2513,7 +2567,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     public async Task SavingNoLibraryIsRefused()
     {
         _rules.PlexSections = [4];
-        foreach (var r in new[] { await Post("/pxar/link/sections", ("other", "x")), await Post("/pxar/link/sections", ("section", "")) })
+        foreach (var r in new[] { await PostLibraries(("other", "x")), await PostLibraries(("section", "")) })
         {
             Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
             var page = await Body(r);
@@ -2530,7 +2584,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [InlineData("99")]
     public async Task SavingAnInvalidOrUnknownLibraryIsRefused(string id)
     {
-        var r = await Post("/pxar/link/sections", ("section", "4"), ("section", id));
+        var r = await PostLibraries(("section", "4"), ("section", id));
         Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
         Assert.Equal([4], _rules.PlexSections);
     }
@@ -2917,7 +2971,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _oauth.Servers = [new PlexServer("Home", [new PlexServerConnection("http://plex:32400", true)])];
         FailEverySave(new InvalidOperationException("disk is read-only"));
 
-        var r = await Post(url, (field, value));
+        var r = await Post(url, (field, value), ("server", _config.PlexUrl));
 
         Assert.Equal(HttpStatusCode.InternalServerError, r.StatusCode);
         Assert.Equal(Csp, r.Headers.GetValues("Content-Security-Policy").Single());
@@ -2943,7 +2997,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _settings.UpdateRulesThrow = Refused<ReconcileRules>("PlexSections");
 
         var server = await Post("/pxar/link/server", ("uri", "http://plex:32400"));
-        var libraries = await Post("/pxar/link/sections", ("section", "7"));
+        var libraries = await PostLibraries(("section", "7"));
         var unlink = await Post("/pxar/link/unlink");
 
         Assert.Equal(HttpStatusCode.BadRequest, server.StatusCode);

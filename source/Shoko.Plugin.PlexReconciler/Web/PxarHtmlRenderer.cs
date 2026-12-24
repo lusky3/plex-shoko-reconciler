@@ -791,7 +791,8 @@ public static class PxarHtmlRenderer
     }
 
     /// <param name="libraries">Every library of the server; the page offers the ones <see cref="PxarViews.IsOffered"/> names.</param>
-    public static string Libraries(IReadOnlyList<PlexSection> libraries, IReadOnlyCollection<int> selected)
+    /// <param name="server">The Plex address the list was asked from. The form sends it back, so that it is saved for no other.</param>
+    public static string Libraries(IReadOnlyList<PlexSection> libraries, IReadOnlyCollection<int> selected, string server)
     {
         var offered = libraries.Where(s => PxarViews.IsOffered(s, selected)).ToList();
         var boxes = string.Concat(offered.Select(s =>
@@ -807,7 +808,7 @@ public static class PxarHtmlRenderer
         var body = "<h1>Choose anime libraries</h1>"
             + (offered.Count == 0
                 ? $"<p class=\"note\">No {(others == 0 ? "" : "TV or movie ")}libraries found on this server.</p>" + Actions(BackToStatus)
-                : "<form method=\"post\" action=\"/pxar/link/sections\">"
+                : $"<form method=\"post\" action=\"/pxar/link/sections\"><input type=\"hidden\" name=\"server\" value=\"{E(server)}\">"
                   + $"<fieldset><legend>Libraries that hold anime</legend>{boxes}</fieldset>{leftOut}{confirms}"
                   + "<button type=\"submit\" class=\"primary\">Save libraries</button></form>" + Actions(Cancel));
         return Layout("Plex libraries", Card(body), NavPage.Status);

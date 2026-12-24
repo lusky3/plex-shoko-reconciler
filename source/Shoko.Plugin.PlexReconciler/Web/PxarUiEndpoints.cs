@@ -725,9 +725,11 @@ public static class PxarUiEndpoints
         var config = settings.Current;
         if (!CanAskPlexServer(config))
             return SeeOther("/pxar");
+        // Taken before Plex is asked: a save of this page counts for no other server.
+        var server = config.PlexUrl;
         try
         {
-            return Page(PxarHtmlRenderer.Libraries(await plex.GetSectionsAsync(ct), settings.Rules.PlexSections ?? []));
+            return Page(PxarHtmlRenderer.Libraries(await plex.GetSectionsAsync(ct), settings.Rules.PlexSections ?? [], server));
         }
         catch (PlexException ex)
         {
@@ -760,14 +762,17 @@ public static class PxarUiEndpoints
         var config = settings.Current;
         if (!CanAskPlexServer(config))
             return SeeOther("/pxar");
+        // Taken before anything is awaited: the ids are confirmed for no other address, even when it changes meanwhile.
+        var server = config.PlexUrl;
         if (await TryReadFormAsync(request, ct) is not { } form)
             return BadRequest("Form body required.");
         var back = RetryLink("/pxar/link/sections", "Back to the library list");
+        // Another server uses the same ids for other libraries, which nobody ticked.
+        if (!string.Equals(form["server"].ToString(), server, StringComparison.Ordinal))
+            return BadRequest("This page was opened for another Plex server or an earlier version. Open the library list again.", NavPage.Status, back);
         var (picked, error) = ParseLibraryIds(form);
         if (picked is null)
             return BadRequest(error ?? "Select at least one library.", NavPage.Status, back);
-        // Taken before Plex is asked: the ids are confirmed for no other address, even when it changes meanwhile.
-        var server = config.PlexUrl;
         try
         {
             var saved = settings.Rules.PlexSections ?? [];
