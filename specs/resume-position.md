@@ -63,8 +63,9 @@ Read in the source of Shoko 6.0.1, Shoko Relay 1.1.0 and python-plexapi. Nothing
 - **I-2** Not when either side has the item as watched, or when Plex has a play of it in its history.
 - **I-3** Not when Shoko's position carries its own duration.
 - **I-4** Positions under 60 seconds count as none. Two positions less than 5 seconds apart count as the same.
-- **I-5** A position at or past the played threshold is not copied. Towards Plex this is the server's own threshold,
-  and when that can't be read nothing is written to Plex in that run. Towards Shoko it is Shoko's.
+- **I-5** A position at or past Plex's played threshold is not copied, in either direction. The threshold is read from
+  the server. When it can't be read, 90% counts towards Shoko, and nothing is written to Plex in that run. Shoko's own
+  threshold is a server setting that plugins can't read, and A-3 keeps it from being applied.
 
 ### Which position wins (W)
 
