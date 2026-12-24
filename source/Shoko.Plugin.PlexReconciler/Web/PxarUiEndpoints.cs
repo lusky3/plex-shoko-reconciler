@@ -251,6 +251,8 @@ public static class PxarUiEndpoints
         var s = worker.Status;
         var last = LastRun(s, reports);
         var mapped = UsersPage.Stored(rules).Count;
+        // The summaries are cached by the reader, so this is a directory listing plus cache hits.
+        var runs = reports.Runs();
         return PxarHtmlRenderer.Status(new StatusView
         {
             Notice = notice ?? Notice(request.Query, hasPairs: mapped > 0),
@@ -265,6 +267,7 @@ public static class PxarUiEndpoints
             ShokoUserId = config.ShokoUserId,
             MappedUsers = mapped,
             LeftOutUsers = LeftOutUsers(s, last, reports),
+            LibraryNotes = PxarViews.LibraryNotes(runs, rules),
             BaseUrl = request.Scheme + "://" + request.Host.Value,
             LoopRunning = s.LoopRunning,
             RunStartedAt = s.RunStartedAt,
@@ -279,9 +282,8 @@ public static class PxarUiEndpoints
             // A problem read from the run history has no error text to explain.
             Problem = last.FromHistory ? RunProblem.None : RunProblem.From(s.LastStatus, s.LastError, s.LastPlexFailure),
             MissingSettings = ReconcileWorker.MissingSettings(config, rules),
-            // The summaries are cached by the reader, so this is a directory listing plus cache hits.
             PlayTiming = PxarViews.PlayTiming(
-                reports.Runs(), request.HttpContext.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow()),
+                runs, request.HttpContext.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow()),
         });
     }
 
@@ -763,7 +765,8 @@ public static class PxarUiEndpoints
             return BadRequest(error ?? "Select at least one library.", NavPage.Status, back);
         try
         {
-            var known = (await plex.GetSectionsAsync(ct)).Select(s => s.Key).ToHashSet();
+            var saved = settings.Rules.PlexSections ?? [];
+            var known = (await plex.GetSectionsAsync(ct)).Where(s => PxarViews.IsOffered(s, saved)).Select(s => s.Key).ToHashSet();
             if (!picked.All(known.Contains))
                 return BadRequest("Unknown library.", NavPage.Status, back);
         }
@@ -773,7 +776,12 @@ public static class PxarUiEndpoints
         }
         try
         {
-            settings.UpdateRules(r => r.PlexSections = [.. picked]);
+            // Saving the picker, which says so, is what confirms a movie library: a run writes for it from now on.
+            settings.UpdateRules(r =>
+            {
+                r.PlexSections = [.. picked];
+                r.ConfirmedSections = [.. picked];
+            });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -312,6 +312,8 @@ public static class PxarHtmlRenderer
             ("Shoko user", v.ShokoUserId is { } user ? "id " + user.ToString(CultureInfo.InvariantCulture) : "the first admin user"),
             ("Synced users", SyncedUsers(v.MappedUsers)),
         };
+        if (v.LibraryNotes.Count > 0)
+            rows.Add(("Library notes", LibraryNotes(v.LibraryNotes, canPickLibraries)));
         if (v.LeftOutUsers.Count > 0)
             rows.Add(("Left out of the last run", LeftOutUsers(v.LeftOutUsers)));
         plex.Append(KeyValues([.. rows]));
@@ -564,6 +566,12 @@ public static class PxarHtmlRenderer
     private static Markup LeftOutUsers(IReadOnlyList<(string Name, string Reason)> users) =>
         Raw(string.Join("<br>", users.Select(u => $"{E(u.Name)}: {Labelled(PxarLabels.ForReason(u.Reason), u.Reason).Html}")));
 
+    private static Markup LibraryNotes(IReadOnlyList<string> reasons, bool canPickLibraries)
+    {
+        var lines = reasons.Select(reason => Labelled(PxarLabels.ForReason(reason), reason).Html);
+        return Raw(string.Join("<br>", canPickLibraries ? lines.Append(Link("/pxar/link/sections", "Choose libraries").Html) : lines));
+    }
+
     private static string MyList(StatusView v)
     {
         var state = v.Last.Snapshot;
@@ -771,16 +779,25 @@ public static class PxarHtmlRenderer
         return Layout("Plex server", body, NavPage.Status);
     }
 
+    /// <param name="libraries">Every library of the server; the page offers the ones <see cref="PxarViews.IsOffered"/> names.</param>
     public static string Libraries(IReadOnlyList<PlexSection> libraries, IReadOnlyCollection<int> selected)
     {
-        var boxes = string.Concat(libraries.Select(s =>
+        var offered = libraries.Where(s => PxarViews.IsOffered(s, selected)).ToList();
+        var boxes = string.Concat(offered.Select(s =>
             $"<div><label><input type=\"checkbox\" name=\"section\" value=\"{E(s.Key)}\"{(selected.Contains(s.Key) ? " checked" : "")}> "
-            + $"{E(s.Title)} <span class=\"note\">({E(s.Type)}, id {E(s.Key)})</span></label></div>"));
+            + $"{E(s.Title)} <span class=\"note\">({E(s.Type)}, id {E(s.Key)})</span>"
+            + (PxarViews.CanBeSynced(s) ? "" : " " + Span("warn", "not supported").Html) + "</label></div>"));
+        var others = libraries.Count - offered.Count;
+        var leftOut = others == 0 ? ""
+            : $"<p class=\"note\">{Plural(others, "other library is", "other libraries are")} not listed: only TV and movie libraries can be synced.</p>";
+        var confirms = offered.Exists(s => s.Type == PlexSectionTypes.Movie)
+            ? $"<p>{E("Saving also confirms the movie libraries you ticked: the next apply run writes their past plays. Do a dry run first if you haven't.")}</p>"
+            : "";
         var body = "<h1>Choose anime libraries</h1>"
-            + (libraries.Count == 0
-                ? "<p class=\"note\">No libraries found on this server.</p>" + Actions(BackToStatus)
+            + (offered.Count == 0
+                ? $"<p class=\"note\">No {(others == 0 ? "" : "TV or movie ")}libraries found on this server.</p>" + Actions(BackToStatus)
                 : "<form method=\"post\" action=\"/pxar/link/sections\">"
-                  + $"<fieldset><legend>Libraries that hold anime</legend>{boxes}</fieldset>"
+                  + $"<fieldset><legend>Libraries that hold anime</legend>{boxes}</fieldset>{leftOut}{confirms}"
                   + "<button type=\"submit\" class=\"primary\">Save libraries</button></form>" + Actions(Cancel));
         return Layout("Plex libraries", Card(body), NavPage.Status);
     }
