@@ -5,7 +5,7 @@ namespace Shoko.Plugin.PlexReconciler.Domain;
 /// <summary>What <see cref="PathMatcher.Lookup"/> found for one Plex path.</summary>
 public abstract record PathLookup;
 
-/// <summary>No Shoko file fits the path: the planner reports <c>no_shoko_match</c>.</summary>
+/// <summary>No Shoko file fits the path: the planner reports <c>no_shoko_match</c> or <c>film_not_in_shoko</c>.</summary>
 public sealed record NoMatch : PathLookup;
 
 /// <summary>Several Shoko files fit the path: the planner reports <c>ambiguous_path</c>.</summary>

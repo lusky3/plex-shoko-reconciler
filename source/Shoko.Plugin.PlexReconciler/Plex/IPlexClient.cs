@@ -4,6 +4,16 @@ namespace Shoko.Plugin.PlexReconciler.Plex;
 
 public sealed record PlexSection(int Key, string Title, string Type);
 
+/// <summary>The values of <see cref="PlexSection.Type"/> for the libraries a run can read.</summary>
+public static class PlexSectionTypes
+{
+    public const string Show = "show";
+    public const string Movie = "movie";
+
+    /// <summary>Whether a run can read a library of this type: only TV and movie libraries are synced.</summary>
+    public static bool CanBeSynced(string type) => type is Show or Movie;
+}
+
 /// <summary>An account of the Plex server. <see cref="Name"/> is untrusted text and may be empty.</summary>
 public sealed record PlexAccount(long Id, string Name);
 
@@ -50,6 +60,9 @@ public interface IPlexClient
     Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct = default);
 
     Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct = default);
+
+    /// <summary>The films of a movie library, each with <see cref="PlexItem.IsFilm"/> set.</summary>
+    Task<IReadOnlyList<PlexItem>> ListFilmsAsync(int section, CancellationToken ct = default);
 
     Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct = default);
 

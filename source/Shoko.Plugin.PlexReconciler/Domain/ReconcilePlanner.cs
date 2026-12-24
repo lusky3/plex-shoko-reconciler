@@ -265,6 +265,9 @@ public static class ReconcilePlanner
     {
         var ratingKey = item.RatingKey;
         var found = item.Paths.Select(matcher.Lookup).ToList();
+        // One file of several known to Shoko is a problem to look at; none is what a film that isn't anime looks like.
+        if (item.IsFilm && found.Count > 0 && found.All(m => m is NoMatch))
+            return Reports(Report(Rule.R4, Reasons.FilmNotInShoko, ratingKey));
         if (found.Any(m => m is NoMatch))
             return Reports(Report(Rule.R4, Reasons.NoShokoMatch, ratingKey));
         if (found.Any(m => m is Ambiguous))

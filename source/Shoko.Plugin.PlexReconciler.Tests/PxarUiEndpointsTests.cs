@@ -37,10 +37,18 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         public IReadOnlyList<PlexSection> Sections { get; set; } =
             [new PlexSection(4, "Anime", "show"), new PlexSection(7, "TV", "show")];
 
-        public Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct = default) =>
-            Throw is { } failure ? throw failure : Task.FromResult(Sections);
+        /// <summary>Runs at the start of every read of the library list.</summary>
+        public Action? OnSections { get; set; }
+
+        public Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct = default)
+        {
+            OnSections?.Invoke();
+            return Throw is { } failure ? throw failure : Task.FromResult(Sections);
+        }
 
         public Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<PlexItem>> ListFilmsAsync(int section, CancellationToken ct = default) => throw new NotSupportedException();
 
         public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct = default) =>
             throw new NotSupportedException();
@@ -76,7 +84,17 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     /// <summary>Keeps every log line the host writes, with the exception text, so a test can look for a secret in them.</summary>
     private sealed class CapturingLogs : ILoggerProvider, ILogger
     {
-        public List<string> Lines { get; } = [];
+        private readonly List<string> _lines = [];
+
+        /// <summary>A copy: the host can still log the end of a request after its answer has arrived.</summary>
+        public IReadOnlyList<string> Lines
+        {
+            get
+            {
+                lock (_lines)
+                    return [.. _lines];
+            }
+        }
 
         public ILogger CreateLogger(string categoryName) => this;
 
@@ -91,8 +109,8 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            lock (Lines)
-                Lines.Add(formatter(state, exception) + " " + exception);
+            lock (_lines)
+                _lines.Add(formatter(state, exception) + " " + exception);
         }
     }
 
@@ -175,6 +193,10 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
     private Task<HttpResponseMessage> Post(string url, params (string, string)[] fields) =>
         Send(HttpMethod.Post, url, origin: "http://localhost", content: fields.Length == 0 ? null : Form(fields));
+
+    /// <summary>Saves the library picker as a page opened for the current server would.</summary>
+    private Task<HttpResponseMessage> PostLibraries(params (string, string)[] fields) =>
+        Post("/pxar/link/sections", [("server", _config.PlexUrl), .. fields]);
 
     private async Task<string> Get(string url)
     {
@@ -1087,6 +1109,19 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ReportedExplainsFilmsNotInShokoNextToTheReason()
+    {
+        PublishAs(RunA, "apply", null,
+            new Outcome(Act(Rule.R4, Reasons.NoShokoMatch, "a"), Status.Reported),
+            new Outcome(Act(Rule.R4, Reasons.FilmNotInShoko, "b"), Status.Reported));
+
+        var page = await Get("/pxar/reported");
+
+        Assert.Contains("<small>film_not_in_shoko</small><br><span class=\"note\">Not in Shoko. Expected for films that aren&#39;t anime.</span></td>", page);
+        Assert.Contains("<small>no_shoko_match</small></td>", page); // the others are explained in the legend
+    }
+
+    [Fact]
     public async Task ReportedWithoutRunsSaysSo()
     {
         Assert.Contains("No complete run report yet", await Get("/pxar/reported"));
@@ -1329,6 +1364,35 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains($"<a href=\"/pxar/runs/{RunA}\">{RunA}</a>", page);
         Assert.Contains("would make 2 writes", page);
         Assert.DoesNotContain(RunC, page);
+    }
+
+    private const string CountsHeldFilms =
+        "Films of a movie library that is not confirmed are counted there, but apply does not write them until you save the libraries.";
+
+    [Fact]
+    public async Task TheApplyConfirmationSaysWhenTheDryRunCountedFilmsThatAreNotWritten()
+    {
+        _rules.PlexSections = [4, 7];
+        _rules.ConfirmedServer = _config.PlexUrl;
+        PublishAs(RunA, "plan", "web_ui",
+            LibraryRow(Reasons.LibraryNotConfirmed),
+            new Outcome(Act(Rule.R2, "new_watch", "rk2", ActionKind.SetFileWatched), Status.DryRun));
+
+        Assert.Contains(CountsHeldFilms + " <a href=\"/pxar/link/sections\">Choose libraries</a>", await Get("/pxar/run/apply"));
+
+        // Saved since that dry run: apply does write them now.
+        _rules.ConfirmedSections = [4, 7];
+        Assert.DoesNotContain("not confirmed", await Get("/pxar/run/apply"));
+    }
+
+    [Fact]
+    public async Task TheApplyConfirmationDoesNotMentionFilmsWhenTheNewestDryRunHeldNoneBack()
+    {
+        _rules.PlexSections = [4, 7];
+        PublishAs(RunA, "plan", "web_ui", LibraryRow(Reasons.LibraryNotConfirmed));
+        PublishAs(RunB, "plan", "web_ui", LibraryRow(Reasons.LibraryWithoutMatch));
+
+        Assert.DoesNotContain("not confirmed", await Get("/pxar/run/apply"));
     }
 
     [Fact]
@@ -1622,6 +1686,117 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("<th scope=\"row\">Libraries</th><td>4, 7</td>", await Get("/pxar"));
     }
 
+    // ---- library notes -------------------------------------------------------------------------------------
+
+    private static Outcome LibraryRow(string reason) => LibraryReading.Row(new LibraryNote(7, Script, reason));
+
+    /// <summary>The "Library notes" row of the Status page for these reasons, in this order.</summary>
+    private static string LibraryNotesRow(params string[] reasons) =>
+        "<th scope=\"row\">Library notes from the last run</th><td>"
+        + string.Concat(reasons.Select(reason => $"{PxarLabels.ForReason(reason)!.Name} <small>{reason}</small><br>"))
+        + "<a href=\"/pxar/link/sections\">Choose libraries</a></td>";
+
+    [Theory]
+    [InlineData(Reasons.LibraryUnavailable)]
+    [InlineData(Reasons.LibraryUnsupported)]
+    [InlineData(Reasons.LibraryWithoutMatch)]
+    [InlineData(Reasons.LibraryNotConfirmed)]
+    public async Task StatusNamesTheLibrariesThatNeedAttention(string reason)
+    {
+        PublishAs(RunA, "apply", RunSources.Poll, LibraryRow(reason), new Outcome(Act(Rule.R4, Reasons.NoShokoMatch), Status.Reported));
+
+        Assert.Contains(LibraryNotesRow(reason), await Get("/pxar"));
+    }
+
+    [Fact]
+    public async Task StatusNamesOnlyTheLibrariesOfTheNewestUsableReport()
+    {
+        PublishAs(RunA, "apply", RunSources.Poll, LibraryRow(Reasons.LibraryUnsupported), LibraryRow(Reasons.LibraryUnavailable));
+        // A run without the MyList read no library, so it says nothing about them.
+        Publish(RunB, true, "unavailable");
+        Assert.Contains(LibraryNotesRow(Reasons.LibraryUnavailable, Reasons.LibraryUnsupported), await Get("/pxar"));
+
+        PublishAs(RunC, "apply", RunSources.Poll, new Outcome(Act(Rule.R4, Reasons.NoShokoMatch), Status.Reported));
+        Assert.DoesNotContain("Library notes", await Get("/pxar"));
+    }
+
+    [Fact]
+    public async Task AConfirmedLibraryIsNoLongerNamed()
+    {
+        PublishAs(RunA, "apply", RunSources.Poll, LibraryRow(Reasons.LibraryNotConfirmed));
+        _rules.PlexSections = [4, 7];
+        _rules.ConfirmedSections = [4];
+        _rules.ConfirmedServer = _config.PlexUrl;
+        Assert.Contains(LibraryNotesRow(Reasons.LibraryNotConfirmed), await Get("/pxar"));
+
+        // Only a file edited by hand can hold no list at all.
+        _rules.ConfirmedSections = null!;
+        Assert.Contains(LibraryNotesRow(Reasons.LibraryNotConfirmed), await Get("/pxar"));
+
+        _rules.ConfirmedSections = [4, 7];
+        Assert.DoesNotContain("Library notes", await Get("/pxar"));
+    }
+
+    [Fact]
+    public async Task ARunThatReadNoLibraryIsExplainedWithALinkToThePicker()
+    {
+        _h.Plex.Sections = [];
+        await _worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+
+        var page = await Get("/pxar");
+
+        Assert.Contains("<th scope=\"row\">Last result</th><td><span class=\"bad\">No library read</span> <small>no_library_read</small></td>", page);
+        Assert.Matches("<div class=\"problem\">None of the selected Plex libraries could be read[^<]*<a href=\"/pxar/link/sections\">Choose libraries</a></div>", page);
+
+        // Without a server the picker cannot open.
+        _config.PlexUrl = "";
+        Assert.Matches("<div class=\"problem\">None of the selected Plex libraries could be read[^<]*</div>", await Get("/pxar"));
+    }
+
+    [Fact]
+    public async Task ARunThatReadNoLibraryStillShowsAsOneAfterARestart()
+    {
+        _h.Plex.Sections = [];
+        await _h.Run(); // the worker has no memory of it, as after a restart
+
+        var page = await Get("/pxar");
+
+        Assert.Contains("(from the run history)", page);
+        Assert.Contains("<th scope=\"row\">Last result</th><td><span class=\"bad\">No library read</span> <small>no_library_read</small></td>", page);
+        Assert.DoesNotContain("<div class=\"problem\">", page); // a run read from the history has no error text
+    }
+
+    [Fact]
+    public async Task FromTheHistoryNoLibraryReadComesBeforeFailedWrites()
+    {
+        _reports.Publish(
+            new RunMeta(RunA, "apply", true, "ok", NoLibraryRead: true),
+            [new Outcome(Act(Rule.R2, "r", kind: ActionKind.SetFileWatched), Status.Failed)]);
+
+        Assert.Contains("<small>no_library_read</small>", await Get("/pxar"));
+    }
+
+    [Fact]
+    public async Task AQuickActionReportDoesNotHideTheLibraryNotes()
+    {
+        PublishAs(RunA, "apply", RunSources.Poll, LibraryRow(Reasons.LibraryUnavailable));
+        PublishAs(RunB, "apply", RunSources.QuickAction);
+
+        Assert.Contains(LibraryNotesRow(Reasons.LibraryUnavailable), await Get("/pxar"));
+    }
+
+    [Fact]
+    public async Task TheLibraryNotesOfferThePickerOnlyWhenItCanOpen()
+    {
+        PublishAs(RunA, "apply", RunSources.Poll, LibraryRow(Reasons.LibraryUnavailable));
+        _config.PlexUrl = "";
+
+        var page = await Get("/pxar");
+
+        Assert.Contains("<th scope=\"row\">Library notes from the last run</th><td>Library not found in Plex <small>library_unavailable</small></td>", page);
+        Assert.DoesNotContain("href=\"/pxar/link/sections\"", page);
+    }
+
     [Theory]
     [InlineData(SnapshotState.Ok, "MyList at last run: <span class=\"ok\">ok</span>", null)]
     [InlineData(SnapshotState.Stale, "MyList at last run: <span class=\"warn\">stale</span>", "Stale or empty: the Plex owner&#39;s watch dates will not be written to Shoko until the MyList is available. Run &#39;Sync MyList&#39; in Shoko.")]
@@ -1750,6 +1925,11 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [Fact]
     public void HiddenElementsStayHiddenDespiteButtonStyles() =>
         Assert.Contains("[hidden]{display:none!important}", PxarStyle.Css);
+
+    // Beside a long library name and a badge a flex item would otherwise be squeezed on a narrow screen.
+    [Fact]
+    public void ACheckboxKeepsItsSize() =>
+        Assert.Contains("input[type=checkbox]{flex-shrink:0;width:1.1rem;height:1.1rem;", PxarStyle.Css);
 
     [Fact]
     public async Task TheTokenConfirmPageChangesNothing()
@@ -1914,7 +2094,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
         var sections = await Get("/pxar/link/sections");
         Assert.Contains("type=\"checkbox\" name=\"section\" value=\"4\"", sections);
-        var save = await Post("/pxar/link/sections", ("section", "7"), ("section", "4"), ("section", "4"));
+        var save = await PostLibraries(("section", "7"), ("section", "4"), ("section", "4"));
         Assert.Equal(HttpStatusCode.SeeOther, save.StatusCode);
         Assert.Equal("/pxar?saved=libraries", save.Headers.Location!.OriginalString);
         Assert.Equal([4, 7], _rules.PlexSections);
@@ -2068,7 +2248,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     public async Task AnUnreachablePlexServerPointsAtTheServerPicker()
     {
         _plex.Throw = new PlexException("Plex GET /library/sections failed: HttpRequestException");
-        foreach (var r in new[] { await Send(HttpMethod.Get, "/pxar/link/sections"), await Post("/pxar/link/sections", ("section", "4")) })
+        foreach (var r in new[] { await Send(HttpMethod.Get, "/pxar/link/sections"), await PostLibraries(("section", "4")) })
         {
             Assert.Equal(HttpStatusCode.BadGateway, r.StatusCode);
             var page = await Body(r);
@@ -2200,11 +2380,249 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("No libraries found on this server.", await Get("/pxar/link/sections"));
     }
 
+    private const string ConfirmsFilms =
+        "Saving also confirms the movie libraries you ticked: the next apply run writes their past plays. Do a dry run first if you haven't.";
+
+    private static string Checkbox(int id, bool ticked) =>
+        $"<input type=\"checkbox\" name=\"section\" value=\"{id}\"{(ticked ? " checked" : "")}>";
+
+    private void OfferEveryType() => _plex.Sections =
+    [
+        new PlexSection(4, "Anime", "show"), new PlexSection(7, "Films", "movie"),
+        new PlexSection(8, "Music", "artist"), new PlexSection(9, "Photos", "photo"),
+    ];
+
+    [Fact]
+    public async Task ThePickerOffersTvAndMovieLibrariesOnly()
+    {
+        OfferEveryType();
+        _rules.PlexSections = [4];
+
+        var page = await Get("/pxar/link/sections");
+
+        Assert.Contains(Checkbox(4, ticked: true), page);
+        Assert.Contains(Checkbox(7, ticked: false), page);
+        Assert.DoesNotContain("value=\"8\"", page);
+        Assert.DoesNotContain("value=\"9\"", page);
+        Assert.DoesNotContain("not supported", page);
+        Assert.Contains("2 other libraries are not listed: only TV and movie libraries can be synced.", page);
+
+        _plex.Sections = [.. _plex.Sections.Take(3)];
+        Assert.Contains("1 other library is not listed: only TV and movie libraries can be synced.", await Get("/pxar/link/sections"));
+
+        _plex.Sections = [.. _plex.Sections.Take(2)];
+        Assert.DoesNotContain("not listed", await Get("/pxar/link/sections"));
+    }
+
+    [Fact]
+    public async Task ASavedLibraryOfAnotherTypeStaysUntilItIsUnticked()
+    {
+        OfferEveryType();
+        _rules.PlexSections = [4, 8];
+
+        var page = await Get("/pxar/link/sections");
+        Assert.Contains(
+            $"{Checkbox(8, ticked: true)} Music <span class=\"note\">(artist, id 8)</span> <span class=\"warn\">not supported</span>", page);
+        Assert.Contains("1 other library is not listed", page);
+
+        var kept = await PostLibraries(("section", "4"), ("section", "8"));
+        Assert.Equal(HttpStatusCode.SeeOther, kept.StatusCode);
+        Assert.Equal([4, 8], _rules.PlexSections);
+
+        var dropped = await PostLibraries(("section", "4"));
+        Assert.Equal(HttpStatusCode.SeeOther, dropped.StatusCode);
+        Assert.Equal([4], _rules.PlexSections);
+        Assert.DoesNotContain("value=\"8\"", await Get("/pxar/link/sections"));
+    }
+
+    [Fact]
+    public async Task AnUnsupportedLibraryThatIsNotSavedIsRefused()
+    {
+        OfferEveryType();
+        _rules.PlexSections = [4];
+
+        var r = await PostLibraries(("section", "4"), ("section", "8"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        Assert.Contains("Unknown library.", await Body(r));
+        Assert.Equal([4], _rules.PlexSections);
+        Assert.Empty(_rules.ConfirmedSections);
+    }
+
+    [Fact]
+    public async Task SavingThePickerConfirmsTheLibraries()
+    {
+        OfferEveryType();
+        _rules.PlexSections = [4];
+
+        _settings.UpdateRulesThrow = Refused<ReconcileRules>("PlexSections");
+        Assert.Equal(HttpStatusCode.BadRequest, (await PostLibraries(("section", "4"), ("section", "7"))).StatusCode);
+        Assert.Equal([4], _rules.PlexSections);
+        Assert.Empty(_rules.ConfirmedSections);
+
+        _settings.UpdateRulesThrow = null;
+        Assert.Equal(HttpStatusCode.SeeOther, (await PostLibraries(("section", "4"), ("section", "7"))).StatusCode);
+        Assert.Equal([4, 7], _rules.PlexSections);
+        Assert.Equal([4, 7], _rules.ConfirmedSections);
+    }
+
+    [Fact]
+    public async Task ThePickerConfirmsForTheServerItAskedForTheLibraries()
+    {
+        OfferEveryType();
+        _rules.ConfirmedServer = "http://old:32400";
+        _settings.UpdateRulesThrow = Refused<ReconcileRules>("PlexSections");
+        await PostLibraries(("section", "7"));
+        Assert.Equal("http://old:32400", _rules.ConfirmedServer);
+
+        // The address changes right before the save: the ids are not known to be the new server's.
+        _settings.UpdateRulesThrow = null;
+        _settings.OnUpdateRules = () => _config.PlexUrl = "http://other:32400";
+        await PostLibraries(("section", "7"));
+        Assert.Equal([7], _rules.ConfirmedSections);
+        Assert.Equal("http://plex:32400", _rules.ConfirmedServer);
+    }
+
+    [Theory]
+    [InlineData(7, "http://other:32400")]
+    [InlineData(7, "http://PLEX:32400")] // compared exactly, like the confirmation
+    [InlineData(99, "http://other:32400")] // an id the new server does not have: the changed address is still the reason
+    public async Task AServerChangedWhileTheLibrariesAreCheckedIsRefusedAndSavesNothing(int id, string address)
+    {
+        OfferEveryType();
+        _rules.PlexSections = [4];
+        _plex.OnSections = () => _config.PlexUrl = address;
+
+        var r = await PostLibraries(("section", id.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("This page was opened for another Plex server or an earlier version. Open the library list again.", page);
+        Assert.Contains("<a href=\"/pxar/link/sections\">Back to the library list</a>", page);
+        Assert.Equal([4], _rules.PlexSections);
+        Assert.Empty(_rules.ConfirmedSections);
+        Assert.Equal("", _rules.ConfirmedServer);
+    }
+
+    [Theory]
+    [InlineData("http://old:32400")]
+    [InlineData("http://PLEX:32400")] // compared exactly, like the confirmation
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task APickerPageOfAnotherServerIsRefusedAndSavesNothing(string? server)
+    {
+        OfferEveryType();
+        _rules.PlexSections = [4];
+        var asked = 0;
+        _plex.OnSections = () => asked++;
+
+        var r = server is null
+            ? await Post("/pxar/link/sections", ("section", "7"))
+            : await Post("/pxar/link/sections", ("server", server), ("section", "7"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("This page was opened for another Plex server or an earlier version. Open the library list again.", page);
+        Assert.Contains("<a href=\"/pxar/link/sections\">Back to the library list</a>", page);
+        Assert.Equal(0, asked);
+        Assert.Equal([4], _rules.PlexSections);
+        Assert.Empty(_rules.ConfirmedSections);
+        Assert.Equal("", _rules.ConfirmedServer);
+    }
+
+    [Fact]
+    public async Task ThePickerPageNamesTheServerItAsked()
+    {
+        const string Address = "http://plex:32400/\"<b>";
+        _config.PlexUrl = Address;
+        // The address changes while Plex is asked: the page still belongs to the one before.
+        _plex.OnSections = () => _config.PlexUrl = "http://other:32400";
+
+        var page = await Get("/pxar/link/sections");
+
+        Assert.Contains($"<input type=\"hidden\" name=\"server\" value=\"{Markup.Encode(Address)}\">", page);
+        Assert.DoesNotContain("<b>", page);
+        Assert.DoesNotContain("http://other:32400", page);
+
+        // Sent back as a browser would, it saves while the address is that one.
+        _plex.OnSections = null;
+        _config.PlexUrl = Address;
+        var field = System.Text.RegularExpressions.Regex.Match(page, "name=\"server\" value=\"([^\"]*)\"").Groups[1].Value;
+        var save = await Post("/pxar/link/sections", ("server", WebUtility.HtmlDecode(field)), ("section", "7"));
+        Assert.Equal(HttpStatusCode.SeeOther, save.StatusCode);
+        Assert.Equal([7], _rules.ConfirmedSections);
+        Assert.Equal(Address, _rules.ConfirmedServer);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnotherServerHoldsFilmsBackUntilThePickerIsSavedAgain(bool unlinkFirst)
+    {
+        _plex.Sections = _h.Plex.Sections = [new PlexSection(7, "Films", "movie")];
+        _rules.PlexSections = [7];
+        _h.Shoko.MyList.Add(RunnerHarness.Ml(1011, 111));
+        _h.AddFile(11, 1011, 111, "/shoko/films/f1.mkv");
+        _h.Plex.Items.Add(new PlexItem("film1", 7, new[] { "/plex/films/f1.mkv" }, 1, Start, "Film (1988)", IsFilm: true));
+        Assert.Equal(HttpStatusCode.SeeOther, (await PostLibraries(("section", "7"))).StatusCode);
+
+        if (unlinkFirst)
+        {
+            Assert.Equal(HttpStatusCode.SeeOther, (await Post("/pxar/link/unlink")).StatusCode);
+            Assert.Equal("", _config.PlexUrl);
+            _config.PlexToken = PlexSecret;
+        }
+        _config.PlexUrl = "http://other:32400";
+        await _worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+
+        Assert.Empty(_h.Shoko.Writes);
+        Assert.Contains(LibraryNotesRow(Reasons.LibraryNotConfirmed), await Get("/pxar"));
+
+        Assert.Equal(HttpStatusCode.SeeOther, (await PostLibraries(("section", "7"))).StatusCode);
+        Assert.DoesNotContain("Library notes", await Get("/pxar"));
+        await _worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+        Assert.Equal(11, Assert.Single(_h.Shoko.Writes).FileId);
+    }
+
+    [Fact]
+    public void TheNotConfirmedTextNamesBothCauses()
+    {
+        var text = PxarLabels.ForReason(Reasons.LibraryNotConfirmed)!.Description;
+        Assert.Contains("before this plugin synced movies", text);
+        Assert.Contains("the Plex URL has changed", text);
+        Assert.Contains("An episode of a TV library with this reason", text);
+    }
+
+    [Fact]
+    public async Task ThePickerSaysThatSavingStartsTheSyncOfFilms()
+    {
+        OfferEveryType();
+        Assert.Contains(Markup.Encode(ConfirmsFilms), await Get("/pxar/link/sections"));
+
+        _plex.Sections = [.. _plex.Sections.Where(s => s.Type != "movie")];
+        Assert.DoesNotContain("Saving also confirms", await Get("/pxar/link/sections"));
+    }
+
+    [Fact]
+    public async Task AServerWithoutTvOrMovieLibrariesSaysSo()
+    {
+        _plex.Sections = [new PlexSection(8, "Music", "artist")];
+        _rules.PlexSections = [];
+
+        var page = await Get("/pxar/link/sections");
+
+        Assert.Contains("No TV or movie libraries found on this server.", page);
+        Assert.DoesNotContain("<form", page);
+
+        _plex.Sections = [];
+        Assert.Contains("No libraries found on this server.", await Get("/pxar/link/sections"));
+    }
+
     [Fact]
     public async Task SavingNoLibraryIsRefused()
     {
         _rules.PlexSections = [4];
-        foreach (var r in new[] { await Post("/pxar/link/sections", ("other", "x")), await Post("/pxar/link/sections", ("section", "")) })
+        foreach (var r in new[] { await PostLibraries(("other", "x")), await PostLibraries(("section", "")) })
         {
             Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
             var page = await Body(r);
@@ -2221,7 +2639,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     [InlineData("99")]
     public async Task SavingAnInvalidOrUnknownLibraryIsRefused(string id)
     {
-        var r = await Post("/pxar/link/sections", ("section", "4"), ("section", id));
+        var r = await PostLibraries(("section", "4"), ("section", id));
         Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
         Assert.Equal([4], _rules.PlexSections);
     }
@@ -2608,7 +3026,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _oauth.Servers = [new PlexServer("Home", [new PlexServerConnection("http://plex:32400", true)])];
         FailEverySave(new InvalidOperationException("disk is read-only"));
 
-        var r = await Post(url, (field, value));
+        var r = await Post(url, (field, value), ("server", _config.PlexUrl));
 
         Assert.Equal(HttpStatusCode.InternalServerError, r.StatusCode);
         Assert.Equal(Csp, r.Headers.GetValues("Content-Security-Policy").Single());
@@ -2634,7 +3052,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         _settings.UpdateRulesThrow = Refused<ReconcileRules>("PlexSections");
 
         var server = await Post("/pxar/link/server", ("uri", "http://plex:32400"));
-        var libraries = await Post("/pxar/link/sections", ("section", "7"));
+        var libraries = await PostLibraries(("section", "7"));
         var unlink = await Post("/pxar/link/unlink");
 
         Assert.Equal(HttpStatusCode.BadRequest, server.StatusCode);

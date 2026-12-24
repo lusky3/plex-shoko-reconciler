@@ -33,11 +33,22 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         public async Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct)
         {
+            await GateAsync(ct);
+            return await inner.ListEpisodesAsync(section, ct);
+        }
+
+        public async Task<IReadOnlyList<PlexItem>> ListFilmsAsync(int section, CancellationToken ct)
+        {
+            await GateAsync(ct);
+            return await inner.ListFilmsAsync(section, ct);
+        }
+
+        private async Task GateAsync(CancellationToken ct)
+        {
             if (Hold is { } hold)
                 await hold.WaitAsync(ct);
             if (Throw is { } failure)
                 throw failure;
-            return await inner.ListEpisodesAsync(section, ct);
         }
 
         public Task<IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>>> GetHistoryAsync(int section, CancellationToken ct) =>
@@ -1065,6 +1076,59 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Theory]
+    [InlineData(null, "library_unavailable", true)]
+    [InlineData("artist", "library_unsupported", true)]
+    [InlineData("artist", "library_unsupported", false)]
+    public async Task ARunThatReadNoLibraryFailsAndKeepsItsRow(string? type, string reason, bool apply)
+    {
+        _h.Plex.Sections = type is null ? [] : [new PlexSection(4, "Secret title", type)];
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(null, apply, RunSources.Poll), Ct);
+        await worker.RunOneAsync(new TriggerRequest(null, apply, RunSources.Poll), Ct);
+
+        var status = worker.Status;
+        Assert.Equal(WorkerStatus.NoLibraryRead, status.LastStatus);
+        Assert.Equal("no_library_read", status.LastStatus);
+        Assert.StartsWith("None of the selected Plex libraries could be read", status.LastError);
+        Assert.Contains("\"Choose libraries\"", status.LastError);
+        Assert.DoesNotContain("Secret title", status.LastError);
+        Assert.Equal(2, status.ConsecutiveFailures);
+        Assert.Equal(reason, Assert.Single(Rows(status.LastRun!))["reason"]);
+    }
+
+    [Fact]
+    public async Task ARunThatReadOneOfItsLibrariesIsOk()
+    {
+        _h.Rules.PlexSections = [4, 7];
+        _h.Plex.Sections = [new PlexSection(4, "Anime", "show")]; // the library is empty, but it was read
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+
+        Assert.Equal("ok", worker.Status.LastStatus);
+        Assert.Equal(0, worker.ConsecutiveFailures);
+        Assert.Equal("library_unavailable", Assert.Single(Rows(worker.LastRun!))["reason"]);
+    }
+
+    [Fact]
+    public async Task AnUnreadableLedgerRowIsNamedBeforeTheLibraries()
+    {
+        _h.NewWatch();
+        await _h.Run();
+        _h.ExecLedger("UPDATE actions SET when_ts = 'yesterday' WHERE id = 1");
+        _h.Plex.Sections = [];
+        var worker = Worker();
+
+        await worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+        Assert.Equal(WorkerStatus.LedgerUnreadable, worker.Status.LastStatus);
+
+        _h.Shoko.Unavailable = true;
+        await worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+        Assert.Equal(WorkerStatus.SnapshotUnavailable, worker.Status.LastStatus);
+    }
+
+    [Theory]
     [InlineData("web_ui")]
     [InlineData("poll")]
     public async Task TheRunRecordsWhatAskedForIt(string source)
@@ -1693,6 +1757,40 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         Assert.True(worker.Rechecks.Owner.IsPending("rk1"));
         Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], worker.Rechecks.Owner.NextDueAt);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(20L)]
+    public async Task AReCheckRunThatReadNoLibraryCountsAsAMiss(long? account)
+    {
+        _h.MapUser();
+        var worker = Worker();
+        var waiting = worker.Rechecks.For(account);
+        waiting.Defer("rk1");
+        _time.Advance(RecheckSchedule.Delays[0]);
+        Assert.Equal(["rk1"], waiting.TakeDue());
+        _h.Plex.Sections = [];
+
+        await worker.RunOneAsync(new TriggerRequest(["rk1"], true, RunSources.Recheck, account), Ct);
+
+        Assert.True(waiting.IsPending("rk1"));
+        Assert.Equal(_time.GetUtcNow() + RecheckSchedule.Delays[1], waiting.NextDueAt);
+    }
+
+    [Fact]
+    public async Task AFullRunThatReadNoLibraryResolvesNoWaitingKey()
+    {
+        _h.MapUser();
+        var worker = Worker();
+        worker.Rechecks.Owner.Defer("rk1");
+        worker.Rechecks.For(20).Defer("rk1");
+        _h.Plex.Sections = [];
+
+        await worker.RunOneAsync(new TriggerRequest(null, true, RunSources.Poll), Ct);
+
+        Assert.True(worker.Rechecks.Owner.IsPending("rk1"));
+        Assert.True(worker.Rechecks.For(20).IsPending("rk1"));
     }
 
     [Theory]

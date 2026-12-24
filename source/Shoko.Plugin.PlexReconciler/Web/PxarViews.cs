@@ -1,3 +1,4 @@
+using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
@@ -26,6 +27,7 @@ public enum ProblemKind
     NotConfigured,
     LedgerUnavailable,
     LedgerUnreadable,
+    NoLibraryRead,
     SnapshotUnavailable,
     FailedWrites,
     Unexpected,
@@ -52,6 +54,7 @@ public sealed record RunProblem(ProblemKind Kind, string Detail)
             WorkerStatus.SnapshotUnavailable => new(ProblemKind.SnapshotUnavailable, detail),
             WorkerStatus.Failed => new(ProblemKind.FailedWrites, detail),
             WorkerStatus.LedgerUnreadable => new(ProblemKind.LedgerUnreadable, detail),
+            WorkerStatus.NoLibraryRead => new(ProblemKind.NoLibraryRead, detail),
             WorkerStatus.ErrorPrefix + nameof(PlexException) => new(PlexFailures.Classify(plexFailure), detail),
             WorkerStatus.ErrorPrefix + nameof(LedgerUnavailableException) => new(ProblemKind.LedgerUnavailable, detail),
             _ => new(ProblemKind.Unexpected, detail.Length > 0 ? detail : lastStatus),
@@ -116,6 +119,9 @@ public sealed record StatusView
     /// <summary>The paired accounts the last run left out: the account name (untrusted) and the reason's wire value.</summary>
     public IReadOnlyList<(string Name, string Reason)> LeftOutUsers { get; init; } = [];
 
+    /// <summary>What the last run had to say about the selected libraries (see <see cref="PxarViews.LibraryNotes"/>), as reason wire values.</summary>
+    public IReadOnlyList<string> LibraryNotes { get; init; } = [];
+
     /// <summary>Scheme and host of this request, for the addresses to paste into Plex and Tautulli.</summary>
     public required string BaseUrl { get; init; }
 
@@ -162,6 +168,9 @@ public sealed record ApplyConfirmView
 
     /// <summary>The newest full dry run, when there is one.</summary>
     public RunSummary? LatestDryRun { get; init; }
+
+    /// <summary>That dry run had a movie library that is still not confirmed, so apply will not write for its films.</summary>
+    public bool CountsUnconfirmedFilms { get; init; }
 
     public required IReadOnlyList<string> MissingSettings { get; init; }
     public required bool PlexTokenStored { get; init; }
@@ -243,4 +252,37 @@ public static class PxarViews
         }
         return new PlayTimingCounts(deferred, applied, gaveUp);
     }
+
+    /// <summary>In the order the status page lists them.</summary>
+    private static readonly string[] LibraryReasons =
+        [Reasons.LibraryNotConfirmed, Reasons.LibraryUnavailable, Reasons.LibraryUnsupported, Reasons.LibraryWithoutMatch];
+
+    /// <summary>
+    /// The library reasons in the newest report that can have any: a run without the MyList reads no library, and a
+    /// quick action leaves the rows about libraries out. A library that was confirmed after that run is no longer named.
+    /// </summary>
+    /// <param name="runs">Newest first.</param>
+    /// <param name="plexUrl">The Plex address in the settings now.</param>
+    public static IReadOnlyList<string> LibraryNotes(IReadOnlyList<RunSummary> runs, ReconcileRules rules, string? plexUrl)
+    {
+        var newest = runs.FirstOrDefault(
+            r => r.Meta.Snapshot != SnapshotState.Unavailable.Value() && r.Meta.Source != RunSources.QuickAction);
+        if (newest is null)
+            return [];
+        // A file edited by hand can hold no list at all.
+        var allConfirmed = (rules.PlexSections ?? []).All(id => rules.Confirms(id, plexUrl));
+        return
+        [
+            .. LibraryReasons.Where(reason =>
+                newest.Reasons.ContainsKey((Rule.R4.ToString(), reason))
+                && !(allConfirmed && reason == Reasons.LibraryNotConfirmed)),
+        ];
+    }
+
+    /// <summary>
+    /// Whether the library picker lists the library and accepts it. One of another type counts only while it is saved,
+    /// so that it can be seen and unticked.
+    /// </summary>
+    public static bool IsOffered(PlexSection library, IReadOnlyCollection<int> saved) =>
+        PlexSectionTypes.CanBeSynced(library.Type) || saved.Contains(library.Key);
 }

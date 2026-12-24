@@ -182,7 +182,8 @@ internal sealed class RecheckCoordinator(
     }
 
     /// <summary>
-    /// Feeds a finished apply run into the schedules; <paramref name="result"/> is <c>null</c> when the run threw. A
+    /// Feeds a finished apply run into the schedules; <paramref name="result"/> is <c>null</c> when the run threw. A run
+    /// without a snapshot, or that read no library, saw nothing, like one that threw. A
     /// scoped run changes only the schedule of the account it was asked about. A mapped account left out of the run was
     /// not looked at, so for its keys the run saw nothing. One that is no longer paired has nobody to write for, so
     /// its keys no longer wait. A requested key the run found played, or with an action, no longer waits. An unplayed key from a
@@ -196,7 +197,7 @@ internal sealed class RecheckCoordinator(
             return;
         var role = RecheckSchedule.RoleOf(apply, scope, source);
         var recheck = role == RecheckRole.Recheck;
-        if (result is null || result.Snapshot == SnapshotState.Unavailable || scope.PlexAccountId is { } asked && LeftOut(result, asked))
+        if (result is null || result.SawNothing || (scope.PlexAccountId is { } asked && LeftOut(result, asked)))
         {
             // The run saw nothing: a re-check used one of its attempts, a first trigger starts nothing.
             if (recheck && scope.RatingKeys is { } taken)

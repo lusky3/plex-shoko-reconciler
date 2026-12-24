@@ -212,7 +212,9 @@ public static class PxarUiEndpoints
             return new LastRunView(s.LastRunAt, s.LastStatus, s.LastRun?.RunId, s.LastRun?.Counts, s.LastRun?.Snapshot.Value(), FromHistory: false);
         if (reports.Runs().FirstOrDefault() is not { } newest)
             return LastRunView.Never;
+        // In the order of ReconcileWorker.Classify; a report does not record that ledger rows were unreadable.
         var status = newest.Meta.Snapshot == SnapshotState.Unavailable.Value() ? WorkerStatus.SnapshotUnavailable
+            : newest.Meta.NoLibraryRead ? WorkerStatus.NoLibraryRead
             : newest.Counts.GetValueOrDefault(Domain.Status.Failed.Value()) > 0 ? WorkerStatus.Failed
             : WorkerStatus.Ok;
         return new LastRunView(PxarHtmlRenderer.RunStarted(newest.RunId), status, newest.RunId, newest.Counts, newest.Meta.Snapshot, FromHistory: true);
@@ -251,6 +253,8 @@ public static class PxarUiEndpoints
         var s = worker.Status;
         var last = LastRun(s, reports);
         var mapped = UsersPage.Stored(rules).Count;
+        // The summaries are cached by the reader, so this is a directory listing plus cache hits.
+        var runs = reports.Runs();
         return PxarHtmlRenderer.Status(new StatusView
         {
             Notice = notice ?? Notice(request.Query, hasPairs: mapped > 0),
@@ -265,6 +269,7 @@ public static class PxarUiEndpoints
             ShokoUserId = config.ShokoUserId,
             MappedUsers = mapped,
             LeftOutUsers = LeftOutUsers(s, last, reports),
+            LibraryNotes = PxarViews.LibraryNotes(runs, rules, config.PlexUrl),
             BaseUrl = request.Scheme + "://" + request.Host.Value,
             LoopRunning = s.LoopRunning,
             RunStartedAt = s.RunStartedAt,
@@ -279,9 +284,8 @@ public static class PxarUiEndpoints
             // A problem read from the run history has no error text to explain.
             Problem = last.FromHistory ? RunProblem.None : RunProblem.From(s.LastStatus, s.LastError, s.LastPlexFailure),
             MissingSettings = ReconcileWorker.MissingSettings(config, rules),
-            // The summaries are cached by the reader, so this is a directory listing plus cache hits.
             PlayTiming = PxarViews.PlayTiming(
-                reports.Runs(), request.HttpContext.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow()),
+                runs, request.HttpContext.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow()),
         });
     }
 
@@ -436,10 +440,13 @@ public static class PxarUiEndpoints
     {
         var config = settings.Current;
         var rules = settings.Rules;
+        var dryRun = reports.Runs().FirstOrDefault(r => r.Meta.Full && r.Meta.Mode != RunModes.Apply);
         return Page(PxarHtmlRenderer.ApplyConfirm(new ApplyConfirmView
         {
             MaxWrites = config.MaxWrites,
-            LatestDryRun = reports.Runs().FirstOrDefault(r => r.Meta.Full && r.Meta.Mode != RunModes.Apply),
+            LatestDryRun = dryRun,
+            CountsUnconfirmedFilms = dryRun is not null
+                && PxarViews.LibraryNotes([dryRun], rules, config.PlexUrl).Contains(Reasons.LibraryNotConfirmed),
             MissingSettings = ReconcileWorker.MissingSettings(config, rules),
             PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),
             PlexServerChosen = !string.IsNullOrEmpty(config.PlexUrl),
@@ -720,9 +727,11 @@ public static class PxarUiEndpoints
         var config = settings.Current;
         if (!CanAskPlexServer(config))
             return SeeOther("/pxar");
+        // Taken before Plex is asked: a save of this page counts for no other server.
+        var server = config.PlexUrl;
         try
         {
-            return Page(PxarHtmlRenderer.Libraries(await plex.GetSectionsAsync(ct), settings.Rules.PlexSections ?? []));
+            return Page(PxarHtmlRenderer.Libraries(await plex.GetSectionsAsync(ct), settings.Rules.PlexSections ?? [], server));
         }
         catch (PlexException ex)
         {
@@ -748,6 +757,9 @@ public static class PxarUiEndpoints
         return picked.Count == 0 ? (null, "Select at least one library.") : ([.. picked], null);
     }
 
+    private const string StaleLibraryPage =
+        "This page was opened for another Plex server or an earlier version. Open the library list again.";
+
     private static async Task<IResult> LinkSaveLibrariesAsync(
         HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] IPlexClient plex,
         [FromServices] ILogger<ReconcileWorker> logger, CancellationToken ct)
@@ -755,15 +767,25 @@ public static class PxarUiEndpoints
         var config = settings.Current;
         if (!CanAskPlexServer(config))
             return SeeOther("/pxar");
+        // Taken before anything is awaited: the ids are confirmed for no other address, even when it changes meanwhile.
+        var server = config.PlexUrl;
         if (await TryReadFormAsync(request, ct) is not { } form)
             return BadRequest("Form body required.");
         var back = RetryLink("/pxar/link/sections", "Back to the library list");
+        // Another server uses the same ids for other libraries, which nobody ticked.
+        if (!string.Equals(form["server"].ToString(), server, StringComparison.Ordinal))
+            return BadRequest(StaleLibraryPage, NavPage.Status, back);
         var (picked, error) = ParseLibraryIds(form);
         if (picked is null)
             return BadRequest(error ?? "Select at least one library.", NavPage.Status, back);
         try
         {
-            var known = (await plex.GetSectionsAsync(ct)).Select(s => s.Key).ToHashSet();
+            var saved = settings.Rules.PlexSections ?? [];
+            var listed = await plex.GetSectionsAsync(ct);
+            // The list may then be the new server's, so it says nothing about the ticked ids.
+            if (!string.Equals(settings.Current.PlexUrl, server, StringComparison.Ordinal))
+                return BadRequest(StaleLibraryPage, NavPage.Status, back);
+            var known = listed.Where(s => PxarViews.IsOffered(s, saved)).Select(s => s.Key).ToHashSet();
             if (!picked.All(known.Contains))
                 return BadRequest("Unknown library.", NavPage.Status, back);
         }
@@ -773,7 +795,13 @@ public static class PxarUiEndpoints
         }
         try
         {
-            settings.UpdateRules(r => r.PlexSections = [.. picked]);
+            // Saving the picker, which says so, is what confirms a movie library: a run writes for it from now on.
+            settings.UpdateRules(r =>
+            {
+                r.PlexSections = [.. picked];
+                r.ConfirmedSections = [.. picked];
+                r.ConfirmedServer = server;
+            });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -34,6 +34,31 @@ public class ReconcileRules : IPluginConfiguration, IConfigurationWithNewFactory
     [Display(Name = "Users", Description = "Other Plex accounts whose plays are saved as watched for their own Shoko user. The Plex owner needs no entry.")]
     public List<UserMapping> UserMappings { get; set; } = [];
 
+    /// <summary>
+    /// The libraries, of any type, that the library picker saved since films are synced. Nothing is written for a
+    /// selected movie library that is not among them. <see cref="New"/> leaves it empty on purpose: a selection taken
+    /// over from an older version was made before films were synced.
+    /// </summary>
+    [Display(Name = "Confirmed libraries", Description = "Ids of the libraries saved in the library picker since movies are synced. Nothing is written for a selected movie library that is not listed here.")]
+    public List<int> ConfirmedSections { get; set; } = [];
+
+    /// <summary>
+    /// The <see cref="PlexReconcilerConfig.PlexUrl"/> the picker listed the libraries of when it saved
+    /// <see cref="ConfirmedSections"/>. Library ids belong to one server, so they confirm nothing at another address.
+    /// </summary>
+    [Display(Name = "Confirmed Plex server", Description = "The Plex URL the confirmed libraries were saved for. Nothing is written for a movie library while the Plex URL differs from it.")]
+    public string ConfirmedServer { get; set; } = "";
+
+    /// <summary>
+    /// Whether the picker confirmed this movie library at this Plex address, so that a run may write for its films. A
+    /// TV library needs no confirmation. A file edited by hand can hold null for either value, which confirms nothing.
+    /// </summary>
+    /// <param name="plexUrl">The address the library ids are read from, compared exactly.</param>
+    public bool Confirms(int section, string? plexUrl) =>
+        !string.IsNullOrEmpty(ConfirmedServer)
+        && string.Equals(ConfirmedServer, plexUrl, StringComparison.Ordinal)
+        && ConfirmedSections?.Contains(section) == true;
+
     // How Shoko 6.0.0 reads a configuration that is not Newtonsoft-based (ShokoJsonSerializers): property names
     // as declared but matched ignoring case, enums by name.
     private static readonly JsonSerializerOptions LegacyJson = new()

@@ -56,7 +56,7 @@ public sealed class ReconcileWorker(
 
     public DateTimeOffset? LastRunAt => Status.LastRunAt;
 
-    /// <summary>Runs in a row that threw, failed a write or found no MyList snapshot.</summary>
+    /// <summary>Runs in a row that threw or that <see cref="Classify"/> gave a status other than <see cref="WorkerStatus.Ok"/>.</summary>
     public int ConsecutiveFailures => Status.ConsecutiveFailures;
 
     /// <summary>Raised after every status change with the new status (test seam: lets tests wait without sleeping).</summary>
@@ -440,11 +440,17 @@ public sealed class ReconcileWorker(
             return (WorkerStatus.SnapshotUnavailable, result.Detail.Length > 0 ? result.Detail : "The MyList snapshot is unavailable");
         if (result.UnreadableLedgerRows.Count > 0)
             return (WorkerStatus.LedgerUnreadable, LedgerUnreadable(result.UnreadableLedgerRows));
+        if (result.NoLibraryRead)
+            return (WorkerStatus.NoLibraryRead, NoLibraryRead);
         var failedWrites = result.Counts.GetValueOrDefault("failed");
         return failedWrites > 0
             ? (WorkerStatus.Failed, $"{failedWrites} write(s) failed; the run report has the details")
             : (WorkerStatus.Ok, null);
     }
+
+    private const string NoLibraryRead =
+        "None of the selected Plex libraries could be read, so the run compared nothing. "
+        + "Open \"Choose libraries\" on the plugin's Status page, select the libraries to sync and save.";
 
     private static string LedgerUnreadable(IReadOnlyList<long> rowIds)
     {

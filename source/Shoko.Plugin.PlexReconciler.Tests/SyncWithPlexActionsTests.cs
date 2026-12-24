@@ -115,6 +115,20 @@ public sealed class SyncWithPlexActionsTests : IDisposable
     }
 
     [Fact]
+    public async Task ASyncThatCouldReadNoLibraryFails()
+    {
+        TwoWatches();
+        _h.Plex.Sections = [];
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => ForSeries(50).Execute(Ct));
+
+        Assert.Contains("None of the selected Plex libraries could be read", failure.Message);
+        Assert.Equal(WorkerStatus.NoLibraryRead, _worker.Status.LastStatus);
+        Assert.Empty(RunnerHarness.Rows(_worker.LastRun!)); // a quick action has no rows about libraries
+        Assert.DoesNotContain(_log.Entries, e => e.Message.Contains("nothing to change", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Series_ReachesEveryEpisode()
     {
         TwoWatches();

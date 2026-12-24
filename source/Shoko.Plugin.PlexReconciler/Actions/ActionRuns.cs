@@ -59,8 +59,8 @@ internal static class ActionRuns
                 $"Run {result.RunId} could not read Shoko's data and changed nothing: {result.Detail}");
         }
 
-        // The same reading of the run that the worker put on the Status page: failed writes, or watch dates held
-        // back because of unreadable ledger rows.
+        // The same reading of the run that the worker put on the Status page: failed writes, watch dates held
+        // back because of unreadable ledger rows, or no library that could be read.
         var (status, why) = ReconcileWorker.Classify(result);
         if (status != WorkerStatus.Ok)
             throw new InvalidOperationException($"Run {result.RunId} did not end cleanly ({status}): {why}");

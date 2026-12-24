@@ -39,6 +39,8 @@ Shoko shows a release candidate by its number: `v0.1.0-rc.8` is `0.1.0-dev.8` or
 
 ### Updating to a newer release candidate
 
+If you ticked a movie library in an earlier version, read [Movie libraries](#movie-libraries) when you update.
+
 Install the new version from Browse as above and restart Shoko. All releases so far are release candidates, which Shoko files under its Dev channel. A stable Shoko server doesn't list those under "Check For Updates" and doesn't install them by itself. On Shoko 6.0.1 you can change that for all plugins with the environment variable `SHOKO_PLUGIN_UPDATE_CHANNEL=Dev`.
 
 Update Shoko to 6.0.1 before you go from rc.7 or older to rc.8. Those candidates were all plain `0.1.0`, and Shoko 6.0.0 takes that for a newer version than `0.1.0.8`: it goes on loading the old one, and Browse lists rc.8 only under "Show older versions". If you stay on 6.0.0, uninstall the old version first, with "Remove plugin configuration" unticked, then install `0.1.0-dev.8` from "Show older versions". Uninstalling leaves the ledger and the reports in place.
@@ -56,7 +58,7 @@ Nothing runs on its own after a fresh install. Polling and the Shoko event trigg
 1. Open "Plex AniDB Reconciler" in Shoko's Web UI sidebar. It is only offered to admins, and it has four entries: Status, Runs, Reported and Ledger. Start on Status.
 2. Press "Link with Plex". The next page has a link, "Open plex.tv and approve the link", that opens plex.tv in a new tab. Approve there, come back and press "Check link status". The page does not check by itself. If you start another sign-in request, in this tab or another, the older page says it was replaced.
 3. Choose a server and press "Use this address". Only servers the linked account owns are offered, because the account token is sent to the server you pick. The address is tested before it is saved. An address marked "not encrypted" uses plain `http`; a remote one has no button, because the token would cross the internet in clear text. If you really want it, type it as the Plex URL in Shoko's settings.
-4. Tick the libraries that hold anime and save. You can come back to the picker with "Choose libraries" on the Status page. It refuses an empty selection, and with no library no run starts.
+4. Tick the TV and movie libraries that hold anime and save. Libraries of other types are not offered. For movies, see [Movie libraries](#movie-libraries). You can come back to the picker with "Choose libraries" on the Status page. It refuses an empty selection, and with no library no run starts.
 5. If Plex and Shoko see the same files under different folders (for example Plex `/data/anime` and Shoko `/mnt/anime`), add a path map entry in the Rules panel on the Status page.
 6. On the Status page, press "Dry run (changes nothing)". Or run "Preview Plex and AniDB changes" under Settings > Scheduled Actions. A dry run plans everything and writes nothing. The page reloads every 10 seconds while a run is active or waiting, so save Rules changes before you start a run.
 7. Read the result on the Runs page. Each row is one Plex item or Shoko file with the rule, the status and the reason. Rows with status `dry_run` are what an apply run would write; rows with status `reported` need your attention and are never written.
@@ -70,7 +72,7 @@ Under Settings > Scheduled Actions, Shoko lists two actions for this plugin:
 - "Apply Plex and AniDB changes" plans and writes. It asks you to confirm first.
 - "Preview Plex and AniDB changes" is a dry run and writes nothing.
 
-Both are manual only: they never run on a timer (automatic runs use the poll interval below) and they show up in the Runs page with the source `scheduled_action`. While one runs, the Status page shows it as the current run, and its result counts in Last run and in the failed-run count `/pxar/healthz` reports, like any other run. If Plex isn't linked, the Plex URL is empty, no library is chosen or the settings can't be read, the run is refused and says why. A scheduled action waits for Shoko to finish starting first. If Shoko's database is still not ready, the run fails with "Shoko is still starting" and is marked failed in the Scheduled Actions list; run it again later. A run that can't read Shoko's files or the MyList for any other reason is marked failed there too, and so is a run in which a write failed or the Plex owner's watch dates were held back because a ledger row can't be read. The message names the run and says why. A failure to read the data of a paired user does not fail the run: that user is left out (see [Other Plex users](#other-plex-users)). A run you cancel is reported to Shoko as cancelled, not as finished. The Status page has the same Dry run and Apply buttons.
+Both are manual only: they never run on a timer (automatic runs use the poll interval below) and they show up in the Runs page with the source `scheduled_action`. While one runs, the Status page shows it as the current run, and its result counts in Last run and in the failed-run count `/pxar/healthz` reports, like any other run. If Plex isn't linked, the Plex URL is empty, no library is chosen or the settings can't be read, the run is refused and says why. A scheduled action waits for Shoko to finish starting first. If Shoko's database is still not ready, the run fails with "Shoko is still starting" and is marked failed in the Scheduled Actions list; run it again later. A run that can't read Shoko's files or the MyList for any other reason is marked failed there too, and so is a run in which a write failed, the Plex owner's watch dates were held back because a ledger row can't be read, or none of the selected Plex libraries could be read. The message names the run and says why. A failure to read the data of a paired user does not fail the run: that user is left out (see [Other Plex users](#other-plex-users)). A run you cancel is reported to Shoko as cancelled, not as finished. The Status page has the same Dry run and Apply buttons.
 
 ## Quick actions
 
@@ -81,7 +83,53 @@ Shoko can list an action on a series, an episode and a file. The plugin adds one
 - It appears wherever Shoko lists actions for those entities. This has not been confirmed in Shoko's web UI yet; if you don't see it there, please report it.
 - Planning covers every Plex item whatever the scope, so a quick action costs about as much as one normal run. Only what is listed and written is narrowed.
 - The run is recorded on the Runs page with the source `quick_action`, and a quick action waits its turn behind a run in progress like any other run.
-- When it has nothing to change (the episodes are already in sync, or they are not in the chosen Plex libraries), it logs one Information line in Shoko's log that names the kind, the id and the run id. A series, episode or file with no AniDB episode logs one line too and starts no run. A run that wrote nothing but has rows (reported only, capped by `MaxWrites`, or skipped) logs one line with the number of rows per status. A run that ends not cleanly (a failed write, an unreadable ledger row, an unavailable MyList) fails the job in Shoko's queue with the run id in its message; other failures, such as a Plex error while the owner's data is read, surface the underlying error without a run id. When reading a paired user's data fails, that user is left out and the run goes on.
+- When it has nothing to change (the episodes are already in sync, or they are not in the chosen Plex libraries), it logs one Information line in Shoko's log that names the kind, the id and the run id. A series, episode or file with no AniDB episode logs one line too and starts no run. A run that wrote nothing but has rows (reported only, capped by `MaxWrites`, or skipped) logs one line with the number of rows per status. A run that ends not cleanly (a failed write, an unreadable ledger row, an unavailable MyList, no selected library that could be read) fails the job in Shoko's queue with the run id in its message; other failures, such as a Plex error while the owner's data is read, surface the underlying error without a run id. When reading a paired user's data fails, that user is left out and the run goes on.
+
+## Movie libraries
+
+Movie libraries are synced like TV libraries, under the same [rules](#rules), for the Plex owner and for paired users. Films are matched to Shoko by their file path, so the path map applies to them too. Reports show a film as `Title (Year)`, or the title alone when Plex has no year.
+
+Movie libraries have not been tried on a live Plex and Shoko server yet. The open checks are listed in [the specification](specs/movie-libraries.md#to-check-on-a-live-server).
+
+### A movie library you ticked before this version
+
+Earlier versions read nothing from a movie library. So that years of plays are not written before you have seen them, the plugin writes nothing for such a library until you save the library picker again:
+
+1. Do a dry run from the Status page.
+2. Read it on the Runs page. Rows with status `dry_run` are what would be written.
+3. On the Status page, follow "Choose libraries" and press "Save libraries".
+
+The Status page says that a movie library is not confirmed only after a run of the new version. Don't take a Status page without that note to mean there is nothing to confirm.
+
+Until you save, an apply run lists what it would write for these films as `skipped` with `library_not_confirmed`. An episode in a TV library also waits, with the same `library_not_confirmed`, in two cases: the movie library holds the same file, or the same person played a film of the same AniDB episode earlier and that play is still waiting. Written first, the later date would make the film's play impossible to write. If the waiting file holds more than one AniDB episode, later plays of its other episodes wait too. An earlier play is written right away. What waits is written after you save.
+
+Press "Apply changes" on the Status page right after you save, or let the next poll run. A webhook or Shoko action for a single episode that comes first can write a later play before an earlier one of the same AniDB episode, and the earlier one is then not written any more.
+
+### After a change of the Plex URL
+
+The confirmation counts only for the Plex URL that was set when you saved the library picker, because another server uses the same library ids for other libraries. When the URL changes, films wait again as described above, until you save the picker or set the earlier URL again. This also happens when you only choose another address of the same server. TV libraries need no confirmation.
+
+### A movie library you tick now
+
+Saving the picker confirms the movie libraries you ticked, so the next apply run writes their past plays. If you want to look first, do it in this order:
+
+1. Turn off what starts apply runs by itself: polling, "Run when Shoko marks a file watched", and the webhook in Plex or Tautulli.
+2. Restart Shoko. A changed poll interval only applies after a restart, and re-checks that are already waiting can still start an apply run until then.
+3. Tick the library in the picker and press "Save libraries".
+4. Do a dry run and read it on the Runs page. If it doesn't look right, untick the library and save before you go on.
+5. When it looks right, turn on again what you turned off, and restart Shoko so that polling starts. With polling on, the first apply run starts right after that restart; with polling off, press "Apply changes" on the Status page first.
+
+### Going back to rc.8
+
+If you go back to `0.1.0-rc.8`, films are no longer synced: that version finds nothing in a movie library. The plays already written stay. It does not know the confirmation either, and drops it when it saves the libraries, the path map, the re-watch rule or the user pairs. After you upgrade again, films then wait until you save the picker. If it saved none of these, the confirmation can still count, and the next apply run writes films.
+
+### Libraries with other films
+
+A movie library can also hold films that aren't anime. A film with no file that Shoko knows is reported as `film_not_in_shoko`, which is expected. The Reported page lists that reason last. When a movie library has films and Shoko knows none of them, not counting films that Plex lists without a file, the run adds one `library_without_match` row: if the library holds anime, check the path map.
+
+### Films with several files
+
+A played film whose Plex item holds several different Shoko files is reported as `multi_version`. If Shoko knows only some of the item's files, the film is reported as `no_shoko_match`. A film split over several files, or AniDB's "Part 1 of 2" entries, are not joined into the complete film.
 
 ## Other Plex users
 
@@ -132,9 +180,9 @@ If you go back to `0.1.0-rc.7`, paired users are no longer synced. That version 
 
 [Shoko Relay](https://github.com/natyusha/ShokoRelay) is another Shoko plugin. It gives Plex its metadata from Shoko and has a watched sync of its own. This section is based on the source code of both (Relay 1.1.0); the two have not been tested together.
 
-You don't need Relay for this plugin. This one works with TV libraries that use any Plex agent, because it finds the Shoko file by its path.
+You don't need Relay for this plugin. This one works with TV and movie libraries that use any Plex agent, because it finds the Shoko file by its path.
 
-Relay libraries are the exception: this plugin can't sync them. Relay has Plex scan a folder of links named `!ShokoRelayVFS`, and Shoko doesn't know the files by those paths. If you select such a library, its episodes are reported as `no_shoko_match` and nothing is written for them. A path map entry doesn't help, because the file names differ too.
+Relay libraries are the exception: this plugin can't sync them. Relay has Plex scan a folder of links named `!ShokoRelayVFS`, and Shoko doesn't know the files by those paths. If you select such a library, its episodes are reported as `no_shoko_match` (films as `film_not_in_shoko`) and nothing is written for them. A path map entry doesn't help, because the file names differ too.
 
 If you use both, give each plugin its own libraries:
 
@@ -157,7 +205,7 @@ Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI
 | Plex URL | `PlexUrl` | empty | Base URL of the Plex Media Server, for example `http://plex:32400`. Set by the server picker, or by hand. A URL with a query, a fragment or a user name in it is refused. Unlinking clears it, and so does a new link that stores a different token than the one it replaces. |
 | Plex token | `PlexToken` | empty | The `X-Plex-Token`. Set by linking with Plex, or paste one. Masked in the settings page. Unlinking clears it. |
 | Plex client identifier | `PlexClientIdentifier` | a new GUID | Sent to plex.tv and the Plex server as `X-Plex-Client-Identifier`. No need to change it. |
-| Plex libraries | `PlexSections` | none | Ids of the Plex libraries to scan, each at least 1. Not in Shoko's settings form: set by "Choose libraries" on the Status page. Nothing runs while it is empty. |
+| Plex libraries | `PlexSections` | none | Ids of the Plex libraries to scan, each at least 1. Not in Shoko's settings form: set by "Choose libraries" on the Status page, which also records them as confirmed for the current Plex URL (see [Movie libraries](#movie-libraries)). Nothing runs while it is empty. |
 | Path map | `PathMap` | none | Not in Shoko's settings form: edited in the Rules panel on the Status page. Pairs of a Plex path prefix and the Shoko prefix it stands for. The longest matching Plex prefix wins, and only on a folder boundary. `\` and `/` count as the same separator, repeated separators as one, and names are compared in the same Unicode form. An entry with an empty prefix on either side is ignored. |
 | Re-watch of a newer release | `R2bPolicy` | `Record` | Not in Shoko's settings form: set in the Rules panel on the Status page. `Record`: a re-watch of a different release gets its own watch date (R3). `Ignore`: such re-watches are only listed in the report. Applies to paired users too. |
 | User pairs | `UserMappings` | none | Not in Shoko's settings form: set on the Users page. Pairs of a Plex account and the Shoko user its plays are saved for. The Plex owner needs no pair. See [Other Plex users](#other-plex-users). |
@@ -188,6 +236,11 @@ A Plex item that was played and then marked unwatched (view count 0, but with hi
 In the `reason` column of a reported row:
 
 - `no_shoko_match`: no Shoko file has the Plex item's path. Add or fix a path map entry. In a Shoko Relay library this is expected, see [Running alongside Shoko Relay](#running-alongside-shoko-relay).
+- `film_not_in_shoko`: no file of a film is at a path Shoko knows. Expected for films that aren't anime; see [Movie libraries](#movie-libraries).
+- `library_unavailable`: Plex no longer lists a selected library, so the run left it out. Open "Choose libraries" and save. That also confirms the movie libraries that are ticked, so read [Movie libraries](#movie-libraries) first.
+- `library_unsupported`: a selected library is neither a TV nor a movie library, so the run left it out. Untick it under "Choose libraries" and save. That also confirms the movie libraries that are ticked, so read [Movie libraries](#movie-libraries) first.
+- `library_without_match`: a movie library has films and Shoko knows none of their paths. If it holds anime, check the path map.
+- `library_not_confirmed`: a movie library was ticked before this version, or the Plex URL has changed since you saved the libraries. Nothing is written for it yet. See [Movie libraries](#movie-libraries).
 - `fallback_match`: the file was only found by its folder name and file name, which could be another show's file of the same name. Add a path map entry so the full path matches.
 - `ambiguous_path`: more than one Shoko file fits the path. Fix the path map or remove the duplicate.
 - `unrecognised`: Shoko has no AniDB file id for the file and it isn't linked by hand.
@@ -221,6 +274,7 @@ In the `status` and `detail` columns:
 - `capped`: the run reached "Max writes per run". The row is written on a later run, or raise the setting.
 - `skipped_ledger`: the ledger says this write was already made.
 - `failed` with `shoko_changed`: the file changed in Shoko between planning and writing. It is planned again on the next run. Any other detail on a `failed` row is the error from Plex or Shoko, or the name of the error.
+- `skipped` with `library_not_confirmed`: the action comes from a film in a movie library that is not confirmed, or it is a later play of the same AniDB episode that waits for the film. See [Movie libraries](#movie-libraries).
 - `skipped` with `shoko_already_watched`: Shoko already has a watch date for the file. It is left alone.
 - `skipped` with `prerequisite_not_applied`: a re-watch whose first watch was not written in this run.
 - `skipped` with `shutdown`: Shoko was stopping. Planned again on the next run.
@@ -344,6 +398,7 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
 - The ledger is what stops a write from being repeated, and what stops a date the plugin itself put on Plex from coming back as a watch. An item the plugin marked played, or may have, is remembered even when the Plex call failed or timed out.
 - If the ledger file can't be opened (corrupt, locked, read-only or inaccessible), no run starts: nothing is read from Plex, nothing is written and no report is made. The plugin never recreates or replaces the file. Shoko still starts, and runs work again once the file can be opened.
 - If one of the ledger's applied watch rows can't be read (a hand-edited or carried-over ledger), runs still start but write no watch date of the Plex owner to Shoko: without that row the plugin can't tell a re-watch of a newer release from a first watch. Those rows are listed as `skipped` with `ledger_row_unreadable`, the run counts as failed, and the Status page names the row id. Marking Plex items played (R1) goes on, and so do paired users. Repair or delete the row in `ledger.sqlite` to resume.
+- If none of the selected Plex libraries can be read, because Plex no longer lists them or their type is not supported, the run counts as failed with the status `no_library_read`. Open "Choose libraries" on the Status page, select the libraries to sync and save. While at least one library can be read, the run goes on with that one and only lists the others in the report.
 - If the plugin's settings can't be loaded, the worker keeps running, reports that on the Status page and tries again on the next request. Until they load, the webhook and `/pxar/trigger` answer 503.
 - If the Plex URL or token is changed while a run is reading, the run stops and counts as failed: nothing is written and there is no report, because its data could come from two servers. This goes for a dry run too. The next run uses the new settings.
 - Runs never overlap. Requests wait in a bounded queue and run one at a time.

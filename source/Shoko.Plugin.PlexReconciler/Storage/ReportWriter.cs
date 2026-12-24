@@ -289,6 +289,8 @@ public class ReportWriter
             data["mylist_rows"] = rows;
         if (meta.MylistIds is { } ids)
             data["mylist_ids"] = ids;
+        if (meta.NoLibraryRead)
+            data["no_library_read"] = true;
         CreateParent(path);
         File.WriteAllText(path, PythonJson.Dumps(data) + "\n", Utf8);
     }
@@ -327,7 +329,10 @@ public class ReportWriter
             }
             // Added later and informational: a file without a usable source is still a meta file.
             var source = root.TryGetProperty("source", out var so) && so.ValueKind == JsonValueKind.String ? so.GetString() : null;
-            return new RunMeta(runId, mode, full.Value, s.GetString()!, rules, fileId, source, OptionalCount(root, "mylist_rows"), OptionalCount(root, "mylist_ids"));
+            var noLibraryRead = root.TryGetProperty("no_library_read", out var nl) && nl.ValueKind == JsonValueKind.True;
+            return new RunMeta(
+                runId, mode, full.Value, s.GetString()!, rules, fileId, source,
+                OptionalCount(root, "mylist_rows"), OptionalCount(root, "mylist_ids"), noLibraryRead);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {

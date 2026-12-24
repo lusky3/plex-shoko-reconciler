@@ -296,7 +296,7 @@ public static class PxarHtmlRenderer
 
         sb.Append(Summary(v));
         var plex = new StringBuilder();
-        var canPickLibraries = v.PlexTokenStored && v.PlexUrl.Length > 0;
+        var canPickLibraries = CanPickLibraries(v);
         if (v.Problem.IsPlex)
             plex.Append(Problem(v));
         var rows = new List<(string Label, Markup Value)>
@@ -312,6 +312,8 @@ public static class PxarHtmlRenderer
             ("Shoko user", v.ShokoUserId is { } user ? "id " + user.ToString(CultureInfo.InvariantCulture) : "the first admin user"),
             ("Synced users", SyncedUsers(v.MappedUsers)),
         };
+        if (v.LibraryNotes.Count > 0)
+            rows.Add(("Library notes from the last run", LibraryNotes(v.LibraryNotes, canPickLibraries)));
         if (v.LeftOutUsers.Count > 0)
             rows.Add(("Left out of the last run", LeftOutUsers(v.LeftOutUsers)));
         plex.Append(KeyValues([.. rows]));
@@ -564,6 +566,12 @@ public static class PxarHtmlRenderer
     private static Markup LeftOutUsers(IReadOnlyList<(string Name, string Reason)> users) =>
         Raw(string.Join("<br>", users.Select(u => $"{E(u.Name)}: {Labelled(PxarLabels.ForReason(u.Reason), u.Reason).Html}")));
 
+    private static Markup LibraryNotes(IReadOnlyList<string> reasons, bool canPickLibraries)
+    {
+        var lines = reasons.Select(reason => Labelled(PxarLabels.ForReason(reason), reason).Html);
+        return Raw(string.Join("<br>", canPickLibraries ? lines.Append(Link("/pxar/link/sections", "Choose libraries").Html) : lines));
+    }
+
     private static string MyList(StatusView v)
     {
         var state = v.Last.Snapshot;
@@ -621,6 +629,7 @@ public static class PxarHtmlRenderer
         WorkerStatus.Failed => Span("bad", "Writes failed"),
         WorkerStatus.SnapshotUnavailable => Span("bad", "MyList unavailable"),
         WorkerStatus.LedgerUnreadable => Span("bad", "Watch dates held back"),
+        WorkerStatus.NoLibraryRead => Span("bad", "No library read"),
         WorkerStatus.NotConfigured => Span("warn", "Did not start"),
         WorkerStatus.Waiting => Span("warn", "Waiting for Shoko to start"),
         _ => Span("bad", "Failed"),
@@ -634,6 +643,9 @@ public static class PxarHtmlRenderer
         : last.Status == WorkerStatus.NotConfigured ? "none (run did not start)"
         : Threw(last.Status) ? "none (run failed)"
         : "none yet";
+
+    /// <summary>Whether the library picker can open: it asks the chosen server.</summary>
+    private static bool CanPickLibraries(StatusView v) => v.PlexTokenStored && v.PlexUrl.Length > 0;
 
     private static string Problem(StatusView v)
     {
@@ -655,6 +667,8 @@ public static class PxarHtmlRenderer
                 Markup.Text(p.Detail + ". ") + (v.Last.RunId is { } runId ? RunLink(runId) : Raw("")),
             ProblemKind.LedgerUnreadable =>
                 Markup.Text(p.Detail + " ") + (v.Last.RunId is { } heldBack ? RunLink(heldBack) : Raw("")),
+            ProblemKind.NoLibraryRead =>
+                Markup.Text(p.Detail + " ") + (CanPickLibraries(v) ? Link("/pxar/link/sections", "Choose libraries") : Raw("")),
             ProblemKind.NotConfigured => NotConfigured(v),
             _ => Markup.Text($"The run stopped on an unexpected error ({p.Detail}). Shoko's log has the details."),
         };
@@ -699,6 +713,11 @@ public static class PxarHtmlRenderer
             var started = RunStarted(dry.RunId) is { } at ? Raw(" (started ") + Time(at) + Raw(")") : Raw("");
             var writes = dry.Counts.GetValueOrDefault(Domain.Status.DryRun.Value());
             sb.Append($"<p>The newest full dry run, {RunLink(dry.RunId).Html}{started.Html}, would make {E(Plural(writes, "write", "writes"))}.</p>");
+            if (v.CountsUnconfirmedFilms)
+            {
+                sb.Append("<p>Films of a movie library that is not confirmed are counted there, but apply does not write them until you save the libraries."
+                    + (v.PlexTokenStored && v.PlexServerChosen ? " " + Link("/pxar/link/sections", "Choose libraries").Html : "") + "</p>");
+            }
         }
         else
         {
@@ -771,16 +790,26 @@ public static class PxarHtmlRenderer
         return Layout("Plex server", body, NavPage.Status);
     }
 
-    public static string Libraries(IReadOnlyList<PlexSection> libraries, IReadOnlyCollection<int> selected)
+    /// <param name="libraries">Every library of the server; the page offers the ones <see cref="PxarViews.IsOffered"/> names.</param>
+    /// <param name="server">The Plex address the list was asked from. The form sends it back, so that it is saved for no other.</param>
+    public static string Libraries(IReadOnlyList<PlexSection> libraries, IReadOnlyCollection<int> selected, string server)
     {
-        var boxes = string.Concat(libraries.Select(s =>
+        var offered = libraries.Where(s => PxarViews.IsOffered(s, selected)).ToList();
+        var boxes = string.Concat(offered.Select(s =>
             $"<div><label><input type=\"checkbox\" name=\"section\" value=\"{E(s.Key)}\"{(selected.Contains(s.Key) ? " checked" : "")}> "
-            + $"{E(s.Title)} <span class=\"note\">({E(s.Type)}, id {E(s.Key)})</span></label></div>"));
+            + $"{E(s.Title)} <span class=\"note\">({E(s.Type)}, id {E(s.Key)})</span>"
+            + (PlexSectionTypes.CanBeSynced(s.Type) ? "" : " " + Span("warn", "not supported").Html) + "</label></div>"));
+        var others = libraries.Count - offered.Count;
+        var leftOut = others == 0 ? ""
+            : $"<p class=\"note\">{Plural(others, "other library is", "other libraries are")} not listed: only TV and movie libraries can be synced.</p>";
+        var confirms = offered.Exists(s => s.Type == PlexSectionTypes.Movie)
+            ? $"<p>{E("Saving also confirms the movie libraries you ticked: the next apply run writes their past plays. Do a dry run first if you haven't.")}</p>"
+            : "";
         var body = "<h1>Choose anime libraries</h1>"
-            + (libraries.Count == 0
-                ? "<p class=\"note\">No libraries found on this server.</p>" + Actions(BackToStatus)
-                : "<form method=\"post\" action=\"/pxar/link/sections\">"
-                  + $"<fieldset><legend>Libraries that hold anime</legend>{boxes}</fieldset>"
+            + (offered.Count == 0
+                ? $"<p class=\"note\">No {(others == 0 ? "" : "TV or movie ")}libraries found on this server.</p>" + Actions(BackToStatus)
+                : $"<form method=\"post\" action=\"/pxar/link/sections\"><input type=\"hidden\" name=\"server\" value=\"{E(server)}\">"
+                  + $"<fieldset><legend>Libraries that hold anime</legend>{boxes}</fieldset>{leftOut}{confirms}"
                   + "<button type=\"submit\" class=\"primary\">Save libraries</button></form>" + Actions(Cancel));
         return Layout("Plex libraries", Card(body), NavPage.Status);
     }
@@ -946,11 +975,16 @@ public static class PxarHtmlRenderer
         return Layout("Reported", body, NavPage.Reported, isSectionPage: true);
     }
 
+    /// <summary>
+    /// The reason with a link to its rows. Films that Shoko does not know are expected and can be many, so what that
+    /// means stands beside them and not only in the folded legend.
+    /// </summary>
     private static Markup ReasonLink(string runId, ReasonCount c)
     {
         var href = Url("/pxar/runs/" + runId, ("status", Domain.Status.Reported.Value()), ("rule", c.Rule), ("reason", c.Reason));
         return PxarLabels.ForReason(c.Reason) is { } label
             ? Link(href, label.Name) + Raw($" <small>{E(c.Reason)}</small>")
+                + (c.Reason == Reasons.FilmNotInShoko ? Raw("<br>") + Span("note", label.Description) : Raw(""))
             : Link(href, c.Reason);
     }
 

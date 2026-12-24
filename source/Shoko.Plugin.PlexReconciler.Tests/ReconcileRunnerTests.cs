@@ -894,12 +894,12 @@ public sealed class ReconcileRunnerTests : IDisposable
     public async Task APlexServerChangedBeforeTheFirstMarkMakesNoCallAtAll()
     {
         ThreeMarksOnALinkedServer();
-        // Settings reads of a run with one library: its start (two), after the library, after all planning reads,
-        // then before each mark. The server changes when planning is done.
+        // Settings reads of a run with one library: its start (two), after the library list, after the library,
+        // after all planning reads, then before each mark. The server changes when planning is done.
         var reads = 0;
         _h.Settings.OnRead = () =>
         {
-            if (++reads == 5)
+            if (++reads == 6)
                 _h.Config.PlexUrl = "http://plex-b:32400";
         };
 

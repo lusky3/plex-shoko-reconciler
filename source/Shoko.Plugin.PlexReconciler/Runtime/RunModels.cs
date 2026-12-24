@@ -100,6 +100,16 @@ public sealed record RunResult(
     /// </summary>
     public IReadOnlyList<LeftOutUser> LeftOutUsers { get; init; } = [];
 
+    /// <summary>
+    /// Whether the run read none of the selected libraries, because Plex no longer lists them or their type is not
+    /// supported. It then says nothing about any item. False when the run read no snapshot, because it did not get to
+    /// the libraries.
+    /// </summary>
+    public bool NoLibraryRead { get; init; }
+
+    /// <summary>Whether the run looked at no item: it read no MyList snapshot, or none of the selected libraries.</summary>
+    public bool SawNothing => Snapshot == SnapshotState.Unavailable || NoLibraryRead;
+
     /// <summary>How many outcomes of the run have this status.</summary>
     public int Count(Status status) => Counts.GetValueOrDefault(status.Value());
 

@@ -100,6 +100,25 @@ public sealed class ReportReaderTests : IDisposable
         Assert.Equal(["", "partner"], change.Users);
     }
 
+    [Fact]
+    public void FilmsNotInShokoAreListedLast()
+    {
+        static Outcome Reported(string reason) => new(
+            new ReconcileAction(ActionKind.Report, Rule.R4, "rk", null, null, EquatableArray<int>.Empty, null, reason),
+            Status.Reported);
+        _writer.Publish(
+            Meta(RunA),
+            [
+                .. Enumerable.Repeat(Reported(Reasons.FilmNotInShoko), 50),
+                Reported(Reasons.MultiVersion),
+                .. Enumerable.Repeat(Reported(Reasons.NoShokoMatch), 2),
+            ]);
+
+        var changes = ReportReader.ReasonChanges(new ReportReader(_writer, _log).Summary(RunA)!, previous: null);
+
+        Assert.Equal([Reasons.NoShokoMatch, Reasons.MultiVersion, Reasons.FilmNotInShoko], changes.Select(c => c.Reason));
+    }
+
     private const string OldR2bCsv =
         "rule,kind,status,rating_key,file_id,fid,eids,when,reason,detail,aid,release_group,anidb_state,anidb_viewdate,title,path\r\n"
         + "R2b,set_file_watched,reported,rk,3,33,52,2026-01-01T00:00:00+00:00,no_playback,,700,G,HDD,,,\r\n"

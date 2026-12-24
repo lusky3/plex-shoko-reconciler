@@ -262,7 +262,11 @@ public sealed partial class ReportReader(ReportWriter writer, ILogger<ReportRead
         return sb.ToString();
     }
 
-    /// <summary>Reported-item counts of the latest full run against the previous one (reasons that dropped to 0 stay).</summary>
+    /// <summary>
+    /// Reported-item counts of the latest full run against the previous one (reasons that dropped to 0 stay), highest
+    /// first. Films Shoko does not know come last whatever their count: a library that also holds other films can have
+    /// hundreds, and they need no attention.
+    /// </summary>
     public static IReadOnlyList<ReasonCount> ReasonChanges(RunSummary latest, RunSummary? previous)
     {
         var before = previous?.Reasons ?? new Dictionary<(string, string), int>();
@@ -273,7 +277,8 @@ public sealed partial class ReportReader(ReportWriter writer, ILogger<ReportRead
                 latest.Reasons.GetValueOrDefault(k),
                 previous is null ? null : latest.Reasons.GetValueOrDefault(k) - before.GetValueOrDefault(k),
                 latest.ReasonUsers?.GetValueOrDefault(k)))
-            .OrderByDescending(r => r.Count)
+            .OrderBy(r => r.Reason == Reasons.FilmNotInShoko)
+            .ThenByDescending(r => r.Count)
             .ThenBy(r => r.Rule, StringComparer.Ordinal)
             .ThenBy(r => r.Reason, StringComparer.Ordinal)
             .ToList();

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 
 namespace Shoko.Plugin.PlexReconciler.Tests;
@@ -366,6 +367,7 @@ public sealed class PlexClientTests
         Assert.Null(items[1].LastViewedAt);
         Assert.Empty(items[2].Paths);
         Assert.Equal(4, items[0].Section);
+        Assert.All(items, i => Assert.False(i.IsFilm));
 
         var req = Assert.Single(handler.Requests);
         var query = HttpUtility.ParseQueryString(req.Uri.Query);
@@ -377,6 +379,67 @@ public sealed class PlexClientTests
         Assert.Equal("0", Header(req, "X-Plex-Container-Start"));
         Assert.Equal("500", Header(req, "X-Plex-Container-Size"));
         Assert.DoesNotContain(Token, req.Uri.ToString());
+    }
+
+    [Fact]
+    public async Task ListFilmsAsyncAsksForFilmsAndReadsThem()
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse("""
+            {
+              "MediaContainer": {
+                "size": 1,
+                "totalSize": 1,
+                "Metadata": [
+                  { "ratingKey": "100", "title": "Akira", "year": 1988, "viewCount": 2, "lastViewedAt": 1682971200,
+                    "Media": [{ "Part": [{ "file": "/plex/m/akira.mkv" }] }] }
+                ]
+              }
+            }
+            """));
+
+        var film = Assert.Single(await MakeClient(handler).ListFilmsAsync(7, TestContext.Current.CancellationToken));
+
+        var req = Assert.Single(handler.Requests);
+        var query = HttpUtility.ParseQueryString(req.Uri.Query);
+        Assert.Equal("/library/sections/7/all", req.Uri.AbsolutePath);
+        Assert.Equal("1", query["type"]);
+        Assert.Equal("100", film.RatingKey);
+        Assert.True(film.IsFilm);
+        Assert.Equal("Akira (1988)", film.Title);
+        Assert.Equal(["/plex/m/akira.mkv"], film.Paths);
+        Assert.Equal(2, film.ViewCount);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1682971200), film.LastViewedAt);
+        Assert.Equal(7, film.Section);
+    }
+
+    [Theory]
+    [InlineData("Akira", 1988, "Akira (1988)")]
+    [InlineData("Akira", null, "Akira")]
+    [InlineData("Akira", 0, "Akira")]
+    [InlineData("  ", 1988, null)]
+    [InlineData(null, null, null)]
+    [InlineData(" Akira ", 1988, "Akira (1988)")]
+    public void FilmTitleLeavesOutWhatIsMissing(string? title, int? year, string? expected) =>
+        Assert.Equal(expected, PlexItem.FilmTitle(title, year));
+
+    [Fact]
+    public async Task AFilmWithAnUnusableYearOrTitleIsStillRead()
+    {
+        var handler = new FakeHttpMessageHandler(JsonResponse("""
+            {
+              "MediaContainer": {
+                "Metadata": [
+                  { "ratingKey": "1", "title": "Akira", "year": "x" },
+                  { "ratingKey": "2", "title": 5, "year": 1988 }
+                ]
+              }
+            }
+            """));
+
+        var films = await MakeClient(handler).ListFilmsAsync(7, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["1", "2"], films.Select(f => f.RatingKey));
+        Assert.Equal(["Akira", null], films.Select(f => f.Title));
     }
 
     [Fact]
