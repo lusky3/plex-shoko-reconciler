@@ -29,6 +29,10 @@ public static class Reasons
     public const string StaleSnapshot = "stale_snapshot";
     public const string IgnorePolicy = "ignore_policy";
     public const string NoPlayback = "no_playback";
+
+    /// <summary>
+    /// A re-watch that needs several first watches of the same run. The next run plans it, so later dates wait for it.
+    /// </summary>
     public const string MultiplePrerequisites = "multiple_prerequisites";
 
     /// <summary>

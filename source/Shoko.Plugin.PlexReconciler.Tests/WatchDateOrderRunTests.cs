@@ -255,6 +255,174 @@ public sealed class WatchDateOrderRunTests : IDisposable
         Assert.Equal([(11, Ts(First)), (1, Ts(Second)), (2, Ts(Third))], Written());
     }
 
+    // ---- a play the planner puts off until the next run --------------------------------------------------------
+
+    /// <summary>
+    /// Nothing was watched before. Files 1 and 4 have episode 111, files 2 and 3 have 112, and file 5 has both, so its
+    /// play needs the first watches of both episodes: the planner reports it and plans it in the next run.
+    /// </summary>
+    private void FiveReleases(bool partner)
+    {
+        if (partner)
+            _h.MapUser(shokoUser: Partner);
+        Release(1, "2026-02-01T20:00:00+00:00", [111], partner);
+        Release(2, "2026-02-02T20:00:00+00:00", [112], partner);
+        Release(3, "2026-02-03T20:00:00+00:00", [112], partner);
+        Release(5, First, [111, 112], partner);
+        Release(4, Second, [111], partner);
+    }
+
+    private static (string Status, string Reason, string Detail) Row(RunResult result, int file)
+    {
+        var row = Assert.Single(RunnerHarness.Rows(result), r => r["rating_key"] == $"rk{file}");
+        return (row["status"], row["reason"], row["detail"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALaterPlayWaitsForOneThatNeedsSeveralFirstWatches(bool partner)
+    {
+        FiveReleases(partner);
+
+        foreach (var result in new[] { await Run(apply: false), await Run(scope: Only("rk4")), await Run() })
+            Assert.Equal(("skipped", "rewatch_new_release", "prerequisite_not_applied"), Row(result, 4));
+        Assert.Equal([1, 2, 3], Written(partner).Select(w => w.File));
+
+        await Run();
+        Assert.Equal([1, 2, 3, 5, 4], Written(partner).Select(w => w.File));
+        Assert.Equal([Ts(First), Ts(Second)], Written(partner).Skip(3).Select(w => w.When));
+    }
+
+    [Fact]
+    public async Task ThePutOffPlayIsStillOnlyReported()
+    {
+        FiveReleases(partner: false);
+
+        Assert.Equal(("reported", "multiple_prerequisites", ""), Row(await Run(), 5));
+    }
+
+    [Fact]
+    public async Task APutOffPlayTheLedgerHasAsWrittenHoldsNothingBack()
+    {
+        WatchedBefore(111, partner: true);
+        WatchedBefore(112, partner: true);
+        Release(5, First, [111, 112], partner: true);
+        await Run();
+        _h.Shoko.UserStats.Clear(); // the watch data of this user is gone from Shoko
+        _h.Shoko.UserEpisodes.Clear();
+        Release(1, "2026-02-01T20:00:00+00:00", [111], partner: true);
+        Release(2, "2026-02-02T20:00:00+00:00", [112], partner: true);
+        Release(3, "2026-02-03T20:00:00+00:00", [112], partner: true);
+        Release(6, "2026-02-04T20:00:00+00:00", [111], partner: true);
+        Release(7, Second, [112], partner: true);
+        FailWrite(1); // so that the next runs put file 5 off again
+
+        var result = await Run();
+
+        Assert.Equal(("reported", "multiple_prerequisites", ""), Row(result, 5));
+        Assert.Equal(("applied", "rewatch_new_release", ""), Row(result, 7));
+    }
+
+    // ---- first watches that are not written --------------------------------------------------------------------
+
+    /// <summary>
+    /// The first watch of file 1 is in the ledger, but the planner cannot see it, so every run plans it again and none
+    /// writes it. For the paired user, their watch data is gone from Shoko. For the owner, file 1 was written as
+    /// episode 50 and then identified anew, as another AniDB file of episode 111.
+    /// </summary>
+    private async Task FiveReleasesWithAFirstWatchOnlyTheLedgerHas(bool partner)
+    {
+        if (partner)
+        {
+            FiveReleases(partner);
+            await Run(scope: Only("rk1"));
+            _h.Shoko.UserStats.Clear();
+            _h.Shoko.UserWrites.Clear();
+            return;
+        }
+        Release(1, "2026-02-01T20:00:00+00:00", [50]);
+        await Run();
+        _h.Shoko.Writes.Clear();
+        _h.Shoko.MyList.Clear();
+        _h.Plex.Items.Clear();
+        _h.Plex.History.Clear();
+        FiveReleases(partner);
+        _h.Shoko.MyList.RemoveAll(entry => entry.Fid == 1001);
+        _h.Shoko.MyList.Add(Ml(7001, 111));
+        _h.Shoko.Files[1] = _h.Shoko.Files[1] with { AniDBFileId = 7001 };
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task APlayThatCanNeverBeWrittenHoldsNothingBack(bool partner, bool playedAfterTheFirstRun)
+    {
+        await FiveReleasesWithAFirstWatchOnlyTheLedgerHas(partner);
+        if (playedAfterTheFirstRun)
+            await Run();
+        Release(7, Third, [112], partner); // file 5 has this episode too, and depends on file 1
+
+        var result = await Run();
+
+        Assert.Equal(("skipped_ledger", "new_watch", ""), Row(result, 1));
+        Assert.Equal(("skipped", "rewatch_new_release", "prerequisite_not_applied"), Row(result, 4)); // depends on file 1
+        Assert.Equal(("applied", "rewatch_new_release", ""), Row(result, 7));
+        Assert.Equal([2, 3, 7], Written(partner).Select(w => w.File));
+    }
+
+    [Fact]
+    public async Task AFirstWatchWrittenInThisRunDoesNotMakeAFailedPlayBehindItUnwritable()
+    {
+        WatchedBefore(112);
+        Release(1, "2026-02-01T20:00:00+00:00", [111]);
+        Release(2, "2026-02-03T20:00:00+00:00", [111]);
+        Release(5, First, [111, 112]);
+        Release(4, Second, [112]);
+        FailWrite(5);
+
+        Assert.Equal([("R2", "applied", ""), Applied, Failed, Waits], Rows(await Run()));
+
+        _h.Shoko.ThrowOnWrite.Clear();
+        await Run();
+        Assert.Equal([1, 2, 5, 4], Written().Select(w => w.File));
+    }
+
+    [Fact]
+    public async Task PlaysBehindAFirstWatchShokoAlreadyHasWaitUntilAniDbShowsIt()
+    {
+        WatchedBefore(112);
+        Release(1, "2026-02-01T20:00:00+00:00", [111]);
+        Release(2, "2026-02-03T20:00:00+00:00", [111]); // makes file 1 the first watch the others depend on
+        Release(5, First, [111, 112]);
+        Release(4, Second, [112]);
+        _h.Shoko.Stats[1] = new ShokoUserStats(1, Ts("2026-02-01T20:00:00+00:00"));
+
+        for (var i = 0; i < 2; i++)
+            Assert.Equal([("R2", "skipped", "shoko_already_watched"), Waits, Waits, Waits], Rows(await Run()));
+        Assert.Empty(Written());
+
+        _h.Shoko.MyList.RemoveAll(entry => entry.Fid == 1001);
+        _h.Shoko.MyList.Add(Ml(1001, 111, "2026-02-01T20:00:00+00:00"));
+        await Run();
+        Assert.Equal([2, 5, 4], Written().Select(w => w.File));
+    }
+
+    [Fact]
+    public async Task ARunThatLeavesOutAFileShokoAlreadyHasWatchedWaitsForAFullRun()
+    {
+        TwoRewatches();
+        _h.Shoko.Stats[11] = new ShokoUserStats(1, Ts(Before));
+
+        Assert.Equal([Waits], Rows(await Run(scope: Only("rk1"))));
+        Assert.Empty(Written());
+
+        await Run();
+        Assert.Equal([(1, Ts(Second))], Written());
+    }
+
     // ---- dry runs ----------------------------------------------------------------------------------------------
 
     [Theory]

@@ -6,7 +6,8 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// Which watch dates of a run have to be written before which. The planner counts only plays after the last known
 /// watch of an episode (R3). A later date of the same episode written first would become that watch, and the earlier
 /// play would never be written. So a date waits for every earlier one of the same user (the owner, or that Shoko user)
-/// that shares an AniDB episode with it.
+/// that shares an AniDB episode with it. A re-watch that is only reported because it needs several first watches of this
+/// run (<see cref="Reasons.MultiplePrerequisites"/>) is such an earlier date too: the next run plans it.
 /// </summary>
 internal sealed class WatchDateOrder
 {
@@ -24,7 +25,7 @@ internal sealed class WatchDateOrder
     public WatchDateOrder(IEnumerable<ReconcileAction> planned, Func<ReconcileAction, bool> alreadyWritten)
     {
         _alreadyWritten = alreadyWritten;
-        Sets = [.. planned.Where(a => a.Kind == ActionKind.SetFileWatched).OrderBy(a => a.When)];
+        Sets = [.. planned.Where(IsPlannedDate).Select(a => a with { Kind = ActionKind.SetFileWatched }).OrderBy(a => a.When)];
         foreach (var set in Sets)
         {
             foreach (var eid in set.Eids)
@@ -37,7 +38,7 @@ internal sealed class WatchDateOrder
         }
     }
 
-    /// <summary>The planned SETs of every user, oldest first.</summary>
+    /// <summary>The planned SETs of every user, oldest first. A report that counts is in here as the SET it will be.</summary>
     public IReadOnlyList<ReconcileAction> Sets { get; }
 
     /// <summary>
@@ -59,6 +60,9 @@ internal sealed class WatchDateOrder
         action.DependsOnFileId is { } dependency && !WrittenInThisRun((action.User?.ShokoUserId, dependency))
         || Before(action).Any(CanStillBeWritten);
 
+    private static bool IsPlannedDate(ReconcileAction action) =>
+        action.Kind == ActionKind.SetFileWatched || action.Reason == Reasons.MultiplePrerequisites;
+
     public void Record(Outcome outcome)
     {
         if (outcome.Action is { Kind: ActionKind.SetFileWatched } set)
@@ -70,14 +74,23 @@ internal sealed class WatchDateOrder
         _outcomes.TryGetValue(key, out var outcome) && outcome.Status is Status.Applied or Status.DryRun;
 
     /// <summary>
-    /// False once it is written, and for a file that Shoko already has as watched: its date is never overwritten, so
-    /// waiting for this one would never end. A failed, capped or skipped SET is planned again by the next run.
+    /// False when waiting for this one would never end: it is written, or Shoko already has the file as watched, whose
+    /// date is never overwritten, or it depends on a first watch that no run writes. A failed, capped or skipped SET is
+    /// planned again by the next run.
     /// </summary>
     private bool CanStillBeWritten(ReconcileAction set)
     {
         var key = (set.User?.ShokoUserId, set.FileId);
         return !WrittenInThisRun(key)
             && _outcomes.GetValueOrDefault(key)?.Detail != Reasons.ShokoAlreadyWatched
-            && !_alreadyWritten(set);
+            && !_alreadyWritten(set)
+            && !Before(set).Any(IsFirstWatchNoRunWrites);
     }
+
+    /// <summary>
+    /// A first watch that is planned although an earlier run wrote it, because the planner cannot see that watch. Every
+    /// run skips it. One that this run wrote is in the ledger by now as well, but the next run sees it.
+    /// </summary>
+    private bool IsFirstWatchNoRunWrites(ReconcileAction set) =>
+        set.Rule == Rule.R2 && !WrittenInThisRun((set.User?.ShokoUserId, set.FileId)) && _alreadyWritten(set);
 }
