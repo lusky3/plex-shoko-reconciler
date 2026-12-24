@@ -11,6 +11,9 @@ internal sealed class UnconfirmedHold
     private readonly IReadOnlySet<string> _filmKeys;
     private readonly HashSet<(int? ShokoUser, int File)> _heldSets = [];
 
+    /// <summary>Holds nothing, and asks the ledger nothing.</summary>
+    public static UnconfirmedHold Nothing { get; } = new(new HashSet<string>(), [], _ => false);
+
     /// <param name="filmKeys">The rating keys of the films (<see cref="LibraryReading.HeldKeys"/>).</param>
     /// <param name="planned">
     /// Everything the run planned, for every user, before its scope left anything out: a run for one episode has to

@@ -591,10 +591,10 @@ public sealed class PlexClient : IPlexClient
     }
 
     /// <summary>The file path of every part of every media version of an item.</summary>
-    private static List<string> ParsePartPaths(JsonElement episode)
+    private static List<string> ParsePartPaths(JsonElement item)
     {
         var paths = new List<string>();
-        if (!episode.TryGetProperty("Media", out var mediaList) || mediaList.ValueKind == JsonValueKind.Null)
+        if (!item.TryGetProperty("Media", out var mediaList) || mediaList.ValueKind == JsonValueKind.Null)
             return paths;
         if (mediaList.ValueKind != JsonValueKind.Array)
             throw new InvalidDataException("Media is not an array");
@@ -625,20 +625,20 @@ public sealed class PlexClient : IPlexClient
         return paths;
     }
 
-    /// <summary>Plex leaves <c>viewCount</c> out, or sends an empty string, for an unwatched episode: both are 0.</summary>
-    private static int ParseViewCount(JsonElement episode)
+    /// <summary>Plex leaves <c>viewCount</c> out, or sends an empty string, for an unwatched item: both are 0.</summary>
+    private static int ParseViewCount(JsonElement item)
     {
-        if (!episode.TryGetProperty("viewCount", out var vcEl) || vcEl.ValueKind == JsonValueKind.Null)
+        if (!item.TryGetProperty("viewCount", out var vcEl) || vcEl.ValueKind == JsonValueKind.Null)
             return 0;
         if (vcEl.ValueKind == JsonValueKind.String && vcEl.GetString() is "")
             return 0;
         return ParseInt32(vcEl);
     }
 
-    /// <summary>A missing or zero <c>lastViewedAt</c> means the episode was never played.</summary>
-    private static DateTimeOffset? ParseLastViewedAt(JsonElement episode)
+    /// <summary>A missing or zero <c>lastViewedAt</c> means the item was never played.</summary>
+    private static DateTimeOffset? ParseLastViewedAt(JsonElement item)
     {
-        if (!episode.TryGetProperty("lastViewedAt", out var lvEl) || lvEl.ValueKind == JsonValueKind.Null)
+        if (!item.TryGetProperty("lastViewedAt", out var lvEl) || lvEl.ValueKind == JsonValueKind.Null)
             return null;
         return IsZeroNumber(lvEl) ? null : ParseEpochUtc(lvEl);
     }

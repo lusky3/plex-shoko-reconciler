@@ -107,6 +107,9 @@ public sealed record RunResult(
     /// </summary>
     public bool NoLibraryRead { get; init; }
 
+    /// <summary>Whether the run looked at no item: it read no MyList snapshot, or none of the selected libraries.</summary>
+    public bool SawNothing => Snapshot == SnapshotState.Unavailable || NoLibraryRead;
+
     /// <summary>How many outcomes of the run have this status.</summary>
     public int Count(Status status) => Counts.GetValueOrDefault(status.Value());
 

@@ -112,21 +112,21 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var (actions, unplayed, titles, mapped, notes, hold, noLibraryRead) = await PlanAsync(rules, plexUrl, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
+        var plan = await PlanAsync(apply, rules, plexUrl, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, genericSync, _resyncs, ledger, logger, runId, apply, WriteBudget(config, limit),
-            snapshot.Index.FileState, ct, HoldBackReason(written), hold, plexServerChanged);
-        var outcomes = actions.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
-        var userUnplayed = UserUnplayed(mapped.Planned, scope, titles);
-        var asked = mapped.Planned.FirstOrDefault(plan => plan.User.PlexAccountId == scope.PlexAccountId)?.User;
-        var deferred = asked is null ? unplayed : userUnplayed.GetValueOrDefault(asked.PlexAccountId, []);
-        outcomes.AddRange(DeferralRows(RecheckSchedule.RoleOf(apply, scope, source), scope, deferred, titles, asked));
-        outcomes.AddRange(mapped.ReportRows());
+            snapshot.Index.FileState, ct, HoldBackReason(written), plan.Hold, plexServerChanged);
+        var outcomes = plan.Listed.Where(a => a.Kind == ActionKind.Report).Select(a => new Outcome(a, Status.Reported)).ToList();
+        var userUnplayed = UserUnplayed(plan.Mapped.Planned, scope, plan.Items);
+        var asked = plan.Mapped.Planned.FirstOrDefault(user => user.User.PlexAccountId == scope.PlexAccountId)?.User;
+        var deferred = asked is null ? plan.Unplayed : userUnplayed.GetValueOrDefault(asked.PlexAccountId, []);
+        outcomes.AddRange(DeferralRows(RecheckSchedule.RoleOf(apply, scope, source), scope, deferred, plan.Items, asked));
+        outcomes.AddRange(plan.Mapped.ReportRows());
         // A quick action covers a few episodes: a row about a library would hide that it had nothing to change.
         if (scope.Eids is null)
-            outcomes.AddRange(notes.Select(LibraryReading.Row));
+            outcomes.AddRange(plan.Notes.Select(LibraryReading.Row));
         List<ReconcileAction> ordered =
-            [.. ExecutionOrder(actions, scope), .. mapped.Planned.SelectMany(user => ExecutionOrder(user.Listed, scope))];
+            [.. ExecutionOrder(plan.Listed, scope), .. plan.Mapped.Planned.SelectMany(user => ExecutionOrder(user.Listed, scope))];
         var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
         var meta = Meta(runId, apply, scope, state, source) with
         {
@@ -150,10 +150,10 @@ public sealed class ReconcileRunner(
         return new RunResult(runId, counts, reportPath, state)
         {
             UnreadableLedgerRows = written.UnreadableRows,
-            UnplayedRequested = unplayed,
+            UnplayedRequested = plan.Unplayed,
             UserUnplayed = userUnplayed,
-            LeftOutUsers = mapped.LeftOut,
-            NoLibraryRead = noLibraryRead,
+            LeftOutUsers = plan.Mapped.LeftOut,
+            NoLibraryRead = plan.NoLibraryRead,
         };
     }
 
@@ -238,16 +238,35 @@ public sealed class ReconcileRunner(
         }
     }
 
+    /// <summary>What a run has read and planned before it writes anything.</summary>
+    /// <param name="Listed">The owner's actions the scope lists.</param>
+    /// <param name="Unplayed">The requested keys the owner has not played (<see cref="RunResult.UnplayedRequested"/>).</param>
+    /// <param name="Items">The items of the libraries read, by rating key.</param>
+    /// <param name="Mapped">The plans of the mapped users, and who was left out.</param>
+    /// <param name="Notes">What there is to say about the selected libraries.</param>
+    /// <param name="Hold">What this run holds back until a movie library is confirmed.</param>
+    /// <param name="NoLibraryRead">Whether none of the selected libraries was read.</param>
+    private sealed record RunPlan(
+        List<ReconcileAction> Listed,
+        IReadOnlyList<string> Unplayed,
+        IReadOnlyDictionary<string, PlexItem> Items,
+        MappedUsersPlan Mapped,
+        IReadOnlyList<LibraryNote> Notes,
+        UnconfirmedHold Hold,
+        bool NoLibraryRead);
+
     /// <summary>
     /// Every action a full run would plan for the owner, cut down to the ones the scope lists, the requested keys the
-    /// owner has not played (<see cref="RunResult.UnplayedRequested"/>), and the same for every mapped user, plus what
-    /// there is to say about the selected libraries, what waits for a library to be confirmed and whether no library was read. The owner comes first, so a failure to
-    /// read the owner's data ends the run before anything else is asked.
+    /// owner has not played, and the same for every mapped user, plus what there is to say about the selected
+    /// libraries, what waits for a library to be confirmed and whether no library was read. The owner comes first, so
+    /// a failure to read the owner's data ends the run before anything else is asked.
     /// </summary>
+    /// <param name="apply">Whether the run writes. A dry run holds nothing back.</param>
     /// <param name="plexUrl">The Plex address the run started with.</param>
     /// <exception cref="PlexException">The owner's data could not be read, or the Plex server changed during the reads.</exception>
-    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items, MappedUsersPlan Mapped, IReadOnlyList<LibraryNote> Notes, UnconfirmedHold Hold, bool NoLibraryRead)> PlanAsync(
-        ReconcileRules rules, string? plexUrl, ShokoSnapshot snapshot, LedgerState written, RunScope scope, Func<bool> plexServerChanged, CancellationToken ct)
+    private async Task<RunPlan> PlanAsync(
+        bool apply, ReconcileRules rules, string? plexUrl, ShokoSnapshot snapshot, LedgerState written, RunScope scope,
+        Func<bool> plexServerChanged, CancellationToken ct)
     {
         var reading = await FetchPlexAsync(rules, plexUrl, plexServerChanged, ct).ConfigureAwait(false);
         var (items, history) = (reading.Items, reading.History);
@@ -272,9 +291,12 @@ public sealed class ReconcileRunner(
         // Not inside the mapped users' reads: a failure there only leaves that user out.
         StopIfPlexServerChanged(plexServerChanged);
         IReadOnlyList<LibraryNote> notes = [.. reading.Notes, .. LibraryReading.WithoutMatch(reading.Read, items, matcher)];
-        var hold = new UnconfirmedHold(
-            reading.HeldKeys, [.. planned, .. mapped.Planned.SelectMany(user => user.All)], ledger.SeenSuccess);
-        return (listed, unplayed, byKey, mapped, notes, hold, reading.Read.Count == 0);
+        // Only an apply run holds anything back: a dry run lists what an apply would do once the libraries are confirmed.
+        var hold = apply
+            ? new UnconfirmedHold(
+                reading.HeldKeys, [.. planned, .. mapped.Planned.SelectMany(user => user.All)], ledger.SeenSuccess)
+            : UnconfirmedHold.Nothing;
+        return new RunPlan(listed, unplayed, byKey, mapped, notes, hold, reading.Read.Count == 0);
     }
 
     /// <summary>
@@ -560,7 +582,7 @@ public sealed class ReconcileRunner(
             if (ledger.SeenSuccess(action))
                 return new Outcome(action, Status.SkippedLedger);
             // Before the checks below: the admin has to confirm the library first, whatever else holds the action back.
-            if (apply && hold.Holds(action))
+            if (hold.Holds(action))
                 return new Outcome(action, Status.Skipped, Reasons.LibraryNotConfirmed);
             if (holdBackReason is not null && action is { Kind: ActionKind.SetFileWatched, User: null })
                 return new Outcome(action, Status.Skipped, holdBackReason);

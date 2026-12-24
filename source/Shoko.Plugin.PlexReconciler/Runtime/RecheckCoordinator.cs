@@ -197,7 +197,7 @@ internal sealed class RecheckCoordinator(
             return;
         var role = RecheckSchedule.RoleOf(apply, scope, source);
         var recheck = role == RecheckRole.Recheck;
-        if (result is null || result.Snapshot == SnapshotState.Unavailable || result.NoLibraryRead || scope.PlexAccountId is { } asked && LeftOut(result, asked))
+        if (result is null || result.SawNothing || (scope.PlexAccountId is { } asked && LeftOut(result, asked)))
         {
             // The run saw nothing: a re-check used one of its attempts, a first trigger starts nothing.
             if (recheck && scope.RatingKeys is { } taken)
