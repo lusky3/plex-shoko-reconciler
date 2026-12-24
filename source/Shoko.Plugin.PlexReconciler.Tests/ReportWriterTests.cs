@@ -438,6 +438,26 @@ public sealed class ReportWriterTests : IDisposable
     }
 
     [Fact]
+    public void RunMetaRoundTripsThatNoLibraryWasRead()
+    {
+        var meta = new RunMeta("r", "apply", true, "ok", NoLibraryRead: true);
+        ReportWriter.WriteRunMeta(meta, _tmp.File("m.json"));
+
+        Assert.Equal(meta, ReportWriter.LoadRunMeta(_tmp.File("m.json")));
+        Assert.Contains("\"no_library_read\": true", File.ReadAllText(_tmp.File("m.json")));
+    }
+
+    [Fact]
+    public void AMetaFileWithoutNoLibraryReadReadsItAsFalse()
+    {
+        File.WriteAllText(_tmp.File("m.json"), "{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": \"ok\"}");
+        Assert.False(ReportWriter.LoadRunMeta(_tmp.File("m.json"))?.NoLibraryRead);
+
+        ReportWriter.WriteRunMeta(new RunMeta("r", "plan", true, "ok"), _tmp.File("n.json"));
+        Assert.DoesNotContain("no_library_read", File.ReadAllText(_tmp.File("n.json")));
+    }
+
+    [Fact]
     public void AMetaFileWithoutTheMyListCountsReadsThemAsNull()
     {
         File.WriteAllText(_tmp.File("m.json"), "{\"run_id\": \"r\", \"mode\": \"plan\", \"full\": true, \"snapshot\": \"ok\"}");

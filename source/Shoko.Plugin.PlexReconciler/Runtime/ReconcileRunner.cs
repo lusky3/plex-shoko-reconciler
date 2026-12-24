@@ -132,6 +132,7 @@ public sealed class ReconcileRunner(
         {
             MylistRows = snapshot.MylistRows,
             MylistIds = snapshot.MylistIds,
+            NoLibraryRead = plan.NoLibraryRead,
         };
         try
         {

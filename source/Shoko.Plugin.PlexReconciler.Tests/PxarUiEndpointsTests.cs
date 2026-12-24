@@ -1754,6 +1754,29 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ARunThatReadNoLibraryStillShowsAsOneAfterARestart()
+    {
+        _h.Plex.Sections = [];
+        await _h.Run(); // the worker has no memory of it, as after a restart
+
+        var page = await Get("/pxar");
+
+        Assert.Contains("(from the run history)", page);
+        Assert.Contains("<th scope=\"row\">Last result</th><td><span class=\"bad\">No library read</span> <small>no_library_read</small></td>", page);
+        Assert.DoesNotContain("<div class=\"problem\">", page); // a run read from the history has no error text
+    }
+
+    [Fact]
+    public async Task FromTheHistoryNoLibraryReadComesBeforeFailedWrites()
+    {
+        _reports.Publish(
+            new RunMeta(RunA, "apply", true, "ok", NoLibraryRead: true),
+            [new Outcome(Act(Rule.R2, "r", kind: ActionKind.SetFileWatched), Status.Failed)]);
+
+        Assert.Contains("<small>no_library_read</small>", await Get("/pxar"));
+    }
+
+    [Fact]
     public async Task AQuickActionReportDoesNotHideTheLibraryNotes()
     {
         PublishAs(RunA, "apply", RunSources.Poll, LibraryRow(Reasons.LibraryUnavailable));

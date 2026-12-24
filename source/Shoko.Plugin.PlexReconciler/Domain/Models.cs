@@ -318,6 +318,10 @@ public sealed record Outcome(
 /// How many distinct MyList ids those rows had. More rows than ids means a full AniDB read (one row per episode of a
 /// file); equal means Shoko's cache (one row per id). Null when not recorded.
 /// </param>
+/// <param name="NoLibraryRead">
+/// Whether the run read none of the selected libraries (<c>no_library_read</c>). False for runs recorded before the
+/// field existed.
+/// </param>
 public sealed record RunMeta(
     string RunId,
     string Mode,
@@ -327,7 +331,8 @@ public sealed record RunMeta(
     int? FileId = null,
     string? Source = null,
     int? MylistRows = null,
-    int? MylistIds = null);
+    int? MylistIds = null,
+    bool NoLibraryRead = false);
 
 /// <summary>
 /// What can ask for a run. The values are stored in run meta files and returned by the run API, so they never change.

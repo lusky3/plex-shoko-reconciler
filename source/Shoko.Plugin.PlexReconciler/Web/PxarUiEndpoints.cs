@@ -212,7 +212,9 @@ public static class PxarUiEndpoints
             return new LastRunView(s.LastRunAt, s.LastStatus, s.LastRun?.RunId, s.LastRun?.Counts, s.LastRun?.Snapshot.Value(), FromHistory: false);
         if (reports.Runs().FirstOrDefault() is not { } newest)
             return LastRunView.Never;
+        // In the order of ReconcileWorker.Classify; a report does not record that ledger rows were unreadable.
         var status = newest.Meta.Snapshot == SnapshotState.Unavailable.Value() ? WorkerStatus.SnapshotUnavailable
+            : newest.Meta.NoLibraryRead ? WorkerStatus.NoLibraryRead
             : newest.Counts.GetValueOrDefault(Domain.Status.Failed.Value()) > 0 ? WorkerStatus.Failed
             : WorkerStatus.Ok;
         return new LastRunView(PxarHtmlRenderer.RunStarted(newest.RunId), status, newest.RunId, newest.Counts, newest.Meta.Snapshot, FromHistory: true);
