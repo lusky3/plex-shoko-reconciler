@@ -1,6 +1,6 @@
 # Resume position
 
-Status: proposed on 2026-12-24, waiting for the maintainer's approval. Target: after movie libraries.
+Status: approved on 2026-12-24, not implemented yet. Target: after movie libraries.
 
 ## Intent
 

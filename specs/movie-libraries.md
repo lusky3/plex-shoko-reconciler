@@ -1,6 +1,6 @@
 # Movie libraries
 
-Status: proposed on 2026-12-24, waiting for the maintainer's approval. Target: 0.1.0-rc.9.
+Status: approved on 2026-12-24, not implemented yet. Target: 0.1.0-rc.9.
 
 ## Intent
 
