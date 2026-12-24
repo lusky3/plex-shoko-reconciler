@@ -105,7 +105,7 @@ Until you save, an apply run lists what it would write for these films as `skipp
 
 ### After a change of the Plex URL
 
-The confirmation counts only for the Plex URL that was set when you saved the library picker, because another server uses the same library ids for other libraries. When the URL changes, films wait again as described above, until you save the picker. This also happens when you only choose another address of the same server. TV libraries are not affected.
+The confirmation counts only for the Plex URL that was set when you saved the library picker, because another server uses the same library ids for other libraries. When the URL changes, films wait again as described above, until you save the picker or set the earlier URL again. This also happens when you only choose another address of the same server. TV libraries are not affected.
 
 ### A movie library you tick now
 
@@ -114,7 +114,7 @@ Saving the picker confirms the movie libraries you ticked, so the next apply run
 1. Turn off what starts apply runs by itself: polling, "Run when Shoko marks a file watched", and the webhook in Plex or Tautulli.
 2. Restart Shoko. A changed poll interval only applies after a restart, and re-checks that are already waiting can still start an apply run until then.
 3. Tick the library in the picker and press "Save libraries".
-4. Do a dry run and read it on the Runs page.
+4. Do a dry run and read it on the Runs page. If it doesn't look right, untick the library and save before you go on.
 5. When it looks right, turn on again what you turned off, and restart Shoko so that polling starts. With polling on, the first apply run starts right after that restart.
 
 ### Going back to rc.8
