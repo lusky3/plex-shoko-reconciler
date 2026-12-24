@@ -755,6 +755,9 @@ public static class PxarUiEndpoints
         return picked.Count == 0 ? (null, "Select at least one library.") : ([.. picked], null);
     }
 
+    private const string StaleLibraryPage =
+        "This page was opened for another Plex server or an earlier version. Open the library list again.";
+
     private static async Task<IResult> LinkSaveLibrariesAsync(
         HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] IPlexClient plex,
         [FromServices] ILogger<ReconcileWorker> logger, CancellationToken ct)
@@ -769,14 +772,18 @@ public static class PxarUiEndpoints
         var back = RetryLink("/pxar/link/sections", "Back to the library list");
         // Another server uses the same ids for other libraries, which nobody ticked.
         if (!string.Equals(form["server"].ToString(), server, StringComparison.Ordinal))
-            return BadRequest("This page was opened for another Plex server or an earlier version. Open the library list again.", NavPage.Status, back);
+            return BadRequest(StaleLibraryPage, NavPage.Status, back);
         var (picked, error) = ParseLibraryIds(form);
         if (picked is null)
             return BadRequest(error ?? "Select at least one library.", NavPage.Status, back);
         try
         {
             var saved = settings.Rules.PlexSections ?? [];
-            var known = (await plex.GetSectionsAsync(ct)).Where(s => PxarViews.IsOffered(s, saved)).Select(s => s.Key).ToHashSet();
+            var listed = await plex.GetSectionsAsync(ct);
+            // The list may then be the new server's, so it says nothing about the ticked ids.
+            if (!string.Equals(settings.Current.PlexUrl, server, StringComparison.Ordinal))
+                return BadRequest(StaleLibraryPage, NavPage.Status, back);
+            var known = listed.Where(s => PxarViews.IsOffered(s, saved)).Select(s => s.Key).ToHashSet();
             if (!picked.All(known.Contains))
                 return BadRequest("Unknown library.", NavPage.Status, back);
         }

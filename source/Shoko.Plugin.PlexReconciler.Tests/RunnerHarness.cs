@@ -61,10 +61,14 @@ internal sealed class FakeSettings(PlexReconcilerConfig config, ReconcileRules? 
     /// <summary>When set, saving the rules fails the way a refused save does.</summary>
     public Exception? UpdateRulesThrow { get; set; }
 
+    /// <summary>Runs right before a change of the rules is applied.</summary>
+    public Action? OnUpdateRules { get; set; }
+
     public void UpdateRules(Action<ReconcileRules> change)
     {
         if (UpdateRulesThrow is { } failure)
             throw failure;
+        OnUpdateRules?.Invoke();
         change(_rules);
     }
 }

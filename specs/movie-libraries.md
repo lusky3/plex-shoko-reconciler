@@ -57,7 +57,8 @@ Read in code, not tested on a live server.
   from, and the confirmation counts only for exactly that address, because library ids belong to one server. After any
   change of the address, also to another address of the same server, films wait until the picker is saved again or
   the earlier address is back.
-  A picker page that was opened for another address is refused and saves nothing.
+  A picker page that was opened for another address is refused and saves nothing, also when the address changes while
+  the save checks the libraries.
 
 - **M-6** The rows about a library (M-2, M-5, P-5) are left out of a run started by a Shoko quick action. Such a run
   covers a few episodes, and a row about something else would hide that it had nothing to change.

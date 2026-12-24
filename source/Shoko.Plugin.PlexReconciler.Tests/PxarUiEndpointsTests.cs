@@ -2452,12 +2452,33 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         await PostLibraries(("section", "7"));
         Assert.Equal("http://old:32400", _rules.ConfirmedServer);
 
-        // The address changes while Plex is asked: the ids are not known to be the new server's.
+        // The address changes right before the save: the ids are not known to be the new server's.
         _settings.UpdateRulesThrow = null;
-        _plex.OnSections = () => _config.PlexUrl = "http://other:32400";
+        _settings.OnUpdateRules = () => _config.PlexUrl = "http://other:32400";
         await PostLibraries(("section", "7"));
         Assert.Equal([7], _rules.ConfirmedSections);
         Assert.Equal("http://plex:32400", _rules.ConfirmedServer);
+    }
+
+    [Theory]
+    [InlineData(7, "http://other:32400")]
+    [InlineData(7, "http://PLEX:32400")] // compared exactly, like the confirmation
+    [InlineData(99, "http://other:32400")] // an id the new server does not have: the changed address is still the reason
+    public async Task AServerChangedWhileTheLibrariesAreCheckedIsRefusedAndSavesNothing(int id, string address)
+    {
+        OfferEveryType();
+        _rules.PlexSections = [4];
+        _plex.OnSections = () => _config.PlexUrl = address;
+
+        var r = await PostLibraries(("section", id.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var page = await Body(r);
+        Assert.Contains("This page was opened for another Plex server or an earlier version. Open the library list again.", page);
+        Assert.Contains("<a href=\"/pxar/link/sections\">Back to the library list</a>", page);
+        Assert.Equal([4], _rules.PlexSections);
+        Assert.Empty(_rules.ConfirmedSections);
+        Assert.Equal("", _rules.ConfirmedServer);
     }
 
     [Theory]
