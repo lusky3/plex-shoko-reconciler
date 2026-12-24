@@ -106,6 +106,26 @@ public class ReconcilePlannerTests
         Assert.Equal(("Show S01E05", "/elsewhere/first.mkv"), (report.Title, report.Path));
     }
 
+    [Theory]
+    [InlineData(true, Reasons.FilmNotInShoko)]
+    [InlineData(false, Reasons.NoShokoMatch)]
+    public void AFilmWithoutAShokoFileHasItsOwnReason(bool isFilm, string reason)
+    {
+        var scenario = Scenario.Simple(
+            items: [Plans.Item("a", "/elsewhere/film.mkv", last: Plans.T2) with { IsFilm = isFilm }]);
+
+        Assert.Equal([(Rule.R4, reason)], Plans.Reports(scenario.Run()));
+    }
+
+    [Fact]
+    public void AFilmWithOneOfTwoFilesInShokoStillNeedsAttention()
+    {
+        var scenario = Scenario.Simple(
+            items: [Plans.Item("a", ["/p/x.mkv", "/elsewhere/film.mkv"], last: Plans.T2) with { IsFilm = true }]);
+
+        Assert.Equal([(Rule.R4, Reasons.NoShokoMatch)], Plans.Reports(scenario.Run()));
+    }
+
     [Fact]
     public void AnR1MarkCarriesTheTitleAndThePlexPath()
     {

@@ -94,6 +94,9 @@ internal sealed class FakePlex : IPlexClient
     /// <summary>The server's libraries. While <c>null</c>, ids 1 to 9, all TV libraries.</summary>
     public IReadOnlyList<PlexSection>? Sections { get; set; }
 
+    /// <summary>Runs at the start of every read of the library list.</summary>
+    public Action? OnSections { get; set; }
+
     /// <summary>The section of every history read, the owner's and the accounts', in order.</summary>
     public List<int> HistoryReads { get; } = [];
 
@@ -109,8 +112,11 @@ internal sealed class FakePlex : IPlexClient
     /// </summary>
     public TimeProvider? ScrobbleClock { get; set; }
 
-    public Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct) =>
-        Task.FromResult(Sections ?? [.. Enumerable.Range(1, 9).Select(id => new PlexSection(id, $"Library {id}", PlexSectionTypes.Show))]);
+    public Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct)
+    {
+        OnSections?.Invoke();
+        return Task.FromResult(Sections ?? [.. Enumerable.Range(1, 9).Select(id => new PlexSection(id, $"Library {id}", PlexSectionTypes.Show))]);
+    }
 
     public Task<IReadOnlyList<PlexItem>> ListEpisodesAsync(int section, CancellationToken ct) => List(section, films: false, ct);
 

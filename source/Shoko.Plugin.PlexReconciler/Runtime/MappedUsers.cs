@@ -8,7 +8,7 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 
 /// <summary>What one mapped user's part of a run is.</summary>
 /// <param name="Listed">The user's planned actions that the run's scope lists.</param>
-/// <param name="History">The plays of the user's Plex account in the selected libraries, by rating key.</param>
+/// <param name="History">The plays of the user's Plex account in the libraries the run read, by rating key.</param>
 internal sealed record UserPlan(
     SyncUser User,
     IReadOnlyList<ReconcileAction> Listed,
@@ -51,10 +51,18 @@ internal sealed record MappedUsersPlan(IReadOnlyList<UserPlan> Planned, IReadOnl
 /// </summary>
 internal sealed class MappedUsers(IPlexClient plex, IShokoUserReader users, ILogger logger)
 {
-    /// <param name="items">The items of the selected libraries, as read for the owner.</param>
+    /// <param name="sections">
+    /// The libraries the run read. One it left out is not asked for plays either: a failed read would leave the user out.
+    /// </param>
+    /// <param name="items">The items of those libraries, as read for the owner.</param>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled.</exception>
     public async Task<MappedUsersPlan> PlanAsync(
-        ReconcileRules rules, IReadOnlyList<PlexItem> items, PathMatcher matcher, RunScope scope, CancellationToken ct)
+        ReconcileRules rules,
+        IReadOnlyList<int> sections,
+        IReadOnlyList<PlexItem> items,
+        PathMatcher matcher,
+        RunScope scope,
+        CancellationToken ct)
     {
         // A file edited by hand can hold no list at all, or null entries.
         var pairs = rules.UserMappings?.Where(pair => pair is not null).ToList() ?? [];
@@ -86,7 +94,7 @@ internal sealed class MappedUsers(IPlexClient plex, IShokoUserReader users, ILog
             }
             try
             {
-                planned.Add(await PlanUserAsync(user, rules, items, matcher, scope, ct).ConfigureAwait(false));
+                planned.Add(await PlanUserAsync(user, rules, sections, items, matcher, scope, ct).ConfigureAwait(false));
             }
             catch (Exception ex)
             {
@@ -102,13 +110,14 @@ internal sealed class MappedUsers(IPlexClient plex, IShokoUserReader users, ILog
     private async Task<UserPlan> PlanUserAsync(
         SyncUser user,
         ReconcileRules rules,
+        IReadOnlyList<int> sections,
         IReadOnlyList<PlexItem> items,
         PathMatcher matcher,
         RunScope scope,
         CancellationToken ct)
     {
         var plays = new PlayHistory();
-        foreach (var section in rules.PlexSections)
+        foreach (var section in sections)
             plays.Add(await plex.GetAccountHistoryAsync(section, user.PlexAccountId, ct).ConfigureAwait(false));
         ct.ThrowIfCancellationRequested();
         var history = plays.Sorted();

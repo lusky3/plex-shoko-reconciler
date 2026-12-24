@@ -40,8 +40,9 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// </para>
 /// <para>
 /// The Plex client takes its address and token from the settings on every request, while a run reads them once. So
-/// the run compares the two after each library's reads and after the last planning read: once either differs from what
-/// it started with, the plan may mix two servers and the run ends with a <see cref="PlexException"/> before any write.
+/// the run compares the two after the library list, after each library's reads and after the last planning read: once
+/// either differs from what it started with, the plan may mix two servers and the run ends with a
+/// <see cref="PlexException"/> before any write.
 /// It compares them again before each R1 mark: after a change, that mark and the later ones are listed as skipped with
 /// <c>plex_server_changed</c> and no call is made, because the items were read from another server. Watch dates go to
 /// Shoko and are not affected by a change after the reads.
@@ -103,7 +104,7 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var (actions, unplayed, titles, mapped) = await PlanAsync(rules, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
+        var (actions, unplayed, titles, mapped, notes) = await PlanAsync(rules, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, genericSync, _resyncs, ledger, logger, runId, apply, WriteBudget(config, limit),
             snapshot.Index.FileState, ct, HoldBackReason(written), plexServerChanged);
@@ -113,6 +114,9 @@ public sealed class ReconcileRunner(
         var deferred = asked is null ? unplayed : userUnplayed.GetValueOrDefault(asked.PlexAccountId, []);
         outcomes.AddRange(DeferralRows(RecheckSchedule.RoleOf(apply, scope, source), scope, deferred, titles, asked));
         outcomes.AddRange(mapped.ReportRows());
+        // A quick action covers a few episodes: a row about a library would hide that it had nothing to change.
+        if (scope.Eids is null)
+            outcomes.AddRange(notes.Select(LibraryReading.Row));
         List<ReconcileAction> ordered =
             [.. ExecutionOrder(actions, scope), .. mapped.Planned.SelectMany(user => ExecutionOrder(user.Listed, scope))];
         var state = snapshot.Fresh ? SnapshotState.Ok : SnapshotState.Stale;
@@ -227,14 +231,16 @@ public sealed class ReconcileRunner(
 
     /// <summary>
     /// Every action a full run would plan for the owner, cut down to the ones the scope lists, the requested keys the
-    /// owner has not played (<see cref="RunResult.UnplayedRequested"/>), and the same for every mapped user. The owner
-    /// comes first, so a failure to read the owner's data ends the run before anything else is asked.
+    /// owner has not played (<see cref="RunResult.UnplayedRequested"/>), and the same for every mapped user, plus what
+    /// there is to say about the selected libraries. The owner comes first, so a failure to read the owner's data ends
+    /// the run before anything else is asked.
     /// </summary>
     /// <exception cref="PlexException">The owner's data could not be read, or the Plex server changed during the reads.</exception>
-    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items, MappedUsersPlan Mapped)> PlanAsync(
+    private async Task<(List<ReconcileAction> Listed, IReadOnlyList<string> Unplayed, IReadOnlyDictionary<string, PlexItem> Items, MappedUsersPlan Mapped, IReadOnlyList<LibraryNote> Notes)> PlanAsync(
         ReconcileRules rules, ShokoSnapshot snapshot, LedgerState written, RunScope scope, Func<bool> plexServerChanged, CancellationToken ct)
     {
-        var (items, history) = await FetchPlexAsync(rules, plexServerChanged, ct).ConfigureAwait(false);
+        var reading = await FetchPlexAsync(rules, plexServerChanged, ct).ConfigureAwait(false);
+        var (items, history) = (reading.Items, reading.History);
         var matcher = new PathMatcher(snapshot.Files, rules.PathMap);
         var listed = ReconcilePlanner.Plan(
             items,
@@ -250,10 +256,11 @@ public sealed class ReconcileRunner(
             byKey.TryAdd(item.RatingKey, item);
         var requested = scope.PlexAccountId is null ? scope.RatingKeys ?? scope.PendingRechecks : null;
         var unplayed = UnplayedRequested(requested, items, history, listed);
-        var mapped = await _mappedUsers.PlanAsync(rules, items, matcher, scope, ct).ConfigureAwait(false);
+        var mapped = await _mappedUsers.PlanAsync(
+            rules, [.. reading.Read.Select(section => section.Key)], items, matcher, scope, ct).ConfigureAwait(false);
         // Not inside the mapped users' reads: a failure there only leaves that user out.
         StopIfPlexServerChanged(plexServerChanged);
-        return (listed, unplayed, byKey, mapped);
+        return (listed, unplayed, byKey, mapped, [.. reading.Notes, .. LibraryReading.WithoutMatch(reading.Read, items, matcher)]);
     }
 
     /// <summary>
@@ -395,18 +402,37 @@ public sealed class ReconcileRunner(
             reason);
     }
 
-    private async Task<(IReadOnlyList<PlexItem> Items, IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>> History)>
-        FetchPlexAsync(ReconcileRules rules, Func<bool> plexServerChanged, CancellationToken ct)
+    /// <summary>
+    /// Reads the selected libraries: episodes of a TV library, films of a movie library, and the owner's plays. A
+    /// library Plex no longer lists, or one of another type, is left out with one warning and never stops the others.
+    /// The log names a library by its id only, because its title is text from Plex.
+    /// </summary>
+    private async Task<LibraryReading> FetchPlexAsync(ReconcileRules rules, Func<bool> plexServerChanged, CancellationToken ct)
     {
+        var listed = await plex.GetSectionsAsync(ct).ConfigureAwait(false);
+        StopIfPlexServerChanged(plexServerChanged);
         var items = new List<PlexItem>();
         var history = new PlayHistory();
-        foreach (var section in rules.PlexSections)
+        var read = new List<PlexSection>();
+        var notes = new List<LibraryNote>();
+        foreach (var id in rules.PlexSections)
         {
-            items.AddRange(await plex.ListEpisodesAsync(section, ct).ConfigureAwait(false));
-            history.Add(await plex.GetHistoryAsync(section, ct).ConfigureAwait(false));
+            var section = listed.FirstOrDefault(s => s.Key == id);
+            if (section is not { Type: PlexSectionTypes.Show or PlexSectionTypes.Movie })
+            {
+                var reason = section is null ? Reasons.LibraryUnavailable : Reasons.LibraryUnsupported;
+                logger.LogWarning("Plex library {SectionId} is left out of this run: {Reason}", id, reason);
+                notes.Add(new LibraryNote(id, section?.Title, reason));
+                continue;
+            }
+            items.AddRange(section.Type == PlexSectionTypes.Movie
+                ? await plex.ListFilmsAsync(id, ct).ConfigureAwait(false)
+                : await plex.ListEpisodesAsync(id, ct).ConfigureAwait(false));
+            history.Add(await plex.GetHistoryAsync(id, ct).ConfigureAwait(false));
             StopIfPlexServerChanged(plexServerChanged);
+            read.Add(section);
         }
-        return (items, history.Sorted());
+        return new LibraryReading(items, history.Sorted(), read, notes);
     }
 
     /// <summary>

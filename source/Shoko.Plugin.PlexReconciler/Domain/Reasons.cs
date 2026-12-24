@@ -9,6 +9,10 @@ public static class Reasons
     // ---- why the planner reports an item instead of acting on it (CSV reason) ----
 
     public const string NoShokoMatch = "no_shoko_match";
+
+    /// <summary>No path of a film is known to Shoko: expected in a movie library that also holds other films.</summary>
+    public const string FilmNotInShoko = "film_not_in_shoko";
+
     public const string AmbiguousPath = "ambiguous_path";
     public const string FallbackMatch = "fallback_match";
     public const string Unrecognised = "unrecognised";
@@ -46,6 +50,20 @@ public static class Reasons
 
     /// <summary>Plex or Shoko failed while the user's data was read.</summary>
     public const string UserReadFailed = "user_read_failed";
+
+    // ---- what a run has to say about a selected Plex library (CSV reason) ----
+
+    /// <summary>Plex no longer lists the library, so the run did not read it.</summary>
+    public const string LibraryUnavailable = "library_unavailable";
+
+    /// <summary>The library holds neither TV shows nor films, so the run did not read it.</summary>
+    public const string LibraryUnsupported = "library_unsupported";
+
+    /// <summary>The movie library has films, and no path of any of them is known to Shoko.</summary>
+    public const string LibraryWithoutMatch = "library_without_match";
+
+    /// <summary>The movie library was selected before this plugin synced films and has not been confirmed since.</summary>
+    public const string LibraryNotConfirmed = "library_not_confirmed";
 
     // ---- why the planner plans a write (CSV reason) ----
 
