@@ -390,6 +390,9 @@ internal sealed class FakePositions(FakePlex plex, TimeProvider clock) : IPlexPo
     /// <summary>Runs at the start of every read of one item.</summary>
     public Action? OnGetItem { get; set; }
 
+    /// <summary>Runs once all of Shoko's positions are read.</summary>
+    public Action? OnReadAll { get; set; }
+
     /// <summary>Runs once a save has reached Plex or Shoko.</summary>
     public Action? OnSaved { get; set; }
 
@@ -461,7 +464,10 @@ internal sealed class FakePositions(FakePlex plex, TimeProvider clock) : IPlexPo
         public IReadOnlyDictionary<int, ShokoPosition> ReadAll()
         {
             all.Calls.Add(nameof(ReadAll));
-            return all.ThrowOnReadAll is { } failure ? throw failure : new Dictionary<int, ShokoPosition>(all.ShokoOf(user));
+            if (all.ThrowOnReadAll is { } failure)
+                throw failure;
+            all.OnReadAll?.Invoke();
+            return new Dictionary<int, ShokoPosition>(all.ShokoOf(user));
         }
 
         public ShokoPosition Read(int videoId)

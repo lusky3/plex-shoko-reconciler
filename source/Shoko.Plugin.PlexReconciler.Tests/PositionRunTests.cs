@@ -1066,6 +1066,23 @@ public sealed class PositionRunTests : IDisposable
         Assert.Equal(1, _h.PositionStore.Conflicts(Scope));
     }
 
+    [Fact]
+    public async Task AStoppedRunClosesNoConflict()
+    {
+        await AConflict();
+        _h.Plex.Items.Clear();
+        using var stop = new CancellationTokenSource();
+        Positions.OnReadAll = stop.Cancel;
+
+        await _h.Run(ct: stop.Token);
+
+        Assert.Equal(1, _h.PositionStore.Conflicts(Scope));
+
+        Positions.OnReadAll = null;
+        await _h.Run();
+        Assert.Equal(0, _h.PositionStore.Conflicts(Scope));
+    }
+
     // The film is still there and unplayed; only nothing is written for it until the library is confirmed.
     [Fact]
     public async Task AConflictOfAFilmInAnUnconfirmedLibraryIsKept()
@@ -1293,6 +1310,20 @@ public sealed class PositionRunTests : IDisposable
     }
 
     // ---- failures of the run itself ------------------------------------------------------------------------
+
+    [Fact]
+    public async Task ARunThatCannotReadTheMyListAsksForNoPosition()
+    {
+        Add(1, plex: 10, shoko: 0);
+        _h.Shoko.Unavailable = true;
+
+        var result = await _h.Run();
+
+        Assert.Equal(SnapshotState.Unavailable, result.Snapshot);
+        Assert.Empty(Positions.Calls);
+        Assert.Empty(PositionRows(result));
+        Assert.Empty(_h.PositionStore.All(Scope));
+    }
 
     [Fact]
     public async Task AFailedReadOfShokosPositionsKeepsTheRun()

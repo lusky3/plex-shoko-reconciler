@@ -708,6 +708,8 @@ public static class PxarHtmlRenderer
     {
         var sb = new StringBuilder("<h1>Apply changes</h1>");
         sb.Append($"<p>Apply marks episodes played in Plex and sets watch dates in Shoko and AniDB, up to {E(Plural(v.MaxWrites, "write", "writes"))}.</p>");
+        if (v.SyncResumePositions)
+            sb.Append("<p>It also copies resume positions between Plex and Shoko, within the same limit.</p>");
         sb.Append("<p>Nothing is ever marked unwatched.</p>");
         if (v.LatestDryRun is { } dry)
         {

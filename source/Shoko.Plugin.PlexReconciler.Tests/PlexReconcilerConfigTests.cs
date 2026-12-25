@@ -92,7 +92,7 @@ public sealed class PlexReconcilerConfigTests
     {
         var display = Prop(nameof(PlexReconcilerConfig.SyncResumePositions)).GetCustomAttribute<DisplayAttribute>()!;
         Assert.Equal("Sync resume positions", display.Name);
-        Assert.Equal("Copy the position of a half-watched episode or film between Plex and Shoko.", display.Description);
+        Assert.Equal("Copy the position of a half-watched episode or film between Plex and Shoko, for the Plex owner, in every full run.", display.Description);
     }
 
     [Fact]

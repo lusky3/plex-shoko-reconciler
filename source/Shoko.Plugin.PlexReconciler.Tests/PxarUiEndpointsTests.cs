@@ -1454,6 +1454,17 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task TheApplyConfirmationNamesResumePositionsOnlyWhenTheyAreCopied()
+    {
+        const string Copies = "<p>It also copies resume positions between Plex and Shoko, within the same limit.</p>";
+        Assert.DoesNotContain("resume positions", await Get("/pxar/run/apply"));
+
+        _config.SyncResumePositions = true;
+
+        Assert.Contains(Copies, await Get("/pxar/run/apply"));
+    }
+
+    [Fact]
     public async Task TheApplyConfirmationNamesTheNewestFullDryRunAndItsWriteCount()
     {
         PublishAs(RunA, "plan", "web_ui",

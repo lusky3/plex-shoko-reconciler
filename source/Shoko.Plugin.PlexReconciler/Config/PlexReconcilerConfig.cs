@@ -59,7 +59,7 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     public bool EnableR1EventTrigger { get; set; }
 
     /// <summary>Copy resume positions between Plex and Shoko in full runs. Off by default.</summary>
-    [Display(Name = "Sync resume positions", Description = "Copy the position of a half-watched episode or film between Plex and Shoko.")]
+    [Display(Name = "Sync resume positions", Description = "Copy the position of a half-watched episode or film between Plex and Shoko, for the Plex owner, in every full run.")]
     public bool SyncResumePositions { get; set; }
 
     /// <summary>Shared secret for the Plex webhook and the Tautulli trigger; empty disables the webhook.</summary>

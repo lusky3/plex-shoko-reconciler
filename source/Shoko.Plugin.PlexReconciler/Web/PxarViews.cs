@@ -169,6 +169,9 @@ public sealed record ApplyConfirmView
 {
     public required int MaxWrites { get; init; }
 
+    /// <summary>Apply also copies resume positions.</summary>
+    public bool SyncResumePositions { get; init; }
+
     /// <summary>The newest full dry run, when there is one.</summary>
     public RunSummary? LatestDryRun { get; init; }
 

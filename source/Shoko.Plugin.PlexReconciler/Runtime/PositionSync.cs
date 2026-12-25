@@ -18,7 +18,8 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// When the plugin saw the file's position in Shoko change to the given one. Without it, Shoko is never certainly newer.
 /// </param>
 /// <param name="EveryLibraryRead">
-/// Whether every selected library was read, so that an item not among <paramref name="Items"/> is gone from Plex.
+/// Whether every selected library was read, so that an item not among <paramref name="Items"/> is gone from
+/// the selected libraries.
 /// </param>
 public sealed record PositionRun(
     IReadOnlyList<PlexItem> Items,
@@ -145,7 +146,8 @@ public sealed class PositionSync(
         /// </summary>
         private void CloseSettled(List<PositionRow> conflicts, List<PositionPair> eligible)
         {
-            if (conflicts.Count == 0)
+            // Asked again after the read of Shoko, which can take a while: a stopped run closes nothing.
+            if (conflicts.Count == 0 || _stop.IsCancellationRequested)
                 return;
             var open = eligible.Select(pair => (pair.Key, pair.FileId)).ToHashSet();
             var read = _run.Items.Select(item => item.RatingKey).ToHashSet(StringComparer.Ordinal);

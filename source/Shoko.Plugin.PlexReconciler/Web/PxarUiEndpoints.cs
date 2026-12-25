@@ -470,6 +470,7 @@ public static class PxarUiEndpoints
         return Page(PxarHtmlRenderer.ApplyConfirm(new ApplyConfirmView
         {
             MaxWrites = config.MaxWrites,
+            SyncResumePositions = config.SyncResumePositions,
             LatestDryRun = dryRun,
             CountsUnconfirmedFilms = dryRun is not null
                 && PxarViews.LibraryNotes([dryRun], rules, config.PlexUrl).Contains(Reasons.LibraryNotConfirmed),

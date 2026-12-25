@@ -798,6 +798,66 @@ public sealed class LedgerStoreTests : IDisposable
         Assert.Equal("rk2", Assert.Single(led.Page(0, 10)).RatingKey);
     }
 
+    [Fact]
+    public void Rc9WorksWithALedgerThatHoldsPositions()
+    {
+        // The SQL texts below are rc.9's own (tag v0.1.0-rc.9, Storage/LedgerStore.cs).
+        var p = _tmp.File("l.sqlite");
+        using (var led = Open(p))
+        {
+            led.Record("run", Set, Status.Applied);
+            new PositionStore(led).Conflict("rk9", 9, new PositionScope("server", 1), 100_000, 90_000);
+        }
+        var positions = Query(p, "SELECT * FROM positions");
+
+        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = p, Pooling = false }.ToString()))
+        {
+            db.Open();
+            // Opening: the schema without the positions table, the columns it looks for and its clean-up.
+            LedgerStore.Execute(db, """
+                CREATE TABLE IF NOT EXISTS actions (id INTEGER PRIMARY KEY);
+                CREATE INDEX IF NOT EXISTS ix_actions_kind_status_rk ON actions (kind, status, rating_key);
+                CREATE INDEX IF NOT EXISTS ix_actions_kind_status_file ON actions (kind, status, file_id);
+                CREATE INDEX IF NOT EXISTS ix_actions_kind_rk_id ON actions (kind, rating_key, id);
+                CREATE INDEX IF NOT EXISTS ix_actions_kind_file_id ON actions (kind, file_id, id);
+                CREATE INDEX IF NOT EXISTS ix_actions_kind_user_file_id ON actions (kind, shoko_user_id, file_id, id);
+                """);
+            LedgerStore.Execute(
+                db,
+                "DELETE FROM actions WHERE status NOT IN ($applied, $failed, $pending)",
+                ("$applied", "applied"), ("$failed", "failed"), ("$pending", "pending"));
+            using var insert = LedgerStore.Command(
+                db,
+                "INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail,"
+                + " created_at, before, after, attempts, plex_account_id, shoko_user_id) VALUES ($run_id, $rule, $kind, $rating_key,"
+                + " $file_id, $fid, $eids, $when_ts, $status, $detail, $created_at, $before, $after, 1, $account, $user) RETURNING id",
+                ("$run_id", "rc9"), ("$rule", "R1"), ("$kind", "mark_plex_played"), ("$rating_key", "rk9"), ("$file_id", null),
+                ("$fid", null), ("$eids", "50"), ("$when_ts", null), ("$status", "pending"), ("$detail", ""), ("$created_at", "x"),
+                ("$before", null), ("$after", null), ("$account", null), ("$user", null));
+            Assert.Equal(2L, insert.ExecuteScalar());
+            LedgerStore.Execute(
+                db,
+                "UPDATE actions SET status = $status, detail = $detail, before = $before, after = $after"
+                + " WHERE id = $id AND status = $pending",
+                ("$status", "applied"), ("$detail", ""), ("$before", null), ("$after", null), ("$id", 2), ("$pending", "pending"));
+        }
+
+        Assert.Equal([[2L, "rk9"], [1L, "rk2"]], Query(
+            p,
+            "SELECT id, rating_key, run_id, rule, kind, file_id, fid, eids, when_ts, status, detail, created_at, before, after,"
+            + " COALESCE(attempts, 1), COALESCE(last_attempt_at, created_at), plex_account_id, shoko_user_id"
+            + " FROM actions ORDER BY id DESC").Select(row => row[..2]));
+        Assert.Equal(["rk9"], Query(
+            p,
+            "SELECT DISTINCT rating_key FROM actions WHERE kind = 'mark_plex_played' AND status IN ('applied', 'pending', 'failed')"
+            + " AND rating_key IS NOT NULL AND shoko_user_id IS NULL").Select(row => row[0]));
+        Assert.Equal([1L], Query(
+            p,
+            "SELECT id, file_id, fid, eids, when_ts FROM actions WHERE kind = 'set_file_watched' AND status = 'applied'"
+            + " AND shoko_user_id IS NULL ORDER BY id").Select(row => row[0]));
+        Assert.Equal(positions, Query(p, "SELECT * FROM positions"));
+    }
+
     // --- a ledger that cannot be opened ---
 
     [Fact]
