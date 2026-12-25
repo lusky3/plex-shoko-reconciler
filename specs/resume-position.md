@@ -178,8 +178,9 @@ and by the light path until the libraries are listed again.
   one Shoko file, needs no MyList, publishes no report, and can only copy a position. It never writes a watch date or
   marks anything played. It never overlaps a run: requests wait, and for one item and user the newest replaces an older one.
 - **T-5** To find the Plex item of a Shoko file, the light path uses the item list of the latest read of the libraries.
-  When a file isn't in it, or the Plex server, the selected libraries or the path map have changed since, the libraries
-  are listed again, at most once an hour. Until then nothing is copied for the item.
+  The libraries are listed again, at most once an hour, when the file isn't in it, when its item is gone from Plex or has
+  other paths, or when the Plex server, the selected libraries or the path map have changed since. Until then nothing is
+  copied for the item. A file that several items of the list use does not make it list again.
 - **T-6** The write cap counts per run. The light path writes at most one position per request, and none when "Max
   writes per run" is 0.
 

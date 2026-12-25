@@ -86,8 +86,11 @@ public sealed class ShokoPositions(
         using var mark = _writing.Mark((video.LocalID, user.LocalID, keptMs));
         try
         {
-            var saved = await userData.SaveVideoUserData(video, user, update, VideoUserDataSaveReason.PlaybackProgress, updateStatsNow: true).ConfigureAwait(false);
-            return ToPosition(saved);
+            var saved = ToPosition(
+                await userData.SaveVideoUserData(video, user, update, VideoUserDataSaveReason.PlaybackProgress, updateStatsNow: true).ConfigureAwait(false));
+            // Shoko can hand out its cached object, which another player's save right after this one changes. The time in
+            // it is then that save's too.
+            return saved.PositionMs == keptMs ? saved : saved with { PositionMs = keptMs, LastUpdatedAt = null };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -30,9 +30,15 @@ public sealed class PositionLoopTests : IDisposable
     private const long Minute = 60_000;
     private static readonly PositionScope Scope = new(Server, 1);
 
-    /// <summary>One user's data for one file, as Shoko 6.0.1 hands it out: 6.0.0 has no <c>ProgressDuration</c>.</summary>
+    /// <summary>
+    /// One user's data for one file, as Shoko 6.0.1 hands it out: 6.0.0 has no <c>ProgressDuration</c>. A later save
+    /// changes the object that was handed out, as in Shoko.
+    /// </summary>
     private sealed record Data(int UserID, int VideoID, TimeSpan ProgressPosition, DateTime LastUpdatedAt, bool IsWatched = false, TimeSpan? ProgressDuration = null) : IVideoUserData
     {
+        public TimeSpan ProgressPosition { get; set; } = ProgressPosition;
+        public DateTime LastUpdatedAt { get; set; } = LastUpdatedAt;
+        public TimeSpan? ProgressDuration { get; set; } = ProgressDuration;
         public IUser User => null!;
         public int PlaybackCount => IsWatched ? 1 : 0;
         public DateTime? LastPlayedAt => IsWatched ? LastUpdatedAt : null;
@@ -170,7 +176,9 @@ public sealed class PositionLoopTests : IDisposable
 
     private Data SaveMs(int n, long ms, TimeSpan? duration = null)
     {
-        var saved = _data[n] = new Data(1, n, TimeSpan.FromMilliseconds(ms), _h.Clock.Now.UtcDateTime, ProgressDuration: duration);
+        if (!_data.TryGetValue(n, out var saved))
+            saved = _data[n] = new Data(1, n, default, default);
+        (saved.ProgressPosition, saved.LastUpdatedAt, saved.ProgressDuration) = (TimeSpan.FromMilliseconds(ms), _h.Clock.Now.UtcDateTime, duration);
         Plugin.OnPositionSaved(
             new VideoUserDataSavedEventArgs(VideoUserDataSaveReason.PlaybackProgress, User(1), Video(_h.Shoko.Files[n]), saved, null!),
             _h.Settings, _shoko, _h.Seen, _loop, _h.Clock, null);
@@ -291,6 +299,12 @@ public sealed class PositionLoopTests : IDisposable
         Assert.Equal([(1, Ms(10))], _ownSaves);
         Assert.Equal(Now.AddMinutes(1), _queue.NextDueAt);
         Assert.Equal(Now, _h.Seen.ChangedAt(1, 1, Ms(12)));
+
+        // What was stored is the plugin's own position, so the other one still counts as a change.
+        _duringOwnSave = null;
+        await Next();
+        Assert.Equal([("rk1", Ms(12))], _h.Positions.PlexWrites);
+        Assert.Single(_ownSaves);
     }
 
     [Fact]
@@ -537,20 +551,12 @@ public sealed class PositionLoopTests : IDisposable
     [Theory]
     [InlineData("rating key", "rk9")]
     [InlineData("paths", "rk1")]
-    [InlineData("second item gone", "rk1")]
     public async Task AnItemWithANewRatingKeyIsFoundByListingAgain(string change, string key)
     {
         Add(1);
         _h.Shoko.Files[1] = _h.Shoko.Files[1] with { AbsolutePaths = new[] { "/shoko/a/e1.mkv", "/shoko/copy/e1.mkv" } };
-        if (change == "second item gone")
-            _h.AddItem("rk2", "/plex/a/e1.mkv");
         await _h.Run();
-        switch (change)
-        {
-            case "rating key": Change(1, item => item with { RatingKey = "rk9" }); break;
-            case "paths": Change(1, item => item with { Paths = new[] { "/plex/copy/e1.mkv" } }); break;
-            default: _h.Plex.Items.RemoveAt(1); break;
-        }
+        Change(1, item => change == "paths" ? item with { Paths = new[] { "/plex/copy/e1.mkv" } } : item with { RatingKey = "rk9" });
 
         Save(1, 10);
         await Next();
@@ -559,21 +565,30 @@ public sealed class PositionLoopTests : IDisposable
         Assert.Equal([(key, Ms(10))], _h.Positions.PlexWrites);
     }
 
+    // Two episodes in one file always look like that, so listing again would find the same.
     [Fact]
-    public async Task AFileThatHasTwoItemsListsOncePerHour()
+    public async Task AFileOfTwoItemsWaitsForTheNextListing()
     {
         Add(1);
         _h.AddItem("rk2", "/plex/a/e1.mkv");
         await _h.Run();
+        _h.Plex.Items.RemoveAt(1);
 
-        for (var minute = 0; minute <= 60; minute += 10)
-        {
-            _h.Clock.Now = Now.AddMinutes(minute);
-            Save(1, 5 + (minute / 10));
-            await Next();
-            Assert.Equal(minute < 60 ? 2 : 3, _listings);
-        }
+        Save(1, 10);
+        await Next();
+        _h.Clock.Now = Now.AddHours(2);
+        Save(1, 11);
+        await Next();
+        Assert.Equal(1, _listings);
         AssertNothingCopied();
+
+        await _h.Run();
+        Assert.Equal([("rk1", Ms(11))], _h.Positions.PlexWrites);
+        _h.Clock.Now = Now.AddHours(3);
+        Save(1, 12);
+        await Next();
+        Assert.Equal(2, _listings);
+        Assert.Equal([("rk1", Ms(11)), ("rk1", Ms(12))], _h.Positions.PlexWrites);
     }
 
     [Fact]

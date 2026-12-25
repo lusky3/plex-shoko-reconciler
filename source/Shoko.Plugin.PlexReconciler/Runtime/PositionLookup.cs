@@ -38,15 +38,19 @@ public sealed class PositionLookup(IPlexClient plex, IPlexPositions items, IShok
         var listing = _latest?.Source == source ? _latest : null;
         for (var listedAgain = false; ; listedAgain = true)
         {
+            var listedItems = listing is null ? [] : ItemsOf(file, listing);
+            // Two episodes in one file always look like that, so listing again would mostly find the same.
+            if (listedItems.Count > 1)
+                return null;
             if (listing is not null
-                && ItemsOf(file, listing) is [var listed]
+                && listedItems is [var listed]
                 && await items.GetItemAsync(listed.RatingKey, stop).ConfigureAwait(false) is { } item
                 // Else the listing is older than the item, and can't say who shares a path the item has got since.
                 && item.Paths == listed.Paths)
             {
                 return Pair(item, file, listing, source, rules);
             }
-            // Plex may have scanned the file anew since: the item then has another key, other paths or no twin any more.
+            // Plex may have scanned the file anew since: the item then has another key or other paths.
             if (listedAgain)
                 return null;
             listing = await ListAsync(source, changed, stop).ConfigureAwait(false);

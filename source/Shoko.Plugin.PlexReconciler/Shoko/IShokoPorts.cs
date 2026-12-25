@@ -98,8 +98,8 @@ public interface IOwnerPositions
     ShokoPosition Read(int videoId);
 
     /// <summary>
-    /// Saves the position and nothing else, and returns what Shoko then holds: it shortens a position that is longer
-    /// than the file.
+    /// Saves the position and nothing else, and returns what Shoko kept of it: it shortens a position that is longer
+    /// than the file. The time is <c>null</c> when someone else has saved another position by then.
     /// </summary>
     Task<ShokoPosition> SaveAsync(int videoId, long positionMs);
 }

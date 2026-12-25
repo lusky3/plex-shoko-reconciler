@@ -113,13 +113,38 @@ public sealed class ShokoPositionTests
         Assert.False(saved.HasLastSubtitleStreamIndex);
     }
 
+    private void FileLasts(TimeSpan duration)
+    {
+        var media = new Mock<global::Shoko.Abstractions.Video.Media.IMediaInfo>();
+        media.SetupGet(m => m.Duration).Returns(duration);
+        var video = new Mock<IVideo>();
+        video.SetupGet(v => v.LocalID).Returns(1);
+        video.SetupGet(v => v.MediaInfo).Returns(media.Object);
+        _videos.Setup(v => v.GetVideoByID(1)).Returns(video.Object);
+    }
+
     // Shoko shortens a position that is longer than the file.
     [Fact]
     public async Task SaveAnswersWithWhatShokoHolds()
     {
+        FileLasts(TimeSpan.FromSeconds(1400));
         Saves((_, _, _) => Data(1, 1400).Object);
 
         Assert.Equal(1_400_000, (await _positions.ForOwner().SaveAsync(1, 9_000_000)).PositionMs);
+    }
+
+    // Shoko can hand out its cached object, which another player's save right after ours changes.
+    [Theory]
+    [InlineData(720, true)]
+    [InlineData(900, false)]
+    public async Task ATimeThatBelongsToAnotherSaveIsNotAnswered(int seconds, bool ours)
+    {
+        Saves((_, _, _) => Data(1, seconds, new DateTime(2026, 3, 1, 12, 0, 0, DateTimeKind.Utc)).Object);
+
+        var saved = await _positions.ForOwner().SaveAsync(1, 720_000);
+
+        Assert.Equal(720_000, saved.PositionMs);
+        Assert.Equal(ours ? new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero) : null, saved.LastUpdatedAt);
     }
 
     [Fact]
@@ -144,12 +169,7 @@ public sealed class ShokoPositionTests
     [InlineData(30, 24)]
     public async Task ASaveIsOwnOnlyWithThePositionShokoKeeps(int written, int kept)
     {
-        var media = new Mock<global::Shoko.Abstractions.Video.Media.IMediaInfo>();
-        media.SetupGet(m => m.Duration).Returns(TimeSpan.FromMinutes(24));
-        var video = new Mock<IVideo>();
-        video.SetupGet(v => v.LocalID).Returns(1);
-        video.SetupGet(v => v.MediaInfo).Returns(media.Object);
-        _videos.Setup(v => v.GetVideoByID(1)).Returns(video.Object);
+        FileLasts(TimeSpan.FromMinutes(24));
         var own = new List<int>();
         Saves((_, _, _) =>
         {
