@@ -1,7 +1,7 @@
 # Resume position
 
 Status: approved on 2026-12-23, not implemented yet. Changed on 2026-12-24 while
-planning, and that change waits for approval: I-1, I-2, I-6, W-1, B-3, A-6, T-2 and T-4. Target: `0.1.0-rc.10`.
+planning, also approved: I-1, I-2, I-6, W-1, B-3, A-6, T-2 and T-4. Target: `0.1.0-rc.10`.
 
 ## Intent
 
