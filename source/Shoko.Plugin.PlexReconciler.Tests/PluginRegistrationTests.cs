@@ -88,6 +88,7 @@ public sealed class PluginRegistrationTests : IDisposable
         typeof(ShokoPositions),
         typeof(IShokoGenericSync),
         typeof(ShokoGenericSync),
+        typeof(PositionSync),
         typeof(ReconcileRunner),
         typeof(ReconcileWorker),
         typeof(PlexLinkService),

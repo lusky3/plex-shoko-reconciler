@@ -12,12 +12,38 @@ internal sealed class FixedTime(DateTimeOffset now) : TimeProvider
     public override DateTimeOffset GetUtcNow() => now;
 }
 
-/// <summary>A clock the test moves by hand.</summary>
+/// <summary>A clock the test moves by hand. A delay on it is over at once and moves it too.</summary>
 internal sealed class ManualTime(DateTimeOffset start) : TimeProvider
 {
     public DateTimeOffset Now { get; set; } = start;
 
+    /// <summary>Every delay that was waited for, in order.</summary>
+    public List<TimeSpan> Delays { get; } = [];
+
+    /// <summary>Runs at the start of every delay.</summary>
+    public Action? OnDelay { get; set; }
+
     public override DateTimeOffset GetUtcNow() => Now;
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        Delays.Add(dueTime);
+        OnDelay?.Invoke();
+        Now += dueTime;
+        callback(state);
+        return new Elapsed();
+    }
+
+    private sealed class Elapsed : ITimer
+    {
+        public bool Change(TimeSpan dueTime, TimeSpan period) => false;
+
+        public void Dispose()
+        {
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 }
 
 internal sealed class FakeSettings(PlexReconcilerConfig config, ReconcileRules? rules = null) : IReconcileSettings
@@ -314,6 +340,122 @@ internal sealed class FakeShoko : IShokoSnapshotReader, IShokoWatchWriter, IShok
     }
 }
 
+/// <summary>
+/// Both sides' resume positions. Plex's are those of <see cref="FakePlex.Items"/>; a save moves the times the way Plex
+/// and Shoko do.
+/// </summary>
+internal sealed class FakePositions(FakePlex plex, TimeProvider clock) : IPlexPositions, IShokoPositions
+{
+    /// <summary>Every request, in order, by the name of its method.</summary>
+    public List<string> Calls { get; } = [];
+
+    /// <summary>The owner's positions, by Shoko file id.</summary>
+    public Dictionary<int, ShokoPosition> Shoko { get; } = [];
+    public List<(string Key, long Ms)> PlexWrites { get; } = [];
+    public List<(int FileId, long Ms)> ShokoWrites { get; } = [];
+    public int? Threshold { get; set; } = 90;
+    public HashSet<string> Playing { get; } = [];
+
+    public Exception? ThrowOnThreshold { get; set; }
+    public Exception? ThrowOnSessions { get; set; }
+    public Exception? ThrowOnReadAll { get; set; }
+    public Exception? ThrowOnGetItem { get; set; }
+
+    /// <summary>Thrown by a save. The position is saved all the same when <see cref="SavesBeforeItThrows"/> is set.</summary>
+    public Exception? ThrowOnPlexSave { get; set; }
+    public Exception? ThrowOnShokoSave { get; set; }
+    public bool SavesBeforeItThrows { get; set; }
+
+    /// <summary>Plex takes a save and keeps the old position, but moves <c>lastViewedAt</c> an hour ahead.</summary>
+    public bool PlexKeepsItsPosition { get; set; }
+
+    /// <summary>How many reads of the item after a save still show the old position.</summary>
+    public int SlowReads { get; set; }
+
+    /// <summary>Runs at the start of every read of one item.</summary>
+    public Action? OnGetItem { get; set; }
+
+    /// <summary>Runs once a save has reached Plex or Shoko.</summary>
+    public Action? OnSaved { get; set; }
+
+    private Action? _pending;
+
+    public Task<PlexItem?> GetItemAsync(string ratingKey, CancellationToken ct = default)
+    {
+        Calls.Add(nameof(GetItemAsync));
+        OnGetItem?.Invoke();
+        ct.ThrowIfCancellationRequested();
+        if (ThrowOnGetItem is { } failure)
+            throw failure;
+        if (_pending is { } save && SlowReads-- <= 0)
+        {
+            save();
+            _pending = null;
+        }
+        return Task.FromResult(plex.Items.Find(item => item.RatingKey == ratingKey));
+    }
+
+    public Task<bool> HasPlayOfAsync(string ratingKey, long accountId, CancellationToken ct = default) =>
+        throw new NotSupportedException("a run has the whole history");
+
+    public Task<bool> IsPlayingAsync(string ratingKey, CancellationToken ct = default)
+    {
+        Calls.Add(nameof(IsPlayingAsync));
+        ct.ThrowIfCancellationRequested();
+        return ThrowOnSessions is { } failure ? throw failure : Task.FromResult(Playing.Contains(ratingKey));
+    }
+
+    public Task<int?> GetPlayedThresholdAsync(CancellationToken ct = default)
+    {
+        Calls.Add(nameof(GetPlayedThresholdAsync));
+        ct.ThrowIfCancellationRequested();
+        return ThrowOnThreshold is { } failure ? throw failure : Task.FromResult(Threshold);
+    }
+
+    public Task SavePositionAsync(string ratingKey, long positionMs, long durationMs, CancellationToken ct = default)
+    {
+        Calls.Add(nameof(SavePositionAsync));
+        PlexWrites.Add((ratingKey, positionMs));
+        var now = clock.GetUtcNow();
+        if (PlexKeepsItsPosition)
+            Set(item => item with { LastViewedAt = now.AddHours(1) });
+        else if (ThrowOnPlexSave is null || SavesBeforeItThrows)
+            _pending = () => Set(item => item with { ViewOffsetMs = positionMs, LastViewedAt = now });
+        OnSaved?.Invoke();
+        return ThrowOnPlexSave is { } failure ? throw failure : Task.CompletedTask;
+
+        void Set(Func<PlexItem, PlexItem> change)
+        {
+            var index = plex.Items.FindIndex(item => item.RatingKey == ratingKey);
+            plex.Items[index] = change(plex.Items[index]);
+        }
+    }
+
+    public IReadOnlyDictionary<int, ShokoPosition> ReadAll()
+    {
+        Calls.Add(nameof(ReadAll));
+        return ThrowOnReadAll is { } failure ? throw failure : new Dictionary<int, ShokoPosition>(Shoko);
+    }
+
+    public ShokoPosition Read(int videoId, int? shokoUserId = null)
+    {
+        Calls.Add(nameof(Read));
+        return Shoko.GetValueOrDefault(videoId) ?? new ShokoPosition(0, null, false, false);
+    }
+
+    public Task<ShokoPosition> SaveAsync(int videoId, long positionMs, int? shokoUserId = null)
+    {
+        Calls.Add(nameof(SaveAsync));
+        ShokoWrites.Add((videoId, positionMs));
+        if (ThrowOnShokoSave is null || SavesBeforeItThrows)
+            Shoko[videoId] = new ShokoPosition(positionMs, clock.GetUtcNow(), false, false);
+        OnSaved?.Invoke();
+        return ThrowOnShokoSave is { } failure ? throw failure : Task.FromResult(Shoko[videoId]);
+    }
+
+    public int? FileAtPath(string shokoPath) => throw new NotSupportedException("a run matches through PathMatcher");
+}
+
 internal sealed class RunnerHarness : IDisposable
 {
     public static readonly DateTimeOffset Now = new(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
@@ -331,7 +473,8 @@ internal sealed class RunnerHarness : IDisposable
         LedgerPath = _tmp.File("ledger.sqlite");
         ReportsPath = _tmp.File("reports");
         Settings = new FakeSettings(Config, Rules);
-        (Ledger, Runner) = Open();
+        Positions = new FakePositions(Plex, Clock);
+        Open();
     }
 
     public PlexReconcilerConfig Config { get; }
@@ -343,28 +486,38 @@ internal sealed class RunnerHarness : IDisposable
     public FakeShoko Shoko { get; } = new();
     public ManualTime Clock { get; } = new(Now);
 
+    public FakePositions Positions { get; }
+
     /// <summary>What the runner logs.</summary>
     public CapturingLogger<ReconcileRunner> Log { get; } = new();
+
+    /// <summary>What the runner's position sync logs.</summary>
+    public CapturingLogger<PositionSync> PositionLog { get; } = new();
     public string LedgerPath { get; }
     public string ReportsPath { get; }
     public LedgerStore Ledger { get; private set; }
+    public PositionStore PositionStore { get; private set; }
+    public PositionSync PositionSync { get; private set; }
     public ReconcileRunner Runner { get; private set; }
 
-    private (LedgerStore, ReconcileRunner) Open()
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(Ledger), nameof(PositionStore), nameof(PositionSync), nameof(Runner))]
+    private void Open()
     {
-        var ledger = new LedgerStore(LedgerPath);
-        var runner = new ReconcileRunner(
+        Ledger = new LedgerStore(LedgerPath);
+        PositionStore = new PositionStore(Ledger, Clock);
+        PositionSync = new PositionSync(Positions, Positions, PositionStore, Clock, PositionLog);
+        Runner = new ReconcileRunner(
             Plex,
             Shoko,
             Shoko,
             Shoko,
             Shoko,
-            ledger,
+            Ledger,
             new ReportWriter(ReportsPath),
             Settings,
             Clock,
-            Log);
-        return (ledger, runner);
+            Log,
+            positions: PositionSync);
     }
 
     /// <summary>The ledger file is lost (a wiped data directory): later runs start from an empty one.</summary>
@@ -373,7 +526,7 @@ internal sealed class RunnerHarness : IDisposable
         Ledger.Dispose();
         foreach (var file in Directory.GetFiles(Path.GetDirectoryName(LedgerPath)!, Path.GetFileName(LedgerPath) + "*"))
             File.Delete(file);
-        (Ledger, Runner) = Open();
+        Open();
     }
 
     /// <summary>Raw (kind, status, before, after) ledger columns, in write order.</summary>

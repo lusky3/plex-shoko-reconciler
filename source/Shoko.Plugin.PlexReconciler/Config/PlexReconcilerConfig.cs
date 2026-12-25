@@ -58,6 +58,10 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     [Display(Name = "Run when Shoko marks a file watched", Description = "Start an apply run whenever a file is marked watched in Shoko, so the matching Plex item is marked played soon after.")]
     public bool EnableR1EventTrigger { get; set; }
 
+    /// <summary>Copy resume positions between Plex and Shoko in full runs. Off by default.</summary>
+    [Display(Name = "Sync resume positions", Description = "Copy the position of a half-watched episode or film between Plex and Shoko.")]
+    public bool SyncResumePositions { get; set; }
+
     /// <summary>Shared secret for the Plex webhook and the Tautulli trigger; empty disables the webhook.</summary>
     [Display(Name = "Webhook token", Description = "Shared secret for the Plex webhook and the Tautulli trigger, sent as ?token=... or the X-Pxar-Token header. Empty: the webhook is disabled and /pxar/trigger accepts only a Shoko admin API key.")]
     [DataType(DataType.Password)]

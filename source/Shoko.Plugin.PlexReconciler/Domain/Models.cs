@@ -117,6 +117,9 @@ public enum Rule
 
     /// <summary>Ambiguity: report only.</summary>
     R4,
+
+    /// <summary>A resume position that differs between Plex and Shoko.</summary>
+    R5,
 }
 
 /// <summary>
@@ -159,6 +162,9 @@ public enum ActionKind
     MarkPlexPlayed,
     SetFileWatched,
     Report,
+
+    /// <summary>Kept in <see cref="Storage.PositionStore"/>, never in the ledger's list of writes.</summary>
+    CopyPosition,
 }
 
 /// <summary>The string forms of the enums, as they appear in reports, run meta files and the ledger.</summary>
@@ -170,6 +176,7 @@ public static class Wire
         Rule.R2 => "R2",
         Rule.R3 => "R3",
         Rule.R4 => "R4",
+        Rule.R5 => "R5",
         _ => throw new ArgumentOutOfRangeException(nameof(rule), rule, null),
     };
 
@@ -227,6 +234,7 @@ public static class Wire
         ActionKind.MarkPlexPlayed => "mark_plex_played",
         ActionKind.SetFileWatched => "set_file_watched",
         ActionKind.Report => "report",
+        ActionKind.CopyPosition => "copy_position",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
     };
 }

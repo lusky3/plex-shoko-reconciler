@@ -35,7 +35,7 @@ public enum PositionVerdict
 }
 
 /// <summary>
-/// Which way a resume position goes, for the owner (<c>specs/resume-position.md</c>, I-4, I-5 and W-1 to W-3).
+/// Which way a resume position goes, for the owner (<c>specs/resume-position.md</c>, I-4, I-5, W-1 to W-3 and W-5).
 /// Pure: the caller reads both sides and acts on the verdict.
 /// </summary>
 public static class PositionPlanner
@@ -102,5 +102,6 @@ public static class PositionPlanner
     /// <summary>Whether two positions count as the same.</summary>
     public static bool Same(long a, long b) => Math.Abs(a - b) < SameWithinMs;
 
-    private static long OrNone(long positionMs) => positionMs < NoneBelowMs ? 0 : positionMs;
+    /// <summary>The position, or 0 when it counts as none.</summary>
+    public static long OrNone(long positionMs) => positionMs < NoneBelowMs ? 0 : positionMs;
 }

@@ -80,6 +80,32 @@ public static class Reasons
     public const string NewWatch = "new_watch";
     public const string RewatchNewRelease = "rewatch_new_release";
 
+    // ---- what a run has to say about a resume position (CSV reason) ----
+
+    public const string PositionPlexNewer = "position_plex_newer";
+    public const string PositionShokoNewer = "position_shoko_newer";
+
+    /// <summary>Both positions changed and it is not certain which change is the newer one, so neither is copied.</summary>
+    public const string PositionConflict = "position_conflict";
+
+    /// <summary>Shoko's positions could not be read, so the run copied none.</summary>
+    public const string PositionsUnreadable = "positions_unreadable";
+
+    // ---- why a resume position was not copied (start of the CSV detail) ----
+
+    /// <summary>A side changed between planning and writing.</summary>
+    public const string PositionChanged = "position_changed";
+
+    /// <summary>
+    /// Plex took the request and still shows the old position. Also the detail of the positions a run no longer
+    /// tries to write to Plex because the last two were not saved.
+    /// </summary>
+    public const string PositionNotSaved = "position_not_saved";
+    public const string PositionPlaying = "position_playing";
+
+    /// <summary>Plex did not say what is being played, so the run writes no position to Plex.</summary>
+    public const string PositionPlexUnknown = "position_plex_unknown";
+
     // ---- why the runner did not write a planned action (CSV and ledger detail) ----
 
     /// <summary>An earlier watch date of the same user and episode is not written yet, so this one waits for it.</summary>
