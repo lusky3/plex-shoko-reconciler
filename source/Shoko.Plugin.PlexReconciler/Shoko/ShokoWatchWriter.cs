@@ -23,14 +23,14 @@ public sealed class ShokoWatchWriter(
     /// <summary>The zone a last-played date without a kind is in: the server's own, unless a test names one.</summary>
     private readonly TimeZoneInfo _serverZone = serverZone ?? TimeZoneInfo.Local;
 
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, int> _writing = new();
+    private readonly OwnWrites<int> _writing = new();
 
     /// <summary>
     /// True while this writer is saving the video: the <c>VideoUserDataSaved</c> event that save raises is the
     /// reconciler's own and must not queue another run. (The event's reason cannot tell: Shoko only keeps
     /// <c>Import</c> when an import source is given, which <c>SaveVideoUserData</c> has no parameter for.)
     /// </summary>
-    public bool IsWriting(int videoId) => _writing.ContainsKey(videoId);
+    public bool IsWriting(int videoId) => _writing.Contains(videoId);
 
     public ShokoUserStats ReadStats(int videoId, int? shokoUserId = null)
     {
@@ -47,7 +47,7 @@ public sealed class ShokoWatchWriter(
             PlaybackCount = 1,
             LastPlayedAt = TruncateToSeconds(when).UtcDateTime,
         };
-        _writing.AddOrUpdate(videoId, 1, (_, n) => n + 1);
+        using var mark = _writing.Mark(videoId);
         try
         {
             await userData.SaveVideoUserData(video, user, update, VideoUserDataSaveReason.None, updateStatsNow: true).ConfigureAwait(false);
@@ -55,11 +55,6 @@ public sealed class ShokoWatchWriter(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             throw new ShokoException($"saving watch data failed ({ex.GetType().Name})", ex);
-        }
-        finally
-        {
-            if (_writing.AddOrUpdate(videoId, 0, (_, n) => n - 1) <= 0)
-                _writing.TryRemove(new KeyValuePair<int, int>(videoId, 0));
         }
     }
 

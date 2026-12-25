@@ -25,7 +25,7 @@ public sealed class ShokoPositions(
     /// <summary>The zone a last-updated date without a kind is in: the server's own, unless a test names one.</summary>
     private readonly TimeZoneInfo _serverZone = serverZone ?? TimeZoneInfo.Local;
 
-    private readonly ConcurrentDictionary<(int VideoId, int UserId), int> _writing = new();
+    private readonly OwnWrites<(int VideoId, int UserId)> _writing = new();
 
     /// <summary>The <c>ProgressDuration</c> property by the type of the watch data, null where there is none.</summary>
     private static readonly ConcurrentDictionary<Type, PropertyInfo?> OwnDuration = new();
@@ -34,7 +34,7 @@ public sealed class ShokoPositions(
     /// True while this adapter is saving the user's position in the video: the <c>VideoUserDataSaved</c> event that
     /// save raises is the reconciler's own.
     /// </summary>
-    public bool IsWriting(int videoId, int shokoUserId) => _writing.ContainsKey((videoId, shokoUserId));
+    public bool IsWriting(int videoId, int shokoUserId) => _writing.Contains((videoId, shokoUserId));
 
     public IReadOnlyDictionary<int, ShokoPosition> ReadAll() => Guard("reading the positions", () =>
     {
@@ -53,8 +53,7 @@ public sealed class ShokoPositions(
     {
         var (video, user) = Guard("saving the position", () => Resolve(videoId, shokoUserId));
         var update = new VideoUserDataUpdate { ProgressPosition = TimeSpan.FromMilliseconds(positionMs) };
-        var key = (videoId, user.LocalID);
-        _writing.AddOrUpdate(key, 1, (_, n) => n + 1);
+        using var mark = _writing.Mark((videoId, user.LocalID));
         try
         {
             var saved = await userData.SaveVideoUserData(video, user, update, VideoUserDataSaveReason.PlaybackProgress, updateStatsNow: true).ConfigureAwait(false);
@@ -63,11 +62,6 @@ public sealed class ShokoPositions(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             throw Failed("saving the position", ex);
-        }
-        finally
-        {
-            if (_writing.AddOrUpdate(key, 0, (_, n) => n - 1) <= 0)
-                _writing.TryRemove(new KeyValuePair<(int, int), int>(key, 0));
         }
     }
 
