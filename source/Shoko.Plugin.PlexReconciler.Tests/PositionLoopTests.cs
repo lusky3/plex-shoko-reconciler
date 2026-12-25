@@ -822,6 +822,22 @@ public sealed class PositionLoopTests : IDisposable
         Assert.DoesNotContain(_log.Entries, entry => entry.Level > LogLevel.Debug);
     }
 
+    [Fact]
+    public async Task AStopSoonAfterAPauseIsReadTenSecondsAfterTheStop()
+    {
+        Add(1, plex: 10, viewed: 1);
+        OwnerStops(1);
+        _h.Clock.Now = Now.AddSeconds(9);
+        OwnerStops(1);
+
+        Assert.Equal(Now.AddSeconds(19), _queue.NextDueAt);
+        _h.Positions.OnGetItem = () => Assert.True(_h.Clock.Now >= Now.AddSeconds(19));
+        await Next();
+
+        Assert.Equal([(1, Ms(10))], _ownSaves);
+        Assert.Null(_queue.NextDueAt);
+    }
+
     // Plex may send a stop for the plugin's own timeline write.
     [Fact]
     public async Task AStopThatOurOwnWriteRaisesEndsAfterOneComparison()
@@ -1102,6 +1118,46 @@ public sealed class PositionLoopTests : IDisposable
         Assert.Equal([(1, Ms(10))], _partnerSaves);
     }
 
+    [Fact]
+    public async Task AnOwnSaveIsForgottenWhenItsTimeIsNotKnownAnyMore()
+    {
+        Add(1);
+        PairPartner();
+        PartnerStops(10);
+        await Next();
+        _duringOwnSave = () => _partnerData[1].ProgressPosition = TimeSpan.FromMinutes(3);
+        PartnerStops(11);
+        await Next();
+        _duringOwnSave = null;
+
+        // Shoko's time is still that of the first save.
+        PartnerStops(12);
+        await Next();
+
+        Assert.Equal([(1, Ms(10)), (1, Ms(11))], _partnerSaves);
+    }
+
+    // Else one is kept for every file they ever watch. A request that waits for a day loses to our own save then.
+    [Theory]
+    [InlineData(23, true)]
+    [InlineData(25, false)]
+    public async Task AnOwnSaveIsForgottenAfterADay(int hours, bool remembered)
+    {
+        Add(1);
+        Add(2);
+        PairPartner();
+        var partner = new SyncUser(PartnerAccount, "partner", 2);
+        PartnerStops(10);
+        await Next();
+
+        _h.Clock.Now = Now.AddHours(hours);
+        Assert.True(_loop.Enqueue("rk2", partner, Ms(5)));
+        await Next();
+        await _h.PositionSync.SyncOneAsync(new PositionRequest("rk1", null, partner, Ms(12), Now.AddSeconds(30), Now), Ct);
+
+        Assert.Equal(remembered ? [(1, Ms(10)), (2, Ms(5)), (1, Ms(12))] : [(1, Ms(10)), (2, Ms(5))], _partnerSaves);
+    }
+
     [Theory]
     [InlineData(80, 19.1, true)]
     [InlineData(80, 19.2, false)]
@@ -1309,7 +1365,7 @@ public sealed class PositionLoopTests : IDisposable
     private void FillQueue()
     {
         for (var i = 0; i < PositionQueue.MaxPending; i++)
-            _queue.Add(new PositionRequest($"{i}", null, null, null, Now, Now.AddDays(1)));
+            _queue.Add(new PositionRequest(null, 1000 + i, null, null, Now, Now.AddDays(1)));
     }
 
     private const string Refused = "The resume position of Shoko file 1 was not queued: too many others wait";

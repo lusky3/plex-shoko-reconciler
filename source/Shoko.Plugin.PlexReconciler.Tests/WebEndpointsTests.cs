@@ -746,7 +746,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     public async Task APauseAnswers429WhenTooManyWait()
     {
         SyncPositions();
-        for (var i = 0; i < PositionQueue.MaxPending; i++)
+        for (var i = 0; i < PositionQueue.MaxPendingItems; i++)
             Assert.Equal(HttpStatusCode.Accepted, (await SendStop(ratingKey: $"{1000 + i}")).StatusCode);
 
         var refused = await SendStop(account: 20, viewOffset: "600000");

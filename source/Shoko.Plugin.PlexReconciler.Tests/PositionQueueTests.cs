@@ -57,23 +57,26 @@ public sealed class PositionQueueTests
         Assert.True(_queue.Add(requeuedLast ? newer : older));
         Assert.True(_queue.Add(requeuedLast ? older : newer));
 
-        Assert.Equal(newer with { DueAt = Start }, await Next());
+        Assert.Equal(Start.AddSeconds(5), _queue.NextDueAt);
+        _time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(newer, await Next());
         await AssertEmpty();
     }
 
+    // A player saves its position in Shoko every few seconds, which must not put the copy off (T-3).
     [Theory]
     [InlineData(10, 30)]
     [InlineData(30, 10)]
     public async Task AReplacementKeepsTheEarlierDueTime(int first, int second)
     {
-        _queue.Add(Item("rk1", first, Ann, 600_000));
-        _queue.Add(Item("rk1", second, Ann, 300_000));
+        _queue.Add(OfFile(7, first));
+        _queue.Add(OfFile(7, second) with { ArrivedAt = Start.AddSeconds(3) });
         var next = _queue.NextAsync(Ct);
 
         _time.Advance(TimeSpan.FromSeconds(10));
 
         var request = await Within(next);
-        Assert.Equal((300_000L, Start.AddSeconds(10)), (request.PositionMs, request.DueAt));
+        Assert.Equal((Start.AddSeconds(3), Start.AddSeconds(10)), (request.ArrivedAt, request.DueAt));
     }
 
     [Fact]
@@ -180,14 +183,32 @@ public sealed class PositionQueueTests
     public async Task AFullQueueRefusesANewItemAndTakesAReplacement()
     {
         for (var i = 0; i < 200; i++)
-            Assert.True(_queue.Add(Item($"rk{i}", i)));
+            Assert.True(_queue.Add(OfFile(i, i)));
 
+        Assert.False(_queue.Add(OfFile(999)));
         Assert.False(_queue.Add(Item("one-too-many")));
-        Assert.True(_queue.Add(Item("rk0", 0, position: 300_000)));
-        Assert.Equal(300_000, (await Next()).PositionMs);
+        var replacement = OfFile(0) with { ArrivedAt = Start.AddSeconds(3) };
+        Assert.True(_queue.Add(replacement));
+        Assert.Equal(replacement, await Next());
         // The place that is free now takes a new item again.
         Assert.True(_queue.Add(Item("one-too-many")));
         Assert.Equal("one-too-many", (await Next()).RatingKey);
+    }
+
+    [Fact]
+    public async Task WebhooksLeaveRoomForWhatShokoReports()
+    {
+        for (var i = 0; i < 150; i++)
+            Assert.True(_queue.Add(Item($"rk{i}", i)));
+
+        Assert.False(_queue.Add(Item("one-too-many")));
+        Assert.True(_queue.Add(Item("rk0", position: 300_000)));
+        for (var i = 0; i < 50; i++)
+            Assert.True(_queue.Add(OfFile(i, 500)));
+        Assert.False(_queue.Add(OfFile(999)));
+
+        Assert.Equal(300_000, (await Next()).PositionMs);
+        Assert.True(_queue.Add(Item("one-too-many")));
     }
 
     [Fact]

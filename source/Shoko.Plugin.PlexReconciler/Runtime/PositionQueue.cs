@@ -18,6 +18,11 @@ public sealed class PositionQueue(TimeProvider clock)
     /// <summary>Most requests that wait at once. Webhook callers feed the queue, so it must not grow without limit.</summary>
     public const int MaxPending = 200;
 
+    /// <summary>
+    /// How many of those may name a rating key. They come from webhooks, which must not shut out what Shoko reports.
+    /// </summary>
+    public const int MaxPendingItems = 150;
+
     private readonly Lock _gate = new();
     private readonly List<PositionRequest> _pending = [];
 
@@ -38,9 +43,10 @@ public sealed class PositionQueue(TimeProvider clock)
 
     /// <summary>
     /// Queues a request. Of two for the same item or file and account the one that arrived later stays, whichever was added
-    /// last: a request that goes back into the queue is older than one that came meanwhile. It gets the earlier due time
-    /// of both, so that a stream of requests for one item can't put it off. False when <see cref="MaxPending"/> others
-    /// already wait: nothing was queued.
+    /// last: a request that goes back into the queue is older than one that came meanwhile. For a file it gets the earlier
+    /// due time of both, so that a player that saves every few seconds can't put it off (T-3). For an item it keeps its
+    /// own, because Plex needs that time after its latest webhook (T-2). False when <see cref="MaxPending"/> others already
+    /// wait, or <see cref="MaxPendingItems"/> for a new item: nothing was queued.
     /// </summary>
     public bool Add(PositionRequest request)
     {
@@ -53,12 +59,19 @@ public sealed class PositionQueue(TimeProvider clock)
             {
                 var waiting = _pending[i];
                 var newer = request.ArrivedAt >= waiting.ArrivedAt ? request : waiting;
-                _pending[i] = newer with { DueAt = waiting.DueAt < request.DueAt ? waiting.DueAt : request.DueAt };
+                _pending[i] = request.FileId is null
+                    ? newer
+                    : newer with { DueAt = waiting.DueAt < request.DueAt ? waiting.DueAt : request.DueAt };
             }
-            else if (_pending.Count < MaxPending)
+            else if (_pending.Count < MaxPending
+                && (request.RatingKey is null || _pending.Count(p => p.RatingKey is not null) < MaxPendingItems))
+            {
                 _pending.Add(request);
+            }
             else
+            {
                 return false;
+            }
             _added.SetResult();
             _added = NewSignal();
             return true;

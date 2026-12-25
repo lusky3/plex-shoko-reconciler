@@ -69,9 +69,13 @@ public sealed class PositionSync(
 {
     /// <summary>
     /// Shoko's time of the plugin's last save for each paired user and file, so that it is not taken for a player's (B-3).
-    /// The owner's saves don't need it. Used by one request at a time.
+    /// The owner's saves don't need it. Those older than <see cref="OwnSavesKept"/> are removed at the next save. Used by
+    /// one request at a time.
     /// </summary>
-    private readonly Dictionary<(int FileId, int ShokoUserId), DateTimeOffset?> _ownSaves = [];
+    private readonly Dictionary<(int FileId, int ShokoUserId), DateTimeOffset> _ownSaves = [];
+
+    /// <summary>Far longer than a request waits behind a run.</summary>
+    private static readonly TimeSpan OwnSavesKept = TimeSpan.FromDays(1);
 
     /// <summary>Adds each outcome to <paramref name="outcomes"/> as it is decided, so a failure keeps the earlier ones.</summary>
     public async Task RunAsync(PositionRun run, List<Outcome> outcomes, CancellationToken stop)
@@ -221,11 +225,13 @@ public sealed class PositionSync(
         try
         {
             var saved = await shoko.SaveAsync(pair.FileId, pair.PlexMs, user.ShokoUserId).ConfigureAwait(false);
-            _ownSaves[(pair.FileId, user.ShokoUserId)] = saved.LastUpdatedAt;
+            Remember((pair.FileId, user.ShokoUserId), saved.LastUpdatedAt);
             return new CopyResult(Status.Applied);
         }
         catch (Exception ex)
         {
+            // Not remembered as ours, on purpose: the time Shoko shows now can be of another save. A stop within 2 minutes
+            // is dropped then, which is the safe side.
             if (ShokoHolds())
                 return new CopyResult(Status.Applied);
             var error = PositionErrors.TextOf(ex);
@@ -244,6 +250,18 @@ public sealed class PositionSync(
                 return false; // the failure of the save is the one to report
             }
         }
+    }
+
+    /// <summary>Keeps the time of an own save, or forgets the one before when Shoko's answer has none that is ours.</summary>
+    private void Remember((int FileId, int ShokoUserId) key, DateTimeOffset? savedAt)
+    {
+        var now = time.GetUtcNow();
+        foreach (var (old, _) in _ownSaves.Where(save => now - save.Value > OwnSavesKept).ToList())
+            _ownSaves.Remove(old);
+        if (savedAt is { } at)
+            _ownSaves[key] = at;
+        else
+            _ownSaves.Remove(key);
     }
 
     /// <summary>What Shoko answers; <c>null</c> when it fails, which is listed, or when the run is stopped.</summary>
