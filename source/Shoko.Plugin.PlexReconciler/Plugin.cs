@@ -74,6 +74,9 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
             Path.Combine(dataDirectory, "ledger.sqlite"),
             sp.GetService<Microsoft.Extensions.Logging.ILogger<LedgerStore>>(),
             sp.GetService<TimeProvider>()));
+        services.AddSingleton(sp => new PositionStore(
+            sp.GetRequiredService<LedgerStore>(),
+            sp.GetService<TimeProvider>()));
         services.AddSingleton(sp => new PxarLedgerDropIn(
             dataDirectory,
             sp.GetRequiredService<LedgerStore>(),

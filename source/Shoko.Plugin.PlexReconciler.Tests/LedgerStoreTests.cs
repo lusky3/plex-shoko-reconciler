@@ -108,7 +108,7 @@ public sealed class LedgerStoreTests : IDisposable
         Assert.Equal(["failed", "applied"], Query(p, "SELECT status FROM actions ORDER BY id").Select(r => (string)r[0]!));
         var indexes = Query(p, "SELECT name FROM sqlite_master WHERE type = 'index'").Select(r => (string)r[0]!).ToHashSet();
         Assert.Equal(
-            new HashSet<string> { "ix_actions_kind_status_rk", "ix_actions_kind_status_file", "ix_actions_kind_rk_id", "ix_actions_kind_file_id", "ix_actions_kind_user_file_id" },
+            new HashSet<string> { "ix_actions_kind_status_rk", "ix_actions_kind_status_file", "ix_actions_kind_rk_id", "ix_actions_kind_file_id", "ix_actions_kind_user_file_id", "sqlite_autoindex_positions_1" },
             indexes);
     }
 
@@ -744,6 +744,58 @@ public sealed class LedgerStoreTests : IDisposable
             + " COALESCE(attempts, 1), COALESCE(last_attempt_at, created_at)"
             + " FROM actions ORDER BY id DESC LIMIT $limit OFFSET $offset",
             ("$limit", 10), ("$offset", 0)));
+    }
+
+    /// <summary>The ledger as rc.9 created it, with one applied owner watch.</summary>
+    private const string Rc9Schema = """
+        CREATE TABLE actions (
+            id INTEGER PRIMARY KEY, run_id TEXT, rule TEXT, kind TEXT, rating_key TEXT, file_id INT, fid INT, eids TEXT,
+            when_ts TEXT, status TEXT, detail TEXT, created_at TEXT, before TEXT, after TEXT, attempts INT,
+            last_attempt_at TEXT, plex_account_id INT, shoko_user_id INT
+        );
+        CREATE INDEX ix_actions_kind_status_rk ON actions (kind, status, rating_key);
+        CREATE INDEX ix_actions_kind_status_file ON actions (kind, status, file_id);
+        CREATE INDEX ix_actions_kind_rk_id ON actions (kind, rating_key, id);
+        CREATE INDEX ix_actions_kind_file_id ON actions (kind, file_id, id);
+        CREATE INDEX ix_actions_kind_user_file_id ON actions (kind, shoko_user_id, file_id, id);
+        INSERT INTO actions (run_id, rule, kind, rating_key, file_id, fid, eids, when_ts, status, detail, created_at, attempts)
+        VALUES ('old', 'R2', 'set_file_watched', 'rk2', 7, 12345, '50', '2026-01-01T00:00:00+00:00', 'applied', '', 'x', 1);
+        """;
+
+    [Fact]
+    public void ALedgerFromRc9GetsThePositionsTable()
+    {
+        var p = _tmp.File("l.sqlite");
+        using (var old = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = p, Pooling = false }.ToString()))
+        {
+            old.Open();
+            LedgerStore.Execute(old, Rc9Schema);
+        }
+        const string Objects = "SELECT type, name, sql FROM sqlite_master WHERE tbl_name = 'actions' ORDER BY name";
+        const string Rows = "SELECT * FROM actions";
+        var (objects, rows) = (Query(p, Objects), Query(p, Rows));
+
+        Assert.Equal(1, Open(p).Count());
+
+        Assert.Equal(
+            ["rating_key", "file_id", "server", "plex_ms", "shoko_ms", "seen_at", "result", "direction", "from_ms", "to_ms", "result_at"],
+            Query(p, "PRAGMA table_info(positions)").Select(r => (string)r[1]!));
+        Assert.Equal(objects, Query(p, Objects));
+        Assert.Equal(rows, Query(p, Rows));
+    }
+
+    [Fact]
+    public void PositionsAreNotLedgerRows()
+    {
+        var led = Open(_tmp.File("l.sqlite"));
+        led.Record("run", Set, Status.Applied);
+        var positions = new PositionStore(led);
+
+        positions.Seen("rk1", 7, "server", 100_000, 90_000);
+        positions.Copied("rk2", 8, "server", 100_000, 100_000, PositionRow.ToPlex, 0, 100_000, applied: true);
+
+        Assert.Equal(1, led.Count());
+        Assert.Equal("rk2", Assert.Single(led.Page(0, 10)).RatingKey);
     }
 
     // --- a ledger that cannot be opened ---

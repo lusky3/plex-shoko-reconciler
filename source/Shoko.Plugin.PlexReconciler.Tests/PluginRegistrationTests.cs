@@ -76,6 +76,7 @@ public sealed class PluginRegistrationTests : IDisposable
         typeof(IPlexPositions),
         typeof(IPlexOAuthClient),
         typeof(LedgerStore),
+        typeof(PositionStore),
         typeof(PxarLedgerDropIn),
         typeof(ReportWriter),
         typeof(ReportReader),
