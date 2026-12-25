@@ -289,6 +289,7 @@ public sealed class ShokoPositionTests
         _users.Setup(u => u.GetUsers()).Throws(failure);
         _users.Setup(u => u.GetUserByID(It.IsAny<int>())).Throws(failure);
         _videos.Setup(v => v.GetVideoFilesByAbsolutePath("/a.mkv")).Throws(failure);
+        _videos.Setup(v => v.GetVideoByID(8)).Throws(failure);
 
         ShokoException[] all =
         [
@@ -297,6 +298,7 @@ public sealed class ShokoPositionTests
             Assert.Throws<ShokoException>(() => owner.Read(1)),
             await Assert.ThrowsAsync<ShokoException>(() => owner.SaveAsync(1, 720000)),
             Assert.Throws<ShokoException>(() => _positions.FileAtPath("/a.mkv")),
+            Assert.Throws<ShokoException>(() => _positions.GetFile(8)),
         ];
 
         Assert.All(all, ex =>
@@ -305,6 +307,40 @@ public sealed class ShokoPositionTests
             Assert.DoesNotContain("secret", ex.Message);
         });
         NothingWasSaved();
+    }
+
+    [Fact]
+    public void AFileIsGivenWithEachOfItsPaths()
+    {
+        var video = new Mock<IVideo>();
+        video.SetupGet(v => v.LocalID).Returns(7);
+        var places = new[] { "/a.mkv", "/copy/a.mkv" }.Select(path =>
+        {
+            var place = new Mock<IVideoFile>();
+            place.SetupGet(p => p.Path).Returns(path);
+            return place.Object;
+        }).ToList();
+        // Shoko throws for a place whose managed folder is gone.
+        var orphan = new Mock<IVideoFile>();
+        orphan.SetupGet(p => p.Path).Throws(new NullReferenceException());
+        video.SetupGet(v => v.Files).Returns([.. places, orphan.Object]);
+        _videos.Setup(v => v.GetVideoByID(7)).Returns(video.Object);
+
+        var file = _positions.GetFile(7)!;
+
+        Assert.Equal(7, file.VideoId);
+        Assert.Equal(["/a.mkv", "/copy/a.mkv"], file.AbsolutePaths);
+        Assert.Null(_positions.GetFile(99));
+    }
+
+    [Theory]
+    [InlineData(null, 2)] // the first admin
+    [InlineData(1, 1)]
+    public void OnlyTheOwnersUserIsTheOwner(int? configured, int expected)
+    {
+        _config.ShokoUserId = configured;
+
+        Assert.Equal([expected], new[] { 1, 2, 3 }.Where(_positions.IsOwner));
     }
 
     [Theory]

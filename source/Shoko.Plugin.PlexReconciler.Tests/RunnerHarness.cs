@@ -413,8 +413,16 @@ internal sealed class FakePositions(FakePlex plex, TimeProvider clock) : IPlexPo
         return Task.FromResult(plex.Items.Find(item => item.RatingKey == ratingKey));
     }
 
-    public Task<bool> HasPlayOfAsync(string ratingKey, long accountId, CancellationToken ct = default) =>
-        throw new NotSupportedException("a run has the whole history");
+    /// <summary>Whether the account's history has a play of the item. While <c>null</c>, asking fails the test.</summary>
+    public Func<string, long, bool>? HasPlay { get; set; }
+
+    public Task<bool> HasPlayOfAsync(string ratingKey, long accountId, CancellationToken ct = default)
+    {
+        Calls.Add(nameof(HasPlayOfAsync));
+        return HasPlay is { } answer
+            ? Task.FromResult(answer(ratingKey, accountId))
+            : throw new NotSupportedException("a run has the whole history");
+    }
 
     public Task<bool> IsPlayingAsync(string ratingKey, CancellationToken ct = default)
     {
@@ -491,6 +499,8 @@ internal sealed class FakePositions(FakePlex plex, TimeProvider clock) : IPlexPo
 
     private DateTimeOffset Now => clock.GetUtcNow();
 
+    public ShokoVideoEntry? GetFile(int videoId) => throw new NotSupportedException("a run reads every file at once");
+
     public int? FileAtPath(string shokoPath) => throw new NotSupportedException("a run matches through PathMatcher");
 }
 
@@ -500,7 +510,10 @@ internal sealed class RunnerHarness : IDisposable
 
     private readonly TempDirectory _tmp = new();
 
-    public RunnerHarness()
+    private readonly IShokoPositions _shokoPositions;
+
+    /// <param name="shokoPositions">Makes the Shoko side of the positions; <see cref="Positions"/> without it.</param>
+    public RunnerHarness(Func<FakeSettings, IShokoPositions>? shokoPositions = null)
     {
         Config = new PlexReconcilerConfig();
         Rules = new ReconcileRules
@@ -512,6 +525,7 @@ internal sealed class RunnerHarness : IDisposable
         ReportsPath = _tmp.File("reports");
         Settings = new FakeSettings(Config, Rules);
         Positions = new FakePositions(Plex, Clock);
+        _shokoPositions = shokoPositions?.Invoke(Settings) ?? Positions;
         Open();
     }
 
@@ -536,14 +550,26 @@ internal sealed class RunnerHarness : IDisposable
     public LedgerStore Ledger { get; private set; }
     public PositionStore PositionStore { get; private set; }
     public PositionSync PositionSync { get; private set; }
+
+    /// <summary>The changes of Shoko's positions the plugin saw. A restart loses them.</summary>
+    public SeenShokoPositions Seen { get; private set; }
     public ReconcileRunner Runner { get; private set; }
 
-    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(Ledger), nameof(PositionStore), nameof(PositionSync), nameof(Runner))]
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(Ledger), nameof(PositionStore), nameof(PositionSync), nameof(Seen), nameof(Runner))]
     private void Open()
     {
         Ledger = new LedgerStore(LedgerPath);
         PositionStore = new PositionStore(Ledger, Clock);
-        PositionSync = new PositionSync(Positions, Positions, PositionStore, Clock, PositionLog);
+        Seen = new SeenShokoPositions();
+        PositionSync = new PositionSync(
+            Positions,
+            _shokoPositions,
+            PositionStore,
+            new PositionLookup(Plex, Positions, _shokoPositions, Clock),
+            Seen,
+            Settings,
+            Clock,
+            PositionLog);
         Runner = new ReconcileRunner(
             Plex,
             Shoko,

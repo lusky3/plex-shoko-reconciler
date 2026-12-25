@@ -76,6 +76,11 @@ public sealed class PositionRunTests : IDisposable
     /// <summary>What a run hands to the position sync, with the changes the plugin saw in Shoko.</summary>
     private async Task<List<Outcome>> Sync(DateTimeOffset? shokoChanged = null, int budget = 500, CancellationToken? stop = null)
     {
+        foreach (var (file, position) in shokoChanged is null ? [] : Positions.Shoko)
+        {
+            _h.Seen.Observe(1, file, position.PositionMs + Ms(10), Now.AddDays(-1), own: false);
+            _h.Seen.Observe(1, file, position.PositionMs, shokoChanged!.Value, own: false);
+        }
         var outcomes = new List<Outcome>();
         await _h.PositionSync.RunAsync(
             new PositionRun(
@@ -83,13 +88,11 @@ public sealed class PositionRunTests : IDisposable
                 new HashSet<string>(),
                 new HashSet<string>(),
                 new PathMatcher(_h.Shoko.Files.Values, _h.Rules.PathMap),
-                _h.Rules.PathMap,
-                Server,
+                new PlexListing(ListingSource.Of(Server, _h.Rules), _h.Plex.Items),
                 Apply: true,
                 budget,
                 () => _h.Config.PlexUrl != Server,
-                _ => false,
-                (_, _) => shokoChanged),
+                _ => false),
             outcomes,
             stop ?? TestContext.Current.CancellationToken);
         return outcomes;
@@ -1302,6 +1305,23 @@ public sealed class PositionRunTests : IDisposable
         var row = Assert.Single(PositionRows(await _h.Run()));
 
         Assert.Equal(("position_conflict", "Plex 0:10:00, Shoko 256204778:48:05"), (row.Reason, row.Detail));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunKnowsTheChangesThePluginSawInShoko(bool seen)
+    {
+        Add(1, plex: 5, shoko: 10, viewed: 3, updated: 1);
+        if (seen)
+        {
+            _h.Seen.Observe(1, 1, Ms(8), Now.AddHours(-2), own: false);
+            _h.Seen.Observe(1, 1, Ms(10), Now.AddHours(-1), own: false);
+        }
+
+        await _h.Run();
+
+        Assert.Equal(seen ? [("rk1", Ms(10))] : [], Positions.PlexWrites);
     }
 
     [Fact]

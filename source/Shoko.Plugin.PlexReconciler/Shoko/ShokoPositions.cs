@@ -36,6 +36,9 @@ public sealed class ShokoPositions(
     /// </summary>
     public bool IsWriting(int videoId, int shokoUserId) => _writing.Contains((videoId, shokoUserId));
 
+    /// <summary>Whether this is the user the Plex owner syncs with now.</summary>
+    public bool IsOwner(int shokoUserId) => shokoUserId == ShokoWatchWriter.OwnerId(users, settings);
+
     public IOwnerPositions ForOwner() =>
         new Owner(this, Guard("looking up the Shoko user", () => ShokoWatchWriter.ResolveUser(users, settings).LocalID));
 
@@ -86,6 +89,11 @@ public sealed class ShokoPositions(
         }
     }
 
+    public ShokoVideoEntry? GetFile(int videoId) => Guard("looking up the file", () =>
+        videos.GetVideoByID(videoId) is { } video
+            ? new ShokoVideoEntry(video.LocalID, null, EquatableArray<int>.Empty, false, ShokoSnapshotReader.PathsOf(video))
+            : null);
+
     public int? FileAtPath(string shokoPath) => Guard("looking up the file", () =>
     {
         var ids = videos.GetVideoFilesByAbsolutePath(shokoPath).Select(file => file.VideoID).Distinct().ToList();
@@ -100,7 +108,7 @@ public sealed class ShokoPositions(
 
     private IUser OwnerUser(int id) => users.GetUserByID(id) ?? throw new ShokoException($"Shoko user {id} not found");
 
-    private ShokoPosition ToPosition(IVideoUserData? data) => data is null
+    internal ShokoPosition ToPosition(IVideoUserData? data) => data is null
         ? new ShokoPosition(0, null, false, false)
         : new ShokoPosition(
             (long)Math.Round(data.ProgressPosition.TotalMilliseconds),

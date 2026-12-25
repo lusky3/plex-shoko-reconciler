@@ -24,6 +24,16 @@ public sealed class PositionQueue(TimeProvider clock)
     /// <summary>Completed and replaced by every accepted request, so that a waiting consumer looks again.</summary>
     private TaskCompletionSource _added = NewSignal();
 
+    /// <summary>When the first waiting request is due; <c>null</c> when none waits (test seam).</summary>
+    internal DateTimeOffset? NextDueAt
+    {
+        get
+        {
+            lock (_gate)
+                return _pending.MinBy(p => p.DueAt)?.DueAt;
+        }
+    }
+
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>

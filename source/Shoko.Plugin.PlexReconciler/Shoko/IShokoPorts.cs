@@ -77,6 +77,9 @@ public interface IShokoPositions
     /// <inheritdoc cref="IOwnerPositions.SaveAsync"/>
     Task<ShokoPosition> SaveAsync(int videoId, long positionMs, int shokoUserId);
 
+    /// <summary>The file's id and paths; the other fields are left empty. <c>null</c> when Shoko does not have it.</summary>
+    ShokoVideoEntry? GetFile(int videoId);
+
     /// <summary>The id of the video at this path; <c>null</c> when there is none or more than one.</summary>
     int? FileAtPath(string shokoPath);
 }

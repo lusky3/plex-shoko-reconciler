@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Extensions.Logging;
+using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Shoko;
@@ -7,16 +8,16 @@ using Shoko.Plugin.PlexReconciler.Storage;
 
 namespace Shoko.Plugin.PlexReconciler.Runtime;
 
-/// <summary>What a run hands on for the owner's resume positions.</summary>
+/// <summary>What a run hands on for the owner's resume positions. A request for one item makes its own.</summary>
 /// <param name="Played">The items the owner has a play of in Plex's history, by rating key.</param>
 /// <param name="HeldKeys">The items the same run marks or writes a watch for, or plans to. Their positions wait.</param>
-/// <param name="Server">The Plex address the items were read from; what is stored belongs to it.</param>
+/// <param name="Listing">The items by file, with the Plex address they were read from; what is stored belongs to it.</param>
 /// <param name="Budget">How many writes the run may still make.</param>
-/// <param name="PlexServerChanged">Whether the settings now name another Plex server or token.</param>
-/// <param name="Unconfirmed">Whether nothing is written for an action until a movie library is confirmed.</param>
-/// <param name="ShokoChangedAt">
-/// When the plugin saw the file's position in Shoko change to the given one. Without it, Shoko is never certainly newer.
+/// <param name="PlexServerChanged">
+/// Whether the settings now name another Plex server or token. For one item also whether anything else changed that its
+/// pair of item and file was found with.
 /// </param>
+/// <param name="Unconfirmed">Whether nothing is written for an action until a movie library is confirmed.</param>
 /// <param name="EveryLibraryRead">
 /// Whether every selected library was read, so that an item not among <paramref name="Items"/> is gone from
 /// the selected libraries.
@@ -26,20 +27,19 @@ public sealed record PositionRun(
     IReadOnlySet<string> Played,
     IReadOnlySet<string> HeldKeys,
     PathMatcher Matcher,
-    IReadOnlyList<PathMapEntry> PathMap,
-    string Server,
+    PlexListing Listing,
     bool Apply,
     int Budget,
     Func<bool> PlexServerChanged,
     Func<ReconcileAction, bool> Unconfirmed,
-    Func<int, long, DateTimeOffset?>? ShokoChangedAt = null,
     bool EveryLibraryRead = false);
 
 /// <summary>
 /// Copies the owner's resume positions between Plex and Shoko (<c>specs/resume-position.md</c>).
 /// For each of the <see cref="PositionCandidates"/>, <see cref="PositionDecider"/> says which side wins,
 /// <see cref="PositionWriter"/> copies it, and <see cref="PositionMemory"/> stores what the next decision needs.
-/// An apply run also closes the conflicts of items that are no candidates any more (U-4).
+/// An apply run also closes the conflicts of items that are no candidates any more (U-4). A request for one item takes the
+/// same steps for that item alone.
 /// <para>
 /// A position that wins and is not copied, for whatever reason, must not lose to the other side's old one later. So the
 /// losing side's position is stored and the winner's stays as it was stored (W-5): the winner is then the side that
@@ -54,16 +54,78 @@ public sealed record PositionRun(
 /// </para>
 /// </summary>
 public sealed class PositionSync(
-    IPlexPositions plex, IShokoPositions shoko, PositionStore store, TimeProvider time, ILogger<PositionSync> logger)
+    IPlexPositions plex,
+    IShokoPositions shoko,
+    PositionStore store,
+    PositionLookup lookup,
+    SeenShokoPositions seen,
+    IReconcileSettings settings,
+    TimeProvider time,
+    ILogger<PositionSync> logger)
 {
     /// <summary>Adds each outcome to <paramref name="outcomes"/> as it is decided, so a failure keeps the earlier ones.</summary>
     public async Task RunAsync(PositionRun run, List<Outcome> outcomes, CancellationToken stop)
     {
+        lookup.Keep(run.Listing);
         if (stop.IsCancellationRequested)
             return;
         // Looked up once: what this run reads, writes and stores is this user's, whatever the settings say later.
         if (AskShoko(shoko.ForOwner, logger, outcomes, stop) is { } owner)
-            await new Pass(plex, owner, store, time, logger, run, outcomes, stop).RunAsync().ConfigureAwait(false);
+            await new Pass(plex, owner, store, seen, time, logger, run, outcomes, stop).RunAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Compares and copies the owner's position in the one Shoko file the request names, without a run (T-4). The rules
+    /// are a run's, except that what a run would mark or write for the item is not known here.
+    /// </summary>
+    /// <returns>What a run would list for it; <c>null</c> when there is nothing to list or the item is left alone.</returns>
+    /// <exception cref="PlexException">Plex could not be read; nothing was copied.</exception>
+    /// <exception cref="ShokoException">Shoko could not be read; nothing was copied.</exception>
+    public async Task<Outcome?> SyncOneAsync(PositionRequest request, CancellationToken stop)
+    {
+        if (request is not { User: null, FileId: { } fileId })
+            return null;
+        var config = settings.Current;
+        var rules = settings.Rules;
+        if (!config.SyncResumePositions || ReconcileWorker.MissingSettings(config, rules).Count > 0)
+            return null;
+        // Taken now: the settings objects may be the live ones, which a save changes in place.
+        var token = config.PlexToken;
+        var source = ListingSource.Of(config.PlexUrl, rules);
+        var budget = Math.Min(config.MaxWrites, 1);
+
+        if (await lookup.FindAsync(fileId, source, rules, SettingsChanged, stop).ConfigureAwait(false) is not var (item, file, path))
+            return null;
+        if (item.ViewCount > 0 || await plex.HasPlayOfAsync(item.RatingKey, PlexClient.OwnerAccountId, stop).ConfigureAwait(false))
+            return null;
+        // Else the item may be another server's, or not the file's under the new path map.
+        if (SettingsChanged())
+            return null;
+
+        var none = new HashSet<string>();
+        var run = new PositionRun(
+            [item], none, none, new PathMatcher([file], source.PathMap), new PlexListing(source, [item]),
+            Apply: true, budget, SettingsChanged, _ => false);
+        var outcomes = new List<Outcome>();
+        await new Pass(plex, shoko.ForOwner(), store, seen, time, logger, run, outcomes, stop).RunOneAsync(item, file, path).ConfigureAwait(false);
+        return outcomes.SingleOrDefault();
+
+        // Settings that can't be read count as changed, as in a run.
+        bool SettingsChanged()
+        {
+            try
+            {
+                var now = settings.Current;
+                return !now.SyncResumePositions
+                    || !string.Equals(now.PlexToken, token, StringComparison.Ordinal)
+                    || ListingSource.Of(now.PlexUrl, settings.Rules) != source;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning("The plugin settings could not be read again ({Error}); they count as changed", PositionErrors.TextOf(ex));
+                return true;
+            }
+        }
     }
 
     /// <summary>What Shoko answers; <c>null</c> when it fails, which is listed, or when the run is stopped.</summary>
@@ -103,6 +165,7 @@ public sealed class PositionSync(
             IPlexPositions plex,
             IOwnerPositions shoko,
             PositionStore store,
+            SeenShokoPositions seen,
             TimeProvider time,
             ILogger logger,
             PositionRun run,
@@ -110,8 +173,8 @@ public sealed class PositionSync(
             CancellationToken stop)
         {
             (_shoko, _store, _logger, _run, _outcomes, _stop) = (shoko, store, logger, run, outcomes, stop);
-            _scope = new PositionScope(run.Server, shoko.UserId);
-            _decider = new PositionDecider(plex, logger, run, stop);
+            _scope = new PositionScope(run.Listing.Source.Server, shoko.UserId);
+            _decider = new PositionDecider(plex, logger, (fileId, positionMs) => seen.ChangedAt(shoko.UserId, fileId, positionMs), stop);
             _writer = new PositionWriter(plex, shoko, time, logger, run, _decider, stop);
             _memory = new PositionMemory(store, _scope, run, _decider);
         }
@@ -133,12 +196,26 @@ public sealed class PositionSync(
                     candidate.Path,
                     positions.GetValueOrDefault(candidate.File.VideoId) ?? new ShokoPosition(0, null, false, false),
                     rows.GetValueOrDefault(candidate.Item.RatingKey)?.StoredFor(candidate.File.VideoId)))
-                .Where(pair => !pair.Shoko.Watched && !pair.Shoko.OwnTimeline)
+                .Where(TakesPart)
                 .ToList();
             CloseSettled(conflicts, eligible);
             foreach (var pair in eligible.Where(pair => !Waits(pair.Item)))
                 await HandleAsync(pair).ConfigureAwait(false);
         }
+
+        /// <summary>The same for one item that nobody has played, without the others and their conflicts.</summary>
+        public async Task RunOneAsync(PlexItem item, ShokoVideoEntry file, string path)
+        {
+            if (Waits(item))
+                return;
+            var pair = new PositionPair(
+                item, file, path, _shoko.Read(file.VideoId), _store.Get(item.RatingKey, _scope)?.StoredFor(file.VideoId));
+            if (TakesPart(pair))
+                await HandleAsync(pair).ConfigureAwait(false);
+        }
+
+        /// <summary>Whether Shoko's side may be compared: not watched, and on the file's own timeline (I-2, I-3).</summary>
+        private static bool TakesPart(PositionPair pair) => !pair.Shoko.Watched && !pair.Shoko.OwnTimeline;
 
         /// <summary>
         /// Whether the item is left for a later run: this one writes a mark or watch for it, or Plex's position could not

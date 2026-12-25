@@ -5,7 +5,11 @@ using Shoko.Plugin.PlexReconciler.Plex;
 namespace Shoko.Plugin.PlexReconciler.Runtime;
 
 /// <summary>Asks <see cref="PositionPlanner"/> about the pairs of one run, with the server's played threshold.</summary>
-internal sealed class PositionDecider(IPlexPositions plex, ILogger logger, PositionRun run, CancellationToken stop)
+/// <param name="shokoChangedAt">
+/// When the plugin saw the position of the owner's file change to the given one; null when it did not.
+/// </param>
+internal sealed class PositionDecider(
+    IPlexPositions plex, ILogger logger, Func<int, long, DateTimeOffset?> shokoChangedAt, CancellationToken stop)
 {
     private bool _thresholdAsked;
     private int? _threshold;
@@ -20,7 +24,7 @@ internal sealed class PositionDecider(IPlexPositions plex, ILogger logger, Posit
 
         PositionVerdict Decide(int? threshold) => PositionPlanner.Decide(
             new PlexSide(pair.PlexMs, pair.Item.DurationMs, pair.Item.LastViewedAt),
-            new ShokoSide(pair.ShokoMs, pair.Shoko.LastUpdatedAt, run.ShokoChangedAt?.Invoke(pair.FileId, pair.ShokoMs)),
+            new ShokoSide(pair.ShokoMs, pair.Shoko.LastUpdatedAt, shokoChangedAt(pair.FileId, pair.ShokoMs)),
             pair.Stored,
             threshold);
     }

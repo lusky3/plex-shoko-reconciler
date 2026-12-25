@@ -90,7 +90,7 @@ public sealed class ShokoSnapshotReader(
             AniDbFileId(release),
             new EquatableArray<int>(episodeIds),
             video.IsManuallyLinked,
-            new EquatableArray<string>(video.Files.Select(TryGetPath).OfType<string>()),
+            PathsOf(video),
             video.ImportedAt is { } imported ? ShokoTime.Utc(imported) : null,
             animeId == 0 ? null : animeId,
             ReleaseGroupName(release?.Group));
@@ -175,6 +175,9 @@ public sealed class ShokoSnapshotReader(
         }
         return false;
     }
+
+    /// <summary>The path of each place Shoko has the video at.</summary>
+    internal static EquatableArray<string> PathsOf(IVideo video) => new(video.Files.Select(TryGetPath).OfType<string>());
 
     private static string? TryGetPath(IVideoFile file)
     {
