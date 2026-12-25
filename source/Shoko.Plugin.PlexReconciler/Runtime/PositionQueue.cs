@@ -67,6 +67,8 @@ public sealed class PositionQueue(TimeProvider clock)
                         _pending.Remove(first);
                         return first;
                     }
+                    // A delay counts whole milliseconds, so what is left below one would be no delay and the loop would spin.
+                    wait = TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds));
                 }
                 added = _added.Task;
             }

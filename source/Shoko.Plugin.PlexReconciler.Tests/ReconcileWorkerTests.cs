@@ -297,8 +297,9 @@ public sealed class ReconcileWorkerTests : IDisposable
 
         release.SetResult();
         await work.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        // The run gives up the turn before its own task completes.
+        await run.WaitAsync(TimeSpan.FromSeconds(30), Ct);
 
-        Assert.True(run.IsCompletedSuccessfully);
         Assert.Null(Assert.Single(during));
     }
 
@@ -664,7 +665,7 @@ public sealed class ReconcileWorkerTests : IDisposable
     private static Exception NotReady() => new global::Shoko.Abstractions.Core.Exceptions.DatabaseNotReadyException("not ready");
 
     /// <summary>Wraps a FakeTimeProvider and reports each one-shot timer (a <c>Task.Delay</c>) as it is created.</summary>
-    private sealed class DelayRecordingTime(FakeTimeProvider inner) : TimeProvider
+    internal sealed class DelayRecordingTime(FakeTimeProvider inner) : TimeProvider
     {
         private readonly SemaphoreSlim _created = new(0);
         private readonly Queue<TimeSpan> _dues = new();

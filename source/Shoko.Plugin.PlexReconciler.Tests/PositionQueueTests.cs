@@ -116,6 +116,52 @@ public sealed class PositionQueueTests
     }
 
     [Fact]
+    public async Task AnEarlierRequestShortensTheWaitToItsOwnTime()
+    {
+        var clock = new ReconcileWorkerTests.DelayRecordingTime(_time);
+        var queue = new PositionQueue(clock);
+        queue.Add(Item("later", 60));
+        var next = queue.NextAsync(Ct);
+        Assert.Equal(TimeSpan.FromSeconds(60), await clock.NextDelayAsync());
+
+        queue.Add(Item("sooner", 10));
+        // Only once the new delay exists does advancing the clock count towards it.
+        Assert.Equal(TimeSpan.FromSeconds(10), await clock.NextDelayAsync());
+        for (var second = 1; second < 10; second++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            Assert.False(next.IsCompleted);
+        }
+        _time.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.Equal("sooner", (await Within(next)).RatingKey);
+    }
+
+    [Fact]
+    public async Task ARemainingWaitUnderAMillisecondDoesNotSpin()
+    {
+        _queue.Add(new PositionRequest("rk1", null, null, null, Start, Start + TimeSpan.FromMicroseconds(500)));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        // On its own thread, because a loop that spins never gives the call back.
+        var call = Task.Factory.StartNew(
+            () => _queue.NextAsync(stop.Token), stop.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            var next = await call.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+            Assert.False(next.IsCompleted);
+
+            _time.Advance(TimeSpan.FromMilliseconds(1));
+
+            Assert.Equal("rk1", (await Within(next)).RatingKey);
+        }
+        finally
+        {
+            // Ends the loop when it does spin.
+            await stop.CancelAsync();
+        }
+    }
+
+    [Fact]
     public async Task AFullQueueRefusesANewItemAndTakesAReplacement()
     {
         for (var i = 0; i < 200; i++)
