@@ -28,17 +28,17 @@ internal sealed class PositionWriter(
     private const int MaxUnsavedInARow = 2;
 
     /// <summary>
-    /// After this many items in a row that could not be read again, a run asks Plex nothing more: each request to a
-    /// server that hangs takes the whole timeout.
+    /// After this many items in a row for which Plex gave no answer when they were read again, a run asks it nothing
+    /// more: each request to a server that hangs takes the whole timeout.
     /// </summary>
-    private const int MaxFailedReadsInARow = 2;
+    private const int MaxUnansweredReadsInARow = 2;
 
     /// <summary>How long to wait before each look at whether Plex saved a position.</summary>
     private static readonly TimeSpan[] ReadBackDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4)];
 
     private int _budget = run.Budget;
     private int _unsavedInARow;
-    private int _failedReadsInARow;
+    private int _unansweredReadsInARow;
     private bool _serverChanged;
     private bool _sessionsUnreadable;
 
@@ -131,15 +131,16 @@ internal sealed class PositionWriter(
         try
         {
             item = await plex.GetItemAsync(pair.Key, stop).ConfigureAwait(false);
-            _failedReadsInARow = 0;
+            _unansweredReadsInARow = 0;
         }
         catch (Exception ex) when (!PositionErrors.IsStop(ex, stop))
         {
-            _failedReadsInARow++;
+            // An error answer comes quickly, so it is no sign of a server that hangs.
+            _unansweredReadsInARow = ex is PlexException { Kind: PlexFailureKind.NoAnswer } ? _unansweredReadsInARow + 1 : 0;
             if (PlexIsGivenUp)
             {
                 decider.StopAsking();
-                logger.LogWarning("Plex did not answer for {Count} items in a row; no further resume position is copied in this run", _failedReadsInARow);
+                logger.LogWarning("Plex did not answer for {Count} items in a row; no further resume position is copied in this run", _unansweredReadsInARow);
             }
             throw;
         }
@@ -149,7 +150,7 @@ internal sealed class PositionWriter(
             : pair with { Item = item, Shoko = position };
     }
 
-    public bool PlexIsGivenUp => _failedReadsInARow >= MaxFailedReadsInARow;
+    public bool PlexIsGivenUp => _unansweredReadsInARow >= MaxUnansweredReadsInARow;
 
     // Neither save gets the stop token: once started, a write completes and its result is stored.
     private async Task<CopyResult> SaveToShokoAsync(PositionPair pair)

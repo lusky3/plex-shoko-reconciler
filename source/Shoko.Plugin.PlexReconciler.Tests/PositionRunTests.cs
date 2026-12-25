@@ -37,6 +37,9 @@ public sealed class PositionRunTests : IDisposable
             Positions.Shoko[n] = new ShokoPosition(Ms(shoko), HoursAgo(updated), false, false);
     }
 
+    /// <summary>A read Plex gave no answer to, as a server that hangs fails.</summary>
+    private static PlexException NoAnswer() => new("item failed", kind: PlexFailureKind.NoAnswer);
+
     private static DateTimeOffset? HoursAgo(double? hours) => hours is { } h ? Now.AddHours(-h) : null;
 
     private static long Ms(double minutes) => (long)(minutes * Minute);
@@ -468,7 +471,7 @@ public sealed class PositionRunTests : IDisposable
         Add(3, plex: 14, shoko: 5, viewed: 1, updated: 2);
         Add(4, plex: 0, shoko: 10);
         Add(5, plex: 10, shoko: 8);
-        Positions.ThrowOnGetItem = new PlexException("item failed");
+        Positions.ThrowOnGetItem = NoAnswer();
 
         var rows = PositionRows(await _h.Run());
 
@@ -489,7 +492,7 @@ public sealed class PositionRunTests : IDisposable
         Add(1, plex: 10, shoko: 8);
         Add(2, plex: 10, shoko: 8);
         Add(3, plex: 0, shoko: 10);
-        Positions.ThrowOnGetItem = new PlexException("item failed");
+        Positions.ThrowOnGetItem = NoAnswer();
 
         var row = PositionRows(await _h.Run())[2];
 
@@ -504,9 +507,36 @@ public sealed class PositionRunTests : IDisposable
         for (var n = 1; n <= 4; n++)
             Add(n, plex: 10, shoko: 0);
         var reads = 0;
-        Positions.OnGetItem = () => Positions.ThrowOnGetItem = ++reads % 2 == 1 ? new PlexException("item failed") : null;
+        Positions.OnGetItem = () => Positions.ThrowOnGetItem = ++reads % 2 == 1 ? NoAnswer() : null;
 
         Assert.Equal(["failed", "applied", "failed", "applied"], PositionRows(await _h.Run()).Select(r => r.Status));
+    }
+
+    [Fact]
+    public async Task ItemReadsThatPlexAnswersWithAnErrorKeepTheRunAsking()
+    {
+        for (var n = 1; n <= 3; n++)
+            Add(n, plex: 10, shoko: 0);
+        Positions.ThrowOnGetItem = new PlexException("item failed", statusCode: 500);
+
+        Assert.All(PositionRows(await _h.Run()), r => Assert.Equal("failed", r.Status));
+        Assert.Equal(3, Positions.Calls.Count(call => call == nameof(IPlexPositions.GetItemAsync)));
+    }
+
+    [Fact]
+    public async Task AnErrorAnswerBetweenTwoUnansweredReadsStartsTheCountAgain()
+    {
+        for (var n = 1; n <= 4; n++)
+            Add(n, plex: 10, shoko: 0);
+        var reads = 0;
+        Positions.OnGetItem = () => Positions.ThrowOnGetItem = ++reads switch
+        {
+            1 or 3 => NoAnswer(),
+            2 => new PlexException("item failed", statusCode: 500),
+            _ => null,
+        };
+
+        Assert.Equal(["failed", "failed", "failed", "applied"], PositionRows(await _h.Run()).Select(r => r.Status));
     }
 
     [Fact]

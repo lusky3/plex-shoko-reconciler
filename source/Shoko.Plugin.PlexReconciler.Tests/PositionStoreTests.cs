@@ -271,21 +271,32 @@ public sealed class PositionStoreTests : IDisposable
         }
     }
 
+    // Threads of their own: a busy thread pool could start the read late, and a read that has not started looks
+    // like one that waits.
     [Fact]
-    public async Task APositionReadWaitsForALedgerWriteOnTheSharedConnection()
+    public void APositionReadWaitsForALedgerWriteOnTheSharedConnection()
     {
         using var ledger = new PausedLedger(_tmp.File("paused.sqlite"));
         var store = new PositionStore(ledger);
         var action = new ReconcileAction(ActionKind.MarkPlexPlayed, Rule.R1, "rk1", null, null, [], null, "r");
         var cancel = TestContext.Current.CancellationToken;
-        var write = Task.Run(() => ledger.Start("run", action), cancel);
+        var write = new Thread(() => ledger.Start("run", action));
+        write.Start();
         Assert.True(ledger.Writing.Wait(TimeSpan.FromSeconds(30), cancel));
 
-        var read = Task.Run(() => store.Get("rk1", Server), cancel);
-        var early = await Task.WhenAny(read, Task.Delay(TimeSpan.FromMilliseconds(300), cancel)) == read;
+        using var reading = new ManualResetEventSlim();
+        var read = new Thread(() =>
+        {
+            reading.Set();
+            store.Get("rk1", Server);
+        });
+        read.Start();
+        Assert.True(reading.Wait(TimeSpan.FromSeconds(30), cancel));
+        var early = read.Join(TimeSpan.FromMilliseconds(300));
         ledger.Resume.Set();
-        await Task.WhenAll(write, read);
 
+        Assert.True(write.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(read.Join(TimeSpan.FromSeconds(30)));
         Assert.False(early);
     }
 }
