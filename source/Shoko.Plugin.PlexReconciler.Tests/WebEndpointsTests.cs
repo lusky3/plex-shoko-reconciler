@@ -752,6 +752,8 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         var refused = await SendStop(account: 20, viewOffset: "600000");
 
         await AssertError(refused, HttpStatusCode.TooManyRequests, "queue_full");
+        // It is not the runs that wait.
+        Assert.Equal("too many requests are waiting; try again later", (await Json(refused)).GetProperty("error").GetString());
         Assert.NotNull(refused.Headers.RetryAfter);
         Assert.Equal([(LogLevel.Debug, "The resume position of Plex item 555 was not queued: too many others wait")], _loopLog.Entries);
         Assert.Equal(HttpStatusCode.Accepted, (await SendStop(ratingKey: "1000")).StatusCode);

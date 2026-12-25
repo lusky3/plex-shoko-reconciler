@@ -742,7 +742,7 @@ public static class PxarEndpoints
     private static IResult QueueFull(HttpContext ctx)
     {
         ctx.Response.Headers.RetryAfter = QueueFullRetrySeconds.ToString(CultureInfo.InvariantCulture);
-        return Error(StatusCodes.Status429TooManyRequests, "queue_full", "the run queue is full; try again later");
+        return Error(StatusCodes.Status429TooManyRequests, "queue_full", "too many requests are waiting; try again later");
     }
 
     /// <summary>

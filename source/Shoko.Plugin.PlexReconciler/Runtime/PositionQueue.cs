@@ -42,11 +42,11 @@ public sealed class PositionQueue(TimeProvider clock)
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
-    /// Queues a request. Of two for the same item or file and account the one that arrived later stays, whichever was added
-    /// last: a request that goes back into the queue is older than one that came meanwhile. For a file it gets the earlier
-    /// due time of both, so that a player that saves every few seconds can't put it off (T-3). For an item it keeps its
-    /// own, because Plex needs that time after its latest webhook (T-2). False when <see cref="MaxPending"/> others already
-    /// wait, or <see cref="MaxPendingItems"/> for a new item: nothing was queued.
+    /// Queues a request. It takes the place of a waiting one for the same item or file and account, whatever the times
+    /// say, because the clock can be set back. For a file it gets the earlier due time of both, so that a player that saves
+    /// every few seconds can't put it off (T-3). For an item it gets the later one, because Plex needs time after its latest
+    /// webhook and a held request must stay held (T-2). False when <see cref="MaxPending"/> others already wait, or
+    /// <see cref="MaxPendingItems"/> for a new item: nothing was queued.
     /// </summary>
     public bool Add(PositionRequest request)
     {
@@ -57,11 +57,8 @@ public sealed class PositionQueue(TimeProvider clock)
                 && p.User?.PlexAccountId == request.User?.PlexAccountId);
             if (i >= 0)
             {
-                var waiting = _pending[i];
-                var newer = request.ArrivedAt >= waiting.ArrivedAt ? request : waiting;
-                _pending[i] = request.FileId is null
-                    ? newer
-                    : newer with { DueAt = waiting.DueAt < request.DueAt ? waiting.DueAt : request.DueAt };
+                DateTimeOffset[] due = [_pending[i].DueAt, request.DueAt];
+                _pending[i] = request with { DueAt = request.FileId is null ? due.Max() : due.Min() };
             }
             else if (_pending.Count < MaxPending
                 && (request.RatingKey is null || _pending.Count(p => p.RatingKey is not null) < MaxPendingItems))

@@ -14,7 +14,11 @@ public sealed class PositionLoop(
     PositionQueue queue, ReconcileWorker worker, PositionSync positions, TimeProvider time, ILogger<PositionLoop> logger)
     : BackgroundService
 {
-    /// <summary>How long after an attempt for a file the next one may begin.</summary>
+    /// <summary>
+    /// How long after an attempt for a file the next one may begin, and after a write to Plex the owner's next request for
+    /// that item: Plex may answer the write with a stop, and each copy would then cause the next one while someone plays
+    /// in Shoko.
+    /// </summary>
     internal static readonly TimeSpan BetweenAttempts = TimeSpan.FromMinutes(1);
 
     /// <summary>
@@ -25,11 +29,16 @@ public sealed class PositionLoop(
     /// <summary>When the last attempt for each file began. Those that hold nothing back any more are removed.</summary>
     private readonly ConcurrentDictionary<int, DateTimeOffset> _attempts = new();
 
+    /// <summary>
+    /// When the last write to each Plex item began, by rating key. Those that hold nothing back any more are removed.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _plexWrites = new(StringComparer.Ordinal);
+
     /// <summary>Queues the owner's position in a Shoko file. Safe to call from any thread.</summary>
     public void Enqueue(int fileId)
     {
         var now = time.GetUtcNow();
-        Add(new PositionRequest(null, fileId, null, null, now, HeldUntil(fileId, now) ?? now));
+        Add(new PositionRequest(null, fileId, null, null, now, HeldUntil(_attempts, fileId, now) ?? now));
     }
 
     /// <summary>
@@ -41,7 +50,11 @@ public sealed class PositionLoop(
     public bool Enqueue(string ratingKey, SyncUser? user, long? positionMs)
     {
         var now = time.GetUtcNow();
-        return Add(new PositionRequest(ratingKey, null, user, positionMs, now, user is null ? now + AfterWebhook : now));
+        if (user is not null)
+            return Add(new PositionRequest(ratingKey, null, user, positionMs, now, now));
+        var due = now + AfterWebhook;
+        return Add(new PositionRequest(
+            ratingKey, null, null, positionMs, now, HeldUntil(_plexWrites, ratingKey, now) is { } held && held > due ? held : due));
     }
 
     private bool Add(PositionRequest request)
@@ -87,31 +100,43 @@ public sealed class PositionLoop(
     }
 
     /// <summary>
-    /// Runs with the run turn. A newer request for a file can have waited behind the same run as an older one, so when
-    /// its time has not come yet it goes back into the queue.
+    /// Runs with the run turn. What the request has to wait for can have happened while it waited itself, so when its time
+    /// has not come yet it goes back into the queue. A paired user's request waits for nothing: it writes to Shoko only.
     /// </summary>
     private async Task HandleAsync(PositionRequest request, CancellationToken stop)
     {
-        if (request.FileId is { } fileId)
+        var now = time.GetUtcNow();
+        var held = request.FileId is { } file ? HeldUntil(_attempts, file, now)
+            : request is { User: null, RatingKey: { } key } ? HeldUntil(_plexWrites, key, now)
+            : null;
+        if (held is { } due)
         {
-            var now = time.GetUtcNow();
-            if (HeldUntil(fileId, now) is { } due)
-            {
-                Add(request with { DueAt = due });
-                return;
-            }
-            foreach (var (file, _) in _attempts.Where(attempt => !Holds(attempt.Value, now)))
-                _attempts.TryRemove(file, out _);
-            _attempts[fileId] = now;
+            Add(request with { DueAt = due });
+            return;
         }
-        if (await positions.SyncOneAsync(request, stop).ConfigureAwait(false) is { } outcome)
+        RemoveExpired(_attempts, now);
+        RemoveExpired(_plexWrites, now);
+        if (request.FileId is { } fileId)
+            _attempts[fileId] = now;
+        if (await positions.SyncOneAsync(request, stop, WritingToPlex).ConfigureAwait(false) is { } outcome)
             logger.LogDebug("{Item}: {Reason}, {Status} ({Detail})", NameOf(request), outcome.Action.Reason, outcome.Status.Value(), outcome.Detail);
     }
 
-    /// <summary>When the next attempt for the file may begin; <c>null</c> when it may now.</summary>
-    private DateTimeOffset? HeldUntil(int fileId, DateTimeOffset now) =>
-        _attempts.TryGetValue(fileId, out var began) && Holds(began, now) ? began + BetweenAttempts : null;
+    /// <summary>The write counts for the file too, so that a save in Shoko does not make the next one come sooner.</summary>
+    private void WritingToPlex(string ratingKey, int fileId) => _plexWrites[ratingKey] = _attempts[fileId] = time.GetUtcNow();
 
-    /// <summary>An attempt in the future was made before the clock was set back, and holds nothing back.</summary>
+    private static void RemoveExpired<TKey>(ConcurrentDictionary<TKey, DateTimeOffset> times, DateTimeOffset now)
+        where TKey : notnull
+    {
+        foreach (var (key, _) in times.Where(entry => !Holds(entry.Value, now)))
+            times.TryRemove(key, out _);
+    }
+
+    /// <summary>Until when what began last for the key holds the next request back; <c>null</c> when it does not.</summary>
+    private static DateTimeOffset? HeldUntil<TKey>(ConcurrentDictionary<TKey, DateTimeOffset> times, TKey key, DateTimeOffset now)
+        where TKey : notnull =>
+        times.TryGetValue(key, out var began) && Holds(began, now) ? began + BetweenAttempts : null;
+
+    /// <summary>What began in the future did so before the clock was set back, and holds nothing back.</summary>
     private static bool Holds(DateTimeOffset began, DateTimeOffset now) => began <= now && now < began + BetweenAttempts;
 }

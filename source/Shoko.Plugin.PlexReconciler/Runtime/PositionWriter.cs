@@ -189,6 +189,8 @@ internal sealed class PositionWriter(
     private async Task<CopyResult> SaveToPlexAsync(PositionPair pair)
     {
         var failure = new CopyResult(Status.Failed, Reasons.PositionNotSaved);
+        // Before it, because Plex can send a webhook about the write before it has answered.
+        run.WritingToPlex?.Invoke(pair.Key, pair.FileId);
         try
         {
             await plex.SavePositionAsync(pair.Key, pair.ShokoMs, pair.Item.DurationMs, CancellationToken.None).ConfigureAwait(false);

@@ -46,21 +46,27 @@ public sealed class PositionQueueTests
         await AssertEmpty();
     }
 
-    // A paired user's request carries its position, and one that goes back into the queue is older than what came meanwhile.
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ARequeuedRequestDoesNotReplaceANewerOne(bool requeuedLast)
+    // The clock can be set back between two webhooks, so the times don't say which one is the newer.
+    [Fact]
+    public async Task TheLastRequestOfAnItemStaysWhateverItsTime()
     {
-        var older = Item("rk1", 0, Ann, 600_000);
-        var newer = Item("rk1", 5, Ann, 900_000) with { ArrivedAt = Start.AddSeconds(3) };
-        Assert.True(_queue.Add(requeuedLast ? newer : older));
-        Assert.True(_queue.Add(requeuedLast ? older : newer));
+        _queue.Add(Item("rk1", 0, Ann, 600_000));
+        _queue.Add(new PositionRequest("rk1", null, Ann, 900_000, Start.AddHours(-1), Start.AddHours(-1)));
 
-        Assert.Equal(Start.AddSeconds(5), _queue.NextDueAt);
-        _time.Advance(TimeSpan.FromSeconds(5));
-        Assert.Equal(newer, await Next());
+        Assert.Equal(900_000, (await Next()).PositionMs);
         await AssertEmpty();
+    }
+
+    // Plex needs that time after its latest webhook (T-2), and one that is held must stay so.
+    [Theory]
+    [InlineData(10, 30)]
+    [InlineData(30, 10)]
+    public void AnItemKeepsTheLaterDueTime(int first, int second)
+    {
+        _queue.Add(Item("rk1", first));
+        _queue.Add(Item("rk1", second));
+
+        Assert.Equal(Start.AddSeconds(30), _queue.NextDueAt);
     }
 
     // A player saves its position in Shoko every few seconds, which must not put the copy off (T-3).

@@ -19,6 +19,7 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// For one item: whether other settings changed so that it must not be written any more. A run goes on with those it
 /// started with.
 /// </param>
+/// <param name="WritingToPlex">For one item: called with its rating key and file id right before each write to Plex.</param>
 /// <param name="EveryLibraryRead">
 /// Whether every selected library was read, so that an item not among <paramref name="Items"/> is gone from
 /// the selected libraries.
@@ -34,6 +35,7 @@ public sealed record PositionRun(
     Func<bool> PlexServerChanged,
     Func<ReconcileAction, bool> Unconfirmed,
     Func<bool>? WriteForbidden = null,
+    Action<string, int>? WritingToPlex = null,
     bool EveryLibraryRead = false);
 
 /// <summary>
@@ -95,10 +97,11 @@ public sealed class PositionSync(
     /// comes with the request and goes to Shoko (B): Plex is read with the owner's token, so the item says nothing about
     /// them.
     /// </summary>
+    /// <param name="writingToPlex">Called with the rating key and the file id right before a write to Plex.</param>
     /// <returns>What a run would list for it; <c>null</c> when there is nothing to list or the item is left alone.</returns>
     /// <exception cref="PlexException">Plex could not be read; nothing was copied.</exception>
     /// <exception cref="ShokoException">Shoko could not be read; nothing was copied.</exception>
-    public async Task<Outcome?> SyncOneAsync(PositionRequest request, CancellationToken stop)
+    public async Task<Outcome?> SyncOneAsync(PositionRequest request, CancellationToken stop, Action<string, int>? writingToPlex = null)
     {
         // None is never written (I-4), so nothing has to be asked for it.
         if (request.User is not null && PositionPlanner.OrNone(request.PositionMs ?? 0) == 0)
@@ -136,7 +139,7 @@ public sealed class PositionSync(
         var none = new HashSet<string>();
         var run = new PositionRun(
             [item], none, none, new PathMatcher([file], source.PathMap), new PlexListing(source, [item]),
-            Apply: true, budget, ServerChanged, _ => false, SettingsChanged);
+            Apply: true, budget, ServerChanged, _ => false, SettingsChanged, writingToPlex);
         var outcomes = new List<Outcome>();
         await new Pass(plex, shoko.ForOwner(), store, seen, time, logger, run, outcomes, stop).RunOneAsync(item, file, path).ConfigureAwait(false);
         return outcomes.SingleOrDefault();

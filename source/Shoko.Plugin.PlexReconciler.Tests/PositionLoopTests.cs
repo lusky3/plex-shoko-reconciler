@@ -857,6 +857,120 @@ public sealed class PositionLoopTests : IDisposable
         Assert.Equal(new StoredPosition(Ms(10), Ms(10)), _h.PositionStore.Get("rk1", Scope)?.StoredFor(1));
     }
 
+    [Fact]
+    public async Task AStopForEachOfOurWritesDoesNotMakeThemMoreOften()
+    {
+        Add(1);
+        var writes = new List<DateTimeOffset>();
+        _h.Positions.OnSaved = () =>
+        {
+            writes.Add(_h.Clock.Now);
+            OwnerStops(1);
+        };
+        for (var second = 0; second <= 300; second += 5)
+        {
+            var at = Now.AddSeconds(second);
+            _h.Clock.Now = at > _h.Clock.Now ? at : _h.Clock.Now;
+            SaveMs(1, Ms(5) + (second * 1000));
+            while (_queue.NextDueAt <= _h.Clock.Now)
+                await Next();
+        }
+        while (_queue.NextDueAt is not null)
+            await Next();
+
+        Assert.InRange(writes.Count, 5, 7);
+        Assert.All(writes.Zip(writes.Skip(1)), pair => Assert.True(pair.Second - pair.First >= TimeSpan.FromMinutes(1)));
+        Assert.Equal(("rk1", Ms(10)), _h.Positions.PlexWrites[^1]);
+        Assert.Empty(_ownSaves);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARealStopSoonAfterOurWriteIsHeldUntilAMinuteAfterIt(bool alreadyWaiting)
+    {
+        Add(1);
+        if (alreadyWaiting)
+            OwnerStops(1);
+        Save(1, 10);
+        await Next();
+        Assert.Equal([("rk1", Ms(10))], _h.Positions.PlexWrites);
+
+        _h.Clock.Now = Now.AddSeconds(20);
+        Change(1, item => item with { ViewOffsetMs = Ms(15), LastViewedAt = _h.Clock.Now });
+        if (!alreadyWaiting)
+            OwnerStops(1);
+        else
+            await Next();
+        Assert.Equal(Now.AddMinutes(1), _queue.NextDueAt);
+        Assert.Empty(_ownSaves);
+
+        await Next();
+
+        Assert.Equal([(1, Ms(15))], _ownSaves);
+        Assert.Single(_h.Positions.PlexWrites);
+        Assert.Null(_queue.NextDueAt);
+    }
+
+    [Fact]
+    public async Task AWriteThatPlexDidNotSaveHoldsTheNextOneToo()
+    {
+        Add(1);
+        _h.Positions.ThrowOnPlexSave = new PlexException("timeline failed");
+        Save(1, 10);
+        await Next();
+
+        _h.Clock.Now = Now.AddSeconds(20);
+        OwnerStops(1);
+
+        Assert.Equal(Now.AddMinutes(1), _queue.NextDueAt);
+    }
+
+    // It is the same item, so the save of a player must not write to it again either.
+    [Fact]
+    public async Task ASaveSoonAfterAWriteForAStopIsHeldToo()
+    {
+        Add(1);
+        _data[1] = new Data(1, 1, TimeSpan.FromMinutes(10), Now.UtcDateTime);
+        OwnerStops(1);
+        await Next();
+        Assert.Equal([("rk1", Ms(10))], _h.Positions.PlexWrites);
+
+        _h.Clock.Now = Now.AddSeconds(30);
+        Save(1, 11);
+
+        Assert.Equal(Now.AddSeconds(70), _queue.NextDueAt);
+    }
+
+    [Theory]
+    [InlineData("copied to Shoko")]
+    [InlineData("nothing copied")]
+    [InlineData("clock set back")]
+    public async Task OnlyAWriteToPlexHoldsTheNextStop(string before)
+    {
+        Add(1, plex: before == "copied to Shoko" ? 10 : 0, viewed: 1);
+        if (before == "clock set back")
+        {
+            Save(1, 10);
+            await Next();
+            Assert.Single(_h.Positions.PlexWrites);
+            _h.Clock.Now = Now.AddDays(-1);
+        }
+        else
+        {
+            OwnerStops(1);
+            await Next();
+            Assert.Equal(before == "copied to Shoko" ? 1 : 0, _ownSaves.Count);
+        }
+        var now = _h.Clock.Now;
+
+        OwnerStops(1);
+
+        Assert.Equal(now.AddSeconds(10), _queue.NextDueAt);
+        await Next();
+        Assert.Null(_queue.NextDueAt);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -1078,6 +1192,37 @@ public sealed class PositionLoopTests : IDisposable
         await Next();
 
         AssertNothingCopied();
+    }
+
+    [Fact]
+    public async Task AWriteToPlexDoesNotHoldAPairedUser()
+    {
+        Add(1);
+        PairPartner();
+        Save(1, 10);
+        await Next();
+        Assert.Single(_h.Positions.PlexWrites);
+
+        PartnerStops(12);
+        Assert.Equal(_h.Clock.Now, _queue.NextDueAt);
+        await Next();
+
+        Assert.Equal([(1, Ms(12))], _partnerSaves);
+    }
+
+    [Fact]
+    public async Task TheStopIsCopiedWhenTheClockWasSetBackAfterThePause()
+    {
+        Add(1);
+        PairPartner();
+        PartnerStops(10);
+        _h.Clock.Now = Now.AddMinutes(-30);
+        PartnerStops(12);
+
+        await Next();
+
+        Assert.Equal([(1, Ms(12))], _partnerSaves);
+        Assert.Null(_queue.NextDueAt);
     }
 
     [Fact]
