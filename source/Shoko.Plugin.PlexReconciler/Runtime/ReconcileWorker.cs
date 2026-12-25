@@ -40,7 +40,10 @@ public sealed class ReconcileWorker(
     /// <summary>How many runs have found Shoko's database not ready; the start-up wait reads it to keep their status.</summary>
     private int _runWaits;
 
-    /// <summary>Held for the whole of <see cref="RunAndRecordAsync"/>, so the active-run fields describe one run.</summary>
+    /// <summary>
+    /// Held for the whole of <see cref="RunAndRecordAsync"/>, so the active-run fields describe one run, and by
+    /// <see cref="RunExclusiveAsync"/>.
+    /// </summary>
     private readonly SemaphoreSlim _runTurn = new(1, 1);
 
     private WorkerStatus _status = WorkerStatus.Initial;
@@ -373,6 +376,26 @@ public sealed class ReconcileWorker(
     /// </summary>
     public Task<RunResult> RunScopedAsync(IReadOnlySet<int> eids, string source, CancellationToken ct) =>
         RunAndRecordAsync(apply: true, new RunScope(Eids: eids), source, ct);
+
+    /// <summary>
+    /// Runs work that must not overlap a run: it waits for Shoko's start and the run turn as a run does, and holds the
+    /// turn until the work ends. It is not a run, so <see cref="Status"/> does not change, and the caller gets the
+    /// exceptions.
+    /// </summary>
+    public async Task RunExclusiveAsync(Func<CancellationToken, Task> work, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        await _startup.Value.WaitAsync(ct).ConfigureAwait(false);
+        await _runTurn.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await work(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _runTurn.Release();
+        }
+    }
 
     /// <param name="logNotReady">Whether a not-ready run logs here; the queue's retry loop logs its own line instead.</param>
     private async Task<RunResult> RunAndRecordCoreAsync(bool apply, RunScope scope, string? source, bool logNotReady, CancellationToken ct)

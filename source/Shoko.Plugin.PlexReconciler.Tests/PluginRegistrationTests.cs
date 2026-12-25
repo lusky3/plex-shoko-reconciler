@@ -7,8 +7,11 @@ using Shoko.Abstractions.Core.Services;
 using Shoko.Abstractions.Metadata.Anidb.Services;
 using Shoko.Abstractions.Plugin;
 using Shoko.Abstractions.Plugin.Enums;
+using Shoko.Abstractions.User;
+using Shoko.Abstractions.User.Enums;
 using Shoko.Abstractions.User.Events;
 using Shoko.Abstractions.User.Services;
+using Shoko.Abstractions.Video;
 using Shoko.Abstractions.Video.Services;
 using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Plex;
@@ -26,6 +29,7 @@ public sealed class PluginRegistrationTests : IDisposable
     private readonly PlexReconcilerConfig _config = new() { PlexUrl = "http://plex:32400", PlexToken = "plex-token" };
     private readonly ReconcileRules _rules = new() { PlexSections = [4] };
     private readonly Mock<IUserDataService> _userData = new();
+    private readonly Mock<IUserService> _users = new();
     private readonly Mock<ISystemService> _system = new();
     private readonly ServiceProvider _provider;
 
@@ -55,7 +59,7 @@ public sealed class PluginRegistrationTests : IDisposable
         services.AddSingleton(configuration.Object);
         services.AddSingleton(Mock.Of<IVideoService>());
         services.AddSingleton(Mock.Of<IMylistService>());
-        services.AddSingleton(Mock.Of<IUserService>());
+        services.AddSingleton(_users.Object);
         services.AddSingleton(_userData.Object);
         services.AddSingleton(_system.Object);
         Plugin.RegisterServices(services, paths.Object);
@@ -88,7 +92,13 @@ public sealed class PluginRegistrationTests : IDisposable
         typeof(ShokoPositions),
         typeof(IShokoGenericSync),
         typeof(ShokoGenericSync),
+        typeof(PositionLookup),
+        typeof(SeenShokoPositions),
+        typeof(PairedCopies),
+        typeof(PairedPositions),
         typeof(PositionSync),
+        typeof(PositionQueue),
+        typeof(PositionLoop),
         typeof(ReconcileRunner),
         typeof(ReconcileWorker),
         typeof(PlexLinkService),
@@ -122,8 +132,10 @@ public sealed class PluginRegistrationTests : IDisposable
     }
 
     [Fact]
-    public void TheHostedServiceIsTheWorkerTheRoutesUse() =>
-        Assert.Same(_provider.GetRequiredService<ReconcileWorker>(), Assert.Single(_provider.GetServices<IHostedService>()));
+    public void TheHostedServicesAreTheWorkerTheRoutesUseAndThePositionLoop() =>
+        Assert.Equal(
+            [_provider.GetRequiredService<ReconcileWorker>(), _provider.GetRequiredService<PositionLoop>()],
+            _provider.GetServices<IHostedService>());
 
     [Fact]
     public async Task TheWorkerWaitsOnShokosSystemService()
@@ -166,6 +178,129 @@ public sealed class PluginRegistrationTests : IDisposable
         new Plugin().Setup(_provider);
 
         _userData.VerifyAdd(u => u.VideoUserDataSaved += It.IsAny<EventHandler<VideoUserDataSavedEventArgs>>(), Times.Once());
+    }
+
+    // ---- a position saved in Shoko (specs/resume-position.md, T-3) ----------------------------------------------
+
+    /// <summary>What Shoko does inside its own save, once Setup has subscribed.</summary>
+    private void Raise(int user = 1, bool watched = false, Action<Mock<IVideoUserData>>? change = null)
+    {
+        var data = new Mock<IVideoUserData>();
+        data.SetupGet(d => d.IsWatched).Returns(watched);
+        data.SetupGet(d => d.ProgressPosition).Returns(TimeSpan.FromMinutes(10));
+        change?.Invoke(data);
+        var owner = new Mock<IUser>();
+        owner.SetupGet(u => u.LocalID).Returns(user);
+        var video = new Mock<IVideo>();
+        video.SetupGet(v => v.LocalID).Returns(7);
+        _userData.Raise(
+            u => u.VideoUserDataSaved += null,
+            new VideoUserDataSavedEventArgs(VideoUserDataSaveReason.PlaybackProgress, owner.Object, video.Object, data.Object, null!));
+    }
+
+    private void SetUpWithPositions()
+    {
+        _config.SyncResumePositions = true;
+        _config.ShokoUserId = 1;
+        new Plugin().Setup(_provider);
+    }
+
+    private bool PositionQueued => _provider.GetRequiredService<PositionQueue>().NextDueAt is not null;
+
+    private bool RunQueued => _provider.GetRequiredService<ReconcileWorker>().TryDequeue(out _);
+
+    [Fact]
+    public async Task ASaveOfTheOwnersPositionQueuesItsFile()
+    {
+        SetUpWithPositions();
+
+        Raise();
+
+        Assert.True(PositionQueued);
+        var request = await _provider.GetRequiredService<PositionQueue>().NextAsync(TestContext.Current.CancellationToken);
+        Assert.Equal((null, 7, null, null), (request.RatingKey, request.FileId, request.User, request.PositionMs));
+        Assert.False(RunQueued);
+        _userData.Verify(u => u.GetVideoUserData(It.IsAny<IVideo>(), It.IsAny<IUser>()), Times.Never());
+    }
+
+    [Fact]
+    public void WithTheSettingOffASaveQueuesNothing()
+    {
+        SetUpWithPositions();
+        _config.SyncResumePositions = false;
+
+        Raise();
+
+        Assert.False(PositionQueued);
+        // Not even remembered: the next save with the setting on is the first sight.
+        Assert.True(_provider.GetRequiredService<SeenShokoPositions>().Observe(1, 7, 600_000, DateTimeOffset.UtcNow, own: false));
+    }
+
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(null, 2)] // the first admin is the owner's
+    public void AnotherUsersSaveQueuesNothing(int? configured, int user)
+    {
+        SetUpWithPositions();
+        _config.ShokoUserId = configured;
+        var admin = new Mock<IUser>();
+        admin.SetupGet(u => u.LocalID).Returns(1);
+        admin.SetupGet(u => u.IsAdmin).Returns(true);
+        _users.Setup(u => u.GetUsers()).Returns([admin.Object]);
+
+        Raise(user);
+        Assert.False(PositionQueued);
+
+        Raise(1);
+        Assert.True(PositionQueued);
+    }
+
+    [Fact]
+    public void AWatchedSaveQueuesNoPosition()
+    {
+        SetUpWithPositions();
+        _config.EnableR1EventTrigger = true;
+
+        Raise(watched: true);
+
+        Assert.False(PositionQueued);
+        Assert.True(RunQueued);
+    }
+
+    [Fact]
+    public async Task TheEventOfOurOwnSaveQueuesNothing()
+    {
+        SetUpWithPositions();
+        var user = new Mock<IUser>();
+        user.SetupGet(u => u.LocalID).Returns(1);
+        _users.Setup(u => u.GetUserByID(1)).Returns(user.Object);
+        var video = new Mock<IVideo>();
+        video.SetupGet(v => v.LocalID).Returns(7);
+        Mock.Get(_provider.GetRequiredService<IVideoService>()).Setup(v => v.GetVideoByID(7)).Returns(video.Object);
+        _userData.Setup(u => u.SaveVideoUserData(
+                It.IsAny<IVideo>(), It.IsAny<IUser>(), It.IsAny<global::Shoko.Abstractions.User.Update.VideoUserDataUpdate>(), It.IsAny<VideoUserDataSaveReason>(), It.IsAny<bool>()))
+            .Returns(() =>
+            {
+                Raise();
+                return Task.FromResult(Mock.Of<IVideoUserData>());
+            });
+
+        await _provider.GetRequiredService<IShokoPositions>().ForOwner().SaveAsync(7, 600_000);
+
+        Assert.False(PositionQueued);
+    }
+
+    [Fact]
+    public void TheEventHandlerNeverThrowsIntoShokosSave()
+    {
+        SetUpWithPositions();
+        _config.EnableR1EventTrigger = true;
+
+        // The watched trigger does not look at the position, so it still gets its run.
+        Raise(watched: true, change: data => data.SetupGet(d => d.ProgressPosition).Throws(new InvalidOperationException("boom")));
+
+        Assert.False(PositionQueued);
+        Assert.True(RunQueued);
     }
 
     [Fact]

@@ -16,7 +16,7 @@ internal sealed record PositionPair(PlexItem Item, ShokoVideoEntry File, string 
     public long ShokoMs => Shoko.PositionMs;
 }
 
-/// <summary>Which items of a run may have their position copied.</summary>
+/// <summary>Which items may have their position copied.</summary>
 internal static class PositionCandidates
 {
     /// <summary>
@@ -25,20 +25,29 @@ internal static class PositionCandidates
     /// </summary>
     public static List<(PlexItem Item, ShokoVideoEntry File, string Path)> Of(PositionRun run)
     {
-        var index = new PlexFileIndex(run.Items, run.PathMap);
         var found = new List<(PlexItem, ShokoVideoEntry, string)>();
         foreach (var item in run.Items)
         {
             if (item.ViewCount > 0 || run.Played.Contains(item.RatingKey))
                 continue;
-            var matches = item.Paths.Select(run.Matcher.Lookup).ToList();
-            if (matches.FirstOrDefault() is Match { Path: { } path, File: var file }
-                && matches.TrueForAll(match => match is Match { Path: not null } other && other.File.VideoId == file.VideoId)
-                && file.AbsolutePaths.SelectMany(index.ItemsAt).All(user => user.RatingKey == item.RatingKey))
-            {
+            if (FileOf(item, run.Matcher.Lookup, run.Listing.Index) is var (file, path))
                 found.Add((item, file, path));
-            }
         }
         return found;
+    }
+
+    /// <summary>
+    /// The one Shoko file that all paths of the item are, and the first of them as Shoko spells it; <c>null</c> when
+    /// there is no such file or another item uses it too (I-1).
+    /// </summary>
+    /// <param name="lookup">What Shoko has at a Plex path.</param>
+    public static (ShokoVideoEntry File, string Path)? FileOf(PlexItem item, Func<string, PathLookup> lookup, PlexFileIndex index)
+    {
+        var matches = item.Paths.Select(lookup).ToList();
+        return matches.FirstOrDefault() is Match { Path: { } path, File: var file }
+            && matches.TrueForAll(match => match is Match { Path: not null } other && other.File.VideoId == file.VideoId)
+            && file.AbsolutePaths.SelectMany(index.ItemsAt).All(user => user.RatingKey == item.RatingKey)
+                ? (file, path)
+                : null;
     }
 }

@@ -111,6 +111,7 @@ public sealed class ReconcileRunner(
         var plexServerChanged = PlexServerChangedSince(plexUrl, config.PlexToken);
         var syncPositions = config.SyncResumePositions && scope is { RatingKeys: null, Eids: null, Rules: null, FileId: null };
         var rules = settings.Rules;
+        var listingSource = ListingSource.Of(plexUrl, rules);
         var runId = NewRunId(time.GetUtcNow());
         var written = ReadLedger(runId);
 
@@ -124,7 +125,7 @@ public sealed class ReconcileRunner(
             return SnapshotUnavailable(Meta(runId, apply, scope, SnapshotState.Unavailable, source), ex.Message);
         }
 
-        var plan = await PlanAsync(apply, rules, plexUrl, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
+        var plan = await PlanAsync(apply, rules, listingSource, snapshot, written, scope, plexServerChanged, ct).ConfigureAwait(false);
         var executor = new Executor(
             plex, snapshots, watches, genericSync, _resyncs, ledger, logger, runId, apply, WriteBudget(config, limit),
             snapshot.Index.FileState, ct, HoldBackReason(written), plan.Hold, plan.Order, plexServerChanged);
@@ -152,7 +153,7 @@ public sealed class ReconcileRunner(
             if (syncPositions && positions is not null)
             {
                 await positions.RunAsync(
-                    PositionsOf(plan, rules, plexUrl, apply, executor.Budget, plexServerChanged), outcomes, ct).ConfigureAwait(false);
+                    PositionsOf(plan, listingSource, apply, executor.Budget, plexServerChanged), outcomes, ct).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
@@ -177,15 +178,14 @@ public sealed class ReconcileRunner(
 
     /// <summary>What a run without a scope hands on for resume positions, once everything else is written.</summary>
     private static PositionRun PositionsOf(
-        RunPlan plan, ReconcileRules rules, string? plexUrl, bool apply, int budget, Func<bool> plexServerChanged) => new(
+        RunPlan plan, ListingSource source, bool apply, int budget, Func<bool> plexServerChanged) => new(
         plan.Reading.Items,
         plan.Reading.History.Where(plays => plays.Value.Count > 0).Select(plays => plays.Key).ToHashSet(StringComparer.Ordinal),
         plan.Listed.Where(a => a.Kind != ActionKind.Report)
             .SelectMany(a => a.RatingKey is { } key ? a.SourceRatingKeys.Append(key) : a.SourceRatingKeys)
             .ToHashSet(StringComparer.Ordinal),
         plan.Matcher,
-        rules.PathMap,
-        plexUrl ?? "",
+        new PlexListing(source, plan.Reading.Items),
         apply,
         budget,
         plexServerChanged,
@@ -304,15 +304,15 @@ public sealed class ReconcileRunner(
     /// read. The owner comes first, so a failure to read the owner's data ends the run before anything else is asked.
     /// </summary>
     /// <param name="apply">Whether the run writes. A dry run holds no film back.</param>
-    /// <param name="plexUrl">The Plex address the run started with.</param>
+    /// <param name="source">The Plex address, libraries and path map the run started with.</param>
     /// <exception cref="PlexException">The owner's data could not be read, or the Plex server changed during the reads.</exception>
     private async Task<RunPlan> PlanAsync(
-        bool apply, ReconcileRules rules, string? plexUrl, ShokoSnapshot snapshot, LedgerState written, RunScope scope,
+        bool apply, ReconcileRules rules, ListingSource source, ShokoSnapshot snapshot, LedgerState written, RunScope scope,
         Func<bool> plexServerChanged, CancellationToken ct)
     {
-        var reading = await FetchPlexAsync(rules, plexUrl, plexServerChanged, ct).ConfigureAwait(false);
+        var reading = await FetchPlexAsync(rules, source, plexServerChanged, ct).ConfigureAwait(false);
         var (items, history) = (reading.Items, reading.History);
-        var matcher = new PathMatcher(snapshot.Files, rules.PathMap);
+        var matcher = new PathMatcher(snapshot.Files, source.PathMap);
         var planned = ReconcilePlanner.Plan(
             items,
             history,
@@ -485,7 +485,7 @@ public sealed class ReconcileRunner(
     /// confirmed is read like any other, but its films are held back; that is not logged, because it would repeat on
     /// every poll.
     /// </summary>
-    private async Task<LibraryReading> FetchPlexAsync(ReconcileRules rules, string? plexUrl, Func<bool> plexServerChanged, CancellationToken ct)
+    private async Task<LibraryReading> FetchPlexAsync(ReconcileRules rules, ListingSource source, Func<bool> plexServerChanged, CancellationToken ct)
     {
         var listed = await plex.GetSectionsAsync(ct).ConfigureAwait(false);
         StopIfPlexServerChanged(plexServerChanged);
@@ -494,8 +494,7 @@ public sealed class ReconcileRunner(
         var read = new List<PlexSection>();
         var notes = new List<LibraryNote>();
         var heldKeys = new HashSet<string>(StringComparer.Ordinal);
-        // A file edited by hand can name a library twice.
-        foreach (var id in rules.PlexSections.Distinct())
+        foreach (var id in source.Sections)
         {
             var section = listed.FirstOrDefault(s => s.Key == id);
             if (section is null || !PlexSectionTypes.CanBeSynced(section.Type))
@@ -510,7 +509,7 @@ public sealed class ReconcileRunner(
                 ? await plex.ListFilmsAsync(id, ct).ConfigureAwait(false)
                 : await plex.ListEpisodesAsync(id, ct).ConfigureAwait(false);
             items.AddRange(found);
-            if (isMovie && !rules.Confirms(id, plexUrl))
+            if (isMovie && !rules.Confirms(id, source.Server))
             {
                 heldKeys.UnionWith(found.Select(film => film.RatingKey));
                 notes.Add(new LibraryNote(id, section.Title, Reasons.LibraryNotConfirmed));

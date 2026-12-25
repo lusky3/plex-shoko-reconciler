@@ -32,8 +32,11 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     private readonly ReconcileRunner _runner;
     private readonly ReconcileWorker _worker;
     private readonly FakeSettings _settings;
+    private readonly PositionQueue _positions;
+    private readonly PositionLoop _loop;
     private readonly Microsoft.AspNetCore.Builder.WebApplication _app;
     private readonly HttpClient _client;
+    private readonly CapturingLogger<PositionLoop> _loopLog = new();
 
     public WebEndpointsTests()
     {
@@ -49,6 +52,9 @@ public sealed class WebEndpointsTests : IAsyncDisposable
             NullLogger<ReconcileRunner>.Instance);
         _worker = new ReconcileWorker(_runner, _settings, NullLogger<ReconcileWorker>.Instance, _h.Plex);
 
+        _positions = new PositionQueue(_h.Clock);
+        _loop = new PositionLoop(_positions, _worker, _h.PositionSync, _h.Clock, _loopLog);
+
         _app = PxarTestHost.Start(
             services =>
             {
@@ -58,6 +64,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
                 services.AddSingleton(reports);
                 services.AddSingleton<ReportReader>();
                 services.AddSingleton(_worker);
+                services.AddSingleton(_loop);
             },
             app => app.MapPxarEndpoints());
         _client = _app.GetTestClient();
@@ -67,6 +74,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
     {
         _client.Dispose();
         await _app.DisposeAsync();
+        _loop.Dispose();
         _tmp.Dispose();
         _h.Dispose();
     }
@@ -605,6 +613,174 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         var response = await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: content);
 
         await AssertError(response, HttpStatusCode.BadRequest, "malformed_form");
+    }
+
+    // ---- pause and stop (specs/resume-position.md, T-2 and B) ----
+
+    private void SyncPositions()
+    {
+        (_config.SyncResumePositions, _config.PlexUrl, _config.PlexToken) = (true, "http://plex:32400", "plex-token");
+        PairPartner();
+    }
+
+    private Task<HttpResponseMessage> SendStop(
+        string ev = "media.stop", long? account = null, string? viewOffset = null, string section = "4", string ratingKey = "555") => Send(
+        HttpMethod.Post, $"/pxar/webhook/plex?token={Token}",
+        content: Form(
+            "{\"event\":\"" + ev + "\"," + (account is null ? "" : "\"Account\":{\"id\":" + account + ",\"title\":\"partner\"},")
+            + "\"Metadata\":{\"ratingKey\":\"" + ratingKey + "\",\"librarySectionID\":" + section
+            + (viewOffset is null ? "" : ",\"viewOffset\":" + viewOffset) + "}}"));
+
+    private async Task AssertIgnored(HttpResponseMessage response, string reason)
+    {
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var body = await Json(response);
+        Assert.False(body.GetProperty("queued").GetBoolean());
+        Assert.True(body.GetProperty("ignored").GetBoolean());
+        Assert.Equal(reason, body.GetProperty("reason").GetString());
+        Assert.Null(_positions.NextDueAt);
+        Assert.Null(Dequeued());
+    }
+
+    [Theory]
+    [InlineData("media.pause", 1L)]
+    [InlineData("media.stop", null)]
+    [InlineData("media.stop", 99L)] // not paired
+    public async Task AnOwnersPauseIsDueTenSecondsLater(string ev, long? account)
+    {
+        SyncPositions();
+
+        var response = await SendStop(ev, account, "600000");
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal("""{"queued":true}""", await response.Content.ReadAsStringAsync(Ct));
+        var now = _h.Clock.Now;
+        Assert.Equal(new PositionRequest("555", null, null, null, now, now.AddSeconds(10), _config.PlexUrl), await _positions.NextAsync(Ct));
+        Assert.Null(Dequeued());
+    }
+
+    [Theory]
+    [InlineData("media.pause", "600000")]
+    [InlineData("media.stop", "\"600000\"")]
+    public async Task APairedUsersPauseCarriesTheirPosition(string ev, string viewOffset)
+    {
+        SyncPositions();
+
+        var response = await SendStop(ev, 20, viewOffset);
+
+        Assert.True((await Json(response)).GetProperty("queued").GetBoolean());
+        var now = _h.Clock.Now;
+        Assert.Equal(new PositionRequest("555", null, new SyncUser(20, "partner", 2), 600_000, now, now, _config.PlexUrl), await _positions.NextAsync(Ct));
+        Assert.Null(Dequeued());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("-1")]
+    [InlineData("2147483648")]
+    [InlineData("99999999999999999999999")]
+    [InlineData("\"-1\"")]
+    [InlineData("600000.5")]
+    [InlineData("\"\\uD800\"")]
+    [InlineData("[600000]")]
+    [InlineData("null")]
+    public async Task ANegativeOrHugeOffsetIsNoPosition(string? viewOffset)
+    {
+        SyncPositions();
+
+        await AssertIgnored(await SendStop(account: 20, viewOffset: viewOffset), "no_position");
+        // The owner's position is read from Plex, so nothing is wrong with theirs.
+        Assert.True((await Json(await SendStop(account: 1, viewOffset: viewOffset))).GetProperty("queued").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("media.pause")]
+    [InlineData("media.stop")]
+    public async Task APauseWithTheSettingOffIsNoScrobble(string ev)
+    {
+        SyncPositions();
+        _config.SyncResumePositions = false;
+
+        await AssertIgnored(await SendStop(ev, 20, "600000"), "not_a_scrobble");
+        await AssertIgnored(
+            await Send(HttpMethod.Post, $"/pxar/webhook/plex?token={Token}", content: Form("{\"event\":\"" + ev + "\"}")), "not_a_scrobble");
+    }
+
+    [Theory]
+    [InlineData("libraries")]
+    [InlineData("address")]
+    [InlineData("token")]
+    public async Task APauseBeforePlexIsSetUpIsNotQueued(string missing)
+    {
+        SyncPositions();
+        switch (missing)
+        {
+            case "libraries": _rules.PlexSections = null!; break;
+            case "address": _config.PlexUrl = ""; break;
+            default: _config.PlexToken = ""; break;
+        }
+
+        await AssertIgnored(await SendStop(account: 20, viewOffset: "600000"), "not_configured");
+    }
+
+    [Theory]
+    [InlineData("9")]
+    [InlineData("null")]
+    public async Task APauseInAnotherLibraryIsIgnored(string section)
+    {
+        SyncPositions();
+
+        await AssertIgnored(await SendStop(account: 20, viewOffset: "600000", section: section), "other_library");
+    }
+
+    [Fact]
+    public async Task APauseWithoutARatingKeyIsRejected()
+    {
+        SyncPositions();
+
+        await AssertError(await SendStop(ratingKey: "/secret/path"), HttpStatusCode.BadRequest, "rating_key_missing");
+        Assert.Null(_positions.NextDueAt);
+    }
+
+    [Fact]
+    public async Task APauseAnswers429WhenTooManyWait()
+    {
+        SyncPositions();
+        for (var i = 0; i < PositionQueue.MaxPendingItems; i++)
+            Assert.Equal(HttpStatusCode.Accepted, (await SendStop(ratingKey: $"{1000 + i}")).StatusCode);
+
+        var refused = await SendStop(account: 20, viewOffset: "600000");
+
+        await AssertError(refused, HttpStatusCode.TooManyRequests, "queue_full");
+        // It is not the runs that wait.
+        Assert.Equal("too many requests are waiting; try again later", (await Json(refused)).GetProperty("error").GetString());
+        Assert.NotNull(refused.Headers.RetryAfter);
+        Assert.Equal([(LogLevel.Debug, "The resume position of Plex item 555 was not queued: too many others wait")], _loopLog.Entries);
+        Assert.Equal(HttpStatusCode.Accepted, (await SendStop(ratingKey: "1000")).StatusCode);
+    }
+
+    [Fact]
+    public async Task AScrobbleIsHandledAsBefore()
+    {
+        SyncPositions();
+
+        var response = await SendStop("media.scrobble", 20, "600000");
+
+        Assert.Equal("""{"queued":true,"coalesced":false}""", await response.Content.ReadAsStringAsync(Ct));
+        var queued = Dequeued()!;
+        Assert.Equal((RunSources.PlexWebhook, 20L), (queued.Source, queued.PlexAccountId));
+        Assert.Equal(["555"], queued.RatingKeys);
+        Assert.Null(_positions.NextDueAt);
+    }
+
+    [Fact]
+    public async Task APauseNeedsTheToken()
+    {
+        SyncPositions();
+        _config.WebhookToken = "another";
+
+        await AssertError(await SendStop(account: 20, viewOffset: "600000"), HttpStatusCode.Unauthorized, "unauthorized");
+        Assert.Null(_positions.NextDueAt);
     }
 
     // ---- Tautulli trigger ----

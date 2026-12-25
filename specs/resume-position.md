@@ -1,8 +1,8 @@
 # Resume position
 
-Status: approved on 2026-12-23. Full runs copy positions; the paired users (B) and the webhook and Shoko event
-triggers (T-2 to T-6) are not implemented yet. Changed on 2026-12-24 while
-planning, also approved: I-1, I-2, I-6, W-1, B-3, A-6, T-2 and T-4. Target: `0.1.0-rc.10`.
+Status: approved on 2026-12-23 and implemented. The live checks 4 to 6 at the end are still open. Changed on 2026-12-24
+while planning, also approved: I-1, I-2, I-6, W-1, B-3, A-6, T-2 and T-4. T-2 and T-3 got the limit
+after a write to Plex on 2026-12-25, after a review. Target: `0.1.0-rc.10`.
 
 ## Intent
 
@@ -103,8 +103,10 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
     Shoko's position if the plugin saw it. "Last updated" can be too late, which is safe. It is too early only when
     a position is saved with an older date of its own, as an import can do, and then only a change the plugin saw can
     tell.
-  - Shoko is newer only when the plugin itself saw the position change, through Shoko's save event, and that was later
-    than Plex's `lastViewedAt`. "Last updated" is not enough, because a new subtitle choice moves it too.
+  - Shoko is newer only when the plugin itself saw the position change, through Shoko's save event, and both that and
+    Shoko's "last updated" are later than Plex's `lastViewedAt`. "Last updated" alone is not enough, because a new
+    subtitle choice moves it too. The change the plugin saw is not enough either, because an import can save an old
+    position now, with its own old date.
   - The difference must be at least 2 minutes. A missing time means a conflict.
 - **W-3** What is stored changes after a successful write, when both sides agree, for W-1, for W-5 and for a conflict.
   For a conflict both sides are read again and decided on again, and if it is still a conflict, both positions are
@@ -127,11 +129,14 @@ back:
 - a side moves and goes back to none between two looks, or both sides move between two looks and one goes back to none;
 - a conflict is seen but can't be stored, because the run is stopped, the Plex server changes, a side can't be read
   again or moved again at that moment, and one side goes back to none before the next run;
+- someone stops in Plex within about a second of a copy from Shoko, and Plex has not saved that stop yet when both sides
+  are read again, so the copy overwrites it;
 - the clocks of the Plex and the Shoko machine differ by more than 2 minutes, so W-2 compares wrong times;
 - the Plex address in the settings is written differently, which counts as another server (W-4), and one side had gone
   back to none before that.
 
-A file that a second Plex item uses in a library that could not be read is not recognised as shared (I-1) in that run.
+A file that a second Plex item uses in a library that could not be read is not recognised as shared (I-1) in that run,
+and by the light path until the libraries are listed again.
 
 ### Paired users (B)
 
@@ -168,15 +173,24 @@ A file that a second Plex item uses in a library that could not be read is not r
 - **T-1** Every full run copies the owner's positions and lists them in its report. When the MyList can't be read the run
   ends before that, as today.
 - **T-2** The webhook accepts `media.pause` and `media.stop` while the feature is on. One from the owner is handled 10
-  seconds later, because Plex can send a webhook before it has saved what the webhook is about.
+  seconds later, because Plex can send a webhook before it has saved what the webhook is about. A newer pause or stop of
+  the same item starts the 10 seconds again.
+  Outside runs the plugin writes to one Plex item at most once a minute. Plex may answer the plugin's own write with
+  a stop, and while someone plays in a Shoko player each copy would then cause the next one 10 seconds later. So after
+  such a write the owner's next pause or stop of that item is handled a minute after the write began at the earliest.
+  It is held and not dropped, because it can be a real one.
 - **T-3** A position saved in Shoko by something else is copied too, at most once per minute per file. The plugin's own
-  saves don't count.
+  saves don't count. The limit of T-2 applies here too.
 - **T-4** T-2 and T-3 don't start a run. They use a light path that reads only the one Plex item with its history and the
   one Shoko file, needs no MyList, publishes no report, and can only copy a position. It never writes a watch date or
   marks anything played. It never overlaps a run: requests wait, and for one item and user the newest replaces an older one.
+  A waiting webhook is dropped when the Plex address changes, because its item belongs to the old server (W-4).
 - **T-5** To find the Plex item of a Shoko file, the light path uses the item list of the latest read of the libraries.
-  When a file isn't in it, the libraries are listed again, at most once an hour.
-- **T-6** The write cap counts per run. The light path writes at most one position per request.
+  The libraries are listed again, at most once an hour, when the file isn't in it, when its item is gone from Plex or has
+  other paths, or when the Plex server, the selected libraries or the path map have changed since. Until then nothing is
+  copied for the item. A file that several items of the list use does not make it list again.
+- **T-6** The write cap counts per run. The light path writes at most one position per request, and none when "Max
+  writes per run" is 0.
 
 ### Settings, pages and storage (U)
 
@@ -184,7 +198,8 @@ A file that a second Plex item uses in a library that could not be read is not r
 - **U-2** Report rows use rule `R5`, with the old and the new position. Run and Reported pages show them as times.
 - **U-3** Positions have their own ledger table with one row per item, which also holds the time and result of the last copy. They are not added to the list of writes, which
   would grow with every pause. An older version ignores the table.
-- **U-4** Status shows the latest copies and open conflicts, including those of the light path. A conflict is no longer open
+- **U-4** Status shows the latest copies and open conflicts, including those of the light path. The copies for paired
+  users come from memory, the last 10 since the start, because nothing is stored for them (B-1). A conflict is no longer open
   once a full apply run finds the item watched or played, left out by I-1 or I-3, or gone from the selected libraries. An item that is only
   held back in that run, or whose library could not be read, keeps it. It also says when paired users exist but no webhook token is set, because their positions then don't sync.
 

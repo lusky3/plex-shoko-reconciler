@@ -158,10 +158,14 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 services.AddSingleton<IShokoUserReader>(_h.Shoko);
                 services.AddSingleton<PlexLinkService>();
                 services.AddSingleton(_worker);
+                services.AddSingleton(_h.PositionSync);
+                services.AddSingleton<PositionQueue>();
+                services.AddSingleton<PositionLoop>();
                 services.AddSingleton(_ledger);
                 services.AddSingleton(_reports);
                 services.AddSingleton<ReportReader>();
                 services.AddSingleton<PositionStore>();
+                services.AddSingleton(_h.PairedCopies);
             },
             app => app.MapPxarEndpoints().MapPxarUiEndpoints());
         _client = _app.GetTestClient();
@@ -341,6 +345,41 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         var page = await Get("/pxar");
 
         Assert.Contains("Nothing copied yet.", page);
+    }
+
+    [Fact]
+    public async Task TheStatusPageShowsThePairedUsersCopiesUnderTheirNames()
+    {
+        _config.SyncResumePositions = true;
+        _rules.UserMappings.AddRange([new UserMapping(20, "<b>x</b>", 2), new UserMapping(21, "sam", 3), new UserMapping(22, "sam", 4)]);
+        foreach (var account in new[] { 20, 21, 30 })
+            _h.PairedCopies.Add(new PairedCopy(_config.PlexUrl!, $"70{account}", account, 600_000, 0, Start, Applied: true));
+        _h.PairedCopies.Add(new PairedCopy("http://another:32400", "909", 20, 600_000, 0, Start, Applied: true));
+
+        var page = await Get("/pxar");
+
+        Assert.Contains("<td>7020</td><td>&lt;b&gt;x&lt;/b&gt;</td>", page);
+        Assert.Contains("<td>7021</td><td>sam (id 21)</td>", page);
+        Assert.Contains("<td>7030</td><td>Plex account 30</td>", page);
+        Assert.DoesNotContain("<td>909</td>", page);
+        Assert.DoesNotContain("No webhook token is set", page);
+        Assert.DoesNotContain(_logs.Lines, line => line.Contains("sam", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public async Task TheStatusPageWarnsWhenPairedUsersHaveNoWebhookToken(bool enabled, bool pairs, bool warns)
+    {
+        _config.SyncResumePositions = enabled;
+        _config.WebhookToken = " ";
+        if (pairs)
+            _rules.UserMappings.Add(new UserMapping(20, "partner", 2));
+
+        var page = await Get("/pxar");
+
+        Assert.Equal(warns, page.Contains("No webhook token is set, so the positions of paired users are not copied.", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -95,12 +95,19 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         services.AddSingleton<IShokoPositions>(sp => sp.GetRequiredService<ShokoPositions>());
         services.AddSingleton<ShokoGenericSync>();
         services.AddSingleton<IShokoGenericSync>(sp => sp.GetRequiredService<ShokoGenericSync>());
+        services.AddSingleton<SeenShokoPositions>();
+        services.AddSingleton<PairedCopies>();
+        services.AddSingleton<PairedPositions>();
+        services.AddSingleton<PositionLookup>();
         services.AddSingleton<PositionSync>();
+        services.AddSingleton<PositionQueue>();
         services.AddSingleton<ReconcileRunner>();
         services.AddSingleton<ReconcileWorker>();
+        services.AddSingleton<PositionLoop>();
         services.AddSingleton<PlexLinkService>();
         services.AddSingleton<IPlexServerProbe, PlexServerProbe>();
         services.AddHostedService(sp => sp.GetRequiredService<ReconcileWorker>());
+        services.AddHostedService(sp => sp.GetRequiredService<PositionLoop>());
     }
 
     public static void RegisterServices(IApplicationBuilder application, IApplicationPaths applicationPaths) =>
@@ -117,8 +124,16 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         serviceProvider.GetService<PxarLedgerDropIn>()?.Run();
         var worker = serviceProvider.GetRequiredService<ReconcileWorker>();
         var writer = serviceProvider.GetRequiredService<ShokoWatchWriter>();
-        serviceProvider.GetRequiredService<IUserDataService>().VideoUserDataSaved +=
-            (_, e) => OnVideoUserDataSaved(e, worker, settings, writer.IsWriting);
+        var positions = serviceProvider.GetRequiredService<ShokoPositions>();
+        var seen = serviceProvider.GetRequiredService<SeenShokoPositions>();
+        var loop = serviceProvider.GetRequiredService<PositionLoop>();
+        var time = serviceProvider.GetRequiredService<TimeProvider>();
+        serviceProvider.GetRequiredService<IUserDataService>().VideoUserDataSaved += (_, e) =>
+        {
+            // First, because it never throws: an error in either one leaves the other alone.
+            OnPositionSaved(e, settings, positions, seen, loop, time, logger);
+            OnVideoUserDataSaved(e, worker, settings, writer.IsWriting);
+        };
     }
 
     /// <summary>
@@ -154,6 +169,36 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         if (!e.UserData.IsWatched || isOwnWrite(e.Video.LocalID) || !TriggerEnabled(settings))
             return;
         worker.Enqueue(new TriggerRequest(null, true, Domain.RunSources.ShokoEvent));
+    }
+
+    /// <summary>
+    /// A new position of the owner in a file saved in Shoko: remember when it changed, and queue the file for a copy.
+    /// Shoko raises the event inside its save, so this never throws and only looks at what is in memory.
+    /// </summary>
+    internal static void OnPositionSaved(
+        VideoUserDataSavedEventArgs e,
+        IReconcileSettings settings,
+        ShokoPositions positions,
+        SeenShokoPositions seen,
+        PositionLoop loop,
+        TimeProvider time,
+        ILogger? logger)
+    {
+        try
+        {
+            if (!settings.Current.SyncResumePositions || !positions.IsOwner(e.User.LocalID))
+                return;
+            var position = positions.ToPosition(e.UserData);
+            if (position.Watched || position.OwnTimeline)
+                return;
+            var (userId, fileId) = (e.User.LocalID, e.Video.LocalID);
+            if (seen.Observe(userId, fileId, position.PositionMs, time.GetUtcNow(), positions.IsWriting(fileId, userId, position.PositionMs)))
+                loop.Enqueue(fileId);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning("A position saved in Shoko could not be taken in ({Error})", PositionErrors.TextOf(ex));
+        }
     }
 
     /// <summary>This runs inside Shoko's own save, which must not fail because the plugin settings cannot be loaded.</summary>

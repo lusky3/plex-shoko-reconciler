@@ -77,7 +77,13 @@ public interface IShokoPositions
     /// <inheritdoc cref="IOwnerPositions.SaveAsync"/>
     Task<ShokoPosition> SaveAsync(int videoId, long positionMs, int shokoUserId);
 
-    /// <summary>The id of the video at this path; <c>null</c> when there is none or more than one.</summary>
+    /// <summary>The file's id and paths; the other fields are left empty. <c>null</c> when Shoko does not have it.</summary>
+    ShokoVideoEntry? GetFile(int videoId);
+
+    /// <summary>
+    /// The id of the video at this path, compared as <see cref="PathMatcher"/> does; <c>null</c> when there is none or
+    /// more than one.
+    /// </summary>
     int? FileAtPath(string shokoPath);
 }
 
@@ -95,8 +101,8 @@ public interface IOwnerPositions
     ShokoPosition Read(int videoId);
 
     /// <summary>
-    /// Saves the position and nothing else, and returns what Shoko then holds: it shortens a position that is longer
-    /// than the file.
+    /// Saves the position and nothing else, and returns what Shoko kept of it: it shortens a position that is longer
+    /// than the file. The time is <c>null</c> when someone else has saved another position by then.
     /// </summary>
     Task<ShokoPosition> SaveAsync(int videoId, long positionMs);
 }

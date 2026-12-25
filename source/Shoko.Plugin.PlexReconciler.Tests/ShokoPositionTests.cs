@@ -113,13 +113,38 @@ public sealed class ShokoPositionTests
         Assert.False(saved.HasLastSubtitleStreamIndex);
     }
 
+    private void FileLasts(TimeSpan duration)
+    {
+        var media = new Mock<global::Shoko.Abstractions.Video.Media.IMediaInfo>();
+        media.SetupGet(m => m.Duration).Returns(duration);
+        var video = new Mock<IVideo>();
+        video.SetupGet(v => v.LocalID).Returns(1);
+        video.SetupGet(v => v.MediaInfo).Returns(media.Object);
+        _videos.Setup(v => v.GetVideoByID(1)).Returns(video.Object);
+    }
+
     // Shoko shortens a position that is longer than the file.
     [Fact]
     public async Task SaveAnswersWithWhatShokoHolds()
     {
+        FileLasts(TimeSpan.FromSeconds(1400));
         Saves((_, _, _) => Data(1, 1400).Object);
 
         Assert.Equal(1_400_000, (await _positions.ForOwner().SaveAsync(1, 9_000_000)).PositionMs);
+    }
+
+    // Shoko can hand out its cached object, which another player's save right after ours changes.
+    [Theory]
+    [InlineData(720, true)]
+    [InlineData(900, false)]
+    public async Task ATimeThatBelongsToAnotherSaveIsNotAnswered(int seconds, bool ours)
+    {
+        Saves((_, _, _) => Data(1, seconds, new DateTime(2026, 3, 1, 12, 0, 0, DateTimeKind.Utc)).Object);
+
+        var saved = await _positions.ForOwner().SaveAsync(1, 720_000);
+
+        Assert.Equal(720_000, saved.PositionMs);
+        Assert.Equal(ours ? new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero) : null, saved.LastUpdatedAt);
     }
 
     [Fact]
@@ -128,14 +153,33 @@ public sealed class ShokoPositionTests
         var during = new List<bool>();
         Saves((_, _, _) =>
         {
-            during.AddRange([_positions.IsWriting(1, 2), _positions.IsWriting(1, 1), _positions.IsWriting(9, 2)]);
+            during.AddRange([_positions.IsWriting(1, 2, 720_000), _positions.IsWriting(1, 1, 720_000), _positions.IsWriting(9, 2, 720_000)]);
             return Data(1, 720).Object;
         });
 
         await _positions.ForOwner().SaveAsync(1, 720000);
 
         Assert.Equal([true, false, false], during);
-        Assert.False(_positions.IsWriting(1, 2));
+        Assert.False(_positions.IsWriting(1, 2, 720_000));
+    }
+
+    // Shoko raises its event with the position it kept, which is never longer than the file.
+    [Theory]
+    [InlineData(20, 20)]
+    [InlineData(30, 24)]
+    public async Task ASaveIsOwnOnlyWithThePositionShokoKeeps(int written, int kept)
+    {
+        FileLasts(TimeSpan.FromMinutes(24));
+        var own = new List<int>();
+        Saves((_, _, _) =>
+        {
+            own.AddRange(Enumerable.Range(1, 40).Where(minutes => _positions.IsWriting(1, 2, minutes * 60_000)));
+            return Data(1, kept * 60).Object;
+        });
+
+        await _positions.ForOwner().SaveAsync(1, written * 60_000);
+
+        Assert.Equal([kept], own);
     }
 
     [Fact]
@@ -146,7 +190,7 @@ public sealed class ShokoPositionTests
         var ex = await Assert.ThrowsAsync<ShokoException>(() => _positions.ForOwner().SaveAsync(1, 720000));
 
         Assert.Equal("saving the position failed (InvalidOperationException)", ex.Message);
-        Assert.False(_positions.IsWriting(1, 2));
+        Assert.False(_positions.IsWriting(1, 2, 720_000));
     }
 
     [Fact]
@@ -288,7 +332,8 @@ public sealed class ShokoPositionTests
         var owner = _positions.ForOwner();
         _users.Setup(u => u.GetUsers()).Throws(failure);
         _users.Setup(u => u.GetUserByID(It.IsAny<int>())).Throws(failure);
-        _videos.Setup(v => v.GetVideoFilesByAbsolutePath("/a.mkv")).Throws(failure);
+        _videos.Setup(v => v.GetAllVideoFiles()).Throws(failure);
+        _videos.Setup(v => v.GetVideoByID(8)).Throws(failure);
 
         ShokoException[] all =
         [
@@ -297,6 +342,7 @@ public sealed class ShokoPositionTests
             Assert.Throws<ShokoException>(() => owner.Read(1)),
             await Assert.ThrowsAsync<ShokoException>(() => owner.SaveAsync(1, 720000)),
             Assert.Throws<ShokoException>(() => _positions.FileAtPath("/a.mkv")),
+            Assert.Throws<ShokoException>(() => _positions.GetFile(8)),
         ];
 
         Assert.All(all, ex =>
@@ -307,6 +353,40 @@ public sealed class ShokoPositionTests
         NothingWasSaved();
     }
 
+    [Fact]
+    public void AFileIsGivenWithEachOfItsPaths()
+    {
+        var video = new Mock<IVideo>();
+        video.SetupGet(v => v.LocalID).Returns(7);
+        var places = new[] { "/a.mkv", "/copy/a.mkv" }.Select(path =>
+        {
+            var place = new Mock<IVideoFile>();
+            place.SetupGet(p => p.Path).Returns(path);
+            return place.Object;
+        }).ToList();
+        // Shoko throws for a place whose managed folder is gone.
+        var orphan = new Mock<IVideoFile>();
+        orphan.SetupGet(p => p.Path).Throws(new NullReferenceException());
+        video.SetupGet(v => v.Files).Returns([.. places, orphan.Object]);
+        _videos.Setup(v => v.GetVideoByID(7)).Returns(video.Object);
+
+        var file = _positions.GetFile(7)!;
+
+        Assert.Equal(7, file.VideoId);
+        Assert.Equal(["/a.mkv", "/copy/a.mkv"], file.AbsolutePaths);
+        Assert.Null(_positions.GetFile(99));
+    }
+
+    [Theory]
+    [InlineData(null, 2)] // the first admin
+    [InlineData(1, 1)]
+    public void OnlyTheOwnersUserIsTheOwner(int? configured, int expected)
+    {
+        _config.ShokoUserId = configured;
+
+        Assert.Equal([expected], new[] { 1, 2, 3 }.Where(_positions.IsOwner));
+    }
+
     [Theory]
     [InlineData(new[] { 7 }, 7)]
     [InlineData(new[] { 7, 7 }, 7)]
@@ -314,13 +394,30 @@ public sealed class ShokoPositionTests
     [InlineData(new int[0], null)]
     public void TwoVideosAtOnePathGiveNoFile(int[] videoIds, int? expected)
     {
-        _videos.Setup(v => v.GetVideoFilesByAbsolutePath("/a.mkv")).Returns(videoIds.Select(id =>
-        {
-            var file = new Mock<IVideoFile>();
-            file.SetupGet(f => f.VideoID).Returns(id);
-            return file.Object;
-        }).ToList());
+        _videos.Setup(v => v.GetAllVideoFiles()).Returns([.. videoIds.Select(id => Place(id, "/a.mkv")), Place(9, "/b.mkv")]);
 
         Assert.Equal(expected, _positions.FileAtPath("/a.mkv"));
+    }
+
+    private static IVideoFile Place(int videoId, string path)
+    {
+        var file = new Mock<IVideoFile>();
+        file.SetupGet(f => f.VideoID).Returns(videoId);
+        file.SetupGet(f => f.Path).Returns(path);
+        return file.Object;
+    }
+
+    // The path is one that Plex named, so it is compared as a run does.
+    [Theory]
+    [InlineData("C:\\anime\\e1.mkv", "C:/anime/e1.mkv")]
+    [InlineData("/anime/Cafe\u0301.mkv", "/anime/Caf\u00e9.mkv")]
+    public void AFileIsFoundHoweverItsPathIsWritten(string shoko, string asked)
+    {
+        // Shoko throws for a place whose managed folder is gone.
+        var orphan = new Mock<IVideoFile>();
+        orphan.SetupGet(p => p.Path).Throws(new NullReferenceException());
+        _videos.Setup(v => v.GetAllVideoFiles()).Returns([orphan.Object, Place(7, shoko)]);
+
+        Assert.Equal(7, _positions.FileAtPath(asked));
     }
 }

@@ -279,6 +279,82 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.False(worker.Enqueue(new TriggerRequest(Keys(1, ReconcileWorker.MaxRatingKeysPerRequest + 1), true, "t")));
     }
 
+    // ---- the run turn for other work ----------------------------------------------------------------------------
+
+    [Fact]
+    public async Task ExclusiveWorkWaitsForARunToEnd()
+    {
+        _h.NewWatch();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _plex.Hold = release.Task;
+        var worker = Worker();
+        var run = worker.RunAndRecordAsync(true, RunScope.Full, "scheduled", Ct);
+        var during = new List<DateTimeOffset?>();
+
+        var work = worker.RunExclusiveAsync(_ => { during.Add(worker.Status.RunStartedAt); return Task.CompletedTask; }, Ct);
+        Assert.False(work.IsCompleted);
+        Assert.Empty(during);
+
+        release.SetResult();
+        await work.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        // The run gives up the turn before its own task completes.
+        await run.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.Null(Assert.Single(during));
+    }
+
+    [Fact]
+    public async Task ARunWaitsForExclusiveWork()
+    {
+        _h.NewWatch();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = Worker();
+        var work = worker.RunExclusiveAsync(_ => release.Task, Ct);
+
+        var run = worker.RunAndRecordAsync(true, RunScope.Full, "scheduled", Ct);
+        Assert.False(run.IsCompleted);
+        Assert.Null(worker.Status.RunStartedAt);
+        Assert.Equal(0, _h.Plex.Reads);
+
+        release.SetResult();
+        await work.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await run.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.True(_h.Plex.Reads > 0);
+    }
+
+    [Fact]
+    public async Task ExclusiveWorkWaitsForShokosStart()
+    {
+        var startup = NewStartup();
+        var worker = WorkerWaitingFor(startup);
+        var ran = false;
+
+        var work = worker.RunExclusiveAsync(_ => { ran = true; return Task.CompletedTask; }, Ct);
+        Assert.False(work.IsCompleted);
+        Assert.False(ran);
+
+        startup.SetResult();
+        await work.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.True(ran);
+    }
+
+    [Fact]
+    public async Task AFailureReleasesTheTurnAndLeavesTheStatus()
+    {
+        _h.NewWatch();
+        var worker = Worker();
+        var before = worker.Status;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => worker.RunExclusiveAsync(_ => Task.FromException(new InvalidOperationException("boom")), Ct));
+
+        Assert.Same(before, worker.Status);
+        await worker.RunAndRecordAsync(true, RunScope.Full, "scheduled", Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.Equal(WorkerStatus.Ok, worker.Status.LastStatus);
+    }
+
     // ---- loop --------------------------------------------------------------------------------------------------
 
     [Fact]
@@ -589,7 +665,7 @@ public sealed class ReconcileWorkerTests : IDisposable
     private static Exception NotReady() => new global::Shoko.Abstractions.Core.Exceptions.DatabaseNotReadyException("not ready");
 
     /// <summary>Wraps a FakeTimeProvider and reports each one-shot timer (a <c>Task.Delay</c>) as it is created.</summary>
-    private sealed class DelayRecordingTime(FakeTimeProvider inner) : TimeProvider
+    internal sealed class DelayRecordingTime(FakeTimeProvider inner) : TimeProvider
     {
         private readonly SemaphoreSlim _created = new(0);
         private readonly Queue<TimeSpan> _dues = new();

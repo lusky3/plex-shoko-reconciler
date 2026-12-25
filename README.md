@@ -19,7 +19,7 @@ This is about the owner of the Plex server and one Shoko user. Other people who 
 - Shoko Server 6. The plugin targets .NET 10 and `Shoko.Abstractions` 6.0.0; Shoko 5 is not supported.
 - A Shoko admin account. The plugin page and its API need Shoko's Admin policy. Open the page from Shoko's web UI while signed in: it picks up your Shoko session by itself and keeps its own sign-in until it has been idle for an hour, and for 12 hours at most. Shoko's web UI gives embedded pages no credentials of their own, so opening `/pxar` directly in a browser tab without going through the web UI sends you to the plugin's sign-in page, which signs you in only if it finds the web UI's sign-in in that browser tab (a script or `curl` gets a 401). When the sign-in expires, the next page you open signs in again by itself, and a form you submit after it expired tells you nothing was saved.
 - A Plex Media Server that the Shoko host can reach over HTTP or HTTPS, and the Plex account that owns it. Play history is read for the server owner's account and for the accounts you pair with a Shoko user.
-- Plex Pass, only if you want Plex webhooks. Everything else works without it.
+- Plex Pass, only if you want Plex webhooks. The [resume positions](#resume-positions) of paired users need them. Everything else works without them.
 
 ## Install
 
@@ -119,6 +119,8 @@ Saving the picker confirms the movie libraries you ticked, so the next apply run
 4. Do a dry run and read it on the Runs page. If it doesn't look right, untick the library and save before you go on.
 5. When it looks right, turn on again what you turned off, and restart Shoko so that polling starts. With polling on, the first apply run starts right after that restart; with polling off, press "Apply changes" on the Status page first.
 
+With "Sync resume positions" on, the positions of its films can be copied without a run as soon as you save the library. Turning that setting off as well holds them back, but then a dry run does not list them either. To look at them first, set "Max writes per run" to 0 as described in [Resume positions](#resume-positions).
+
 ### Going back to rc.8
 
 If you go back to `0.1.0-rc.8`, films are no longer synced: that version finds nothing in a movie library. The plays already written stay. It does not know the confirmation either, and drops it when it saves the libraries, the path map, the re-watch rule or the user pairs. After you upgrade again, films then wait until you save the picker. If it saved none of these, the confirmation can still count, and the next apply run writes films.
@@ -135,13 +137,26 @@ A played film whose Plex item holds several different Shoko files is reported as
 
 If you stop an episode or film halfway in Plex, the plugin can carry that position to Shoko, so that a player that reads Shoko picks up where you left off. It works the other way round too. Turn on "Sync resume positions" in the plugin's settings in Shoko; it is off by default, and while it is off the plugin neither asks for positions nor stores any.
 
-Every run over your whole library copies them, such as "Dry run" and "Apply changes" on the Status page, the poll and the scheduled actions. A run for single items, such as a quick action, leaves positions alone. Only the Plex owner's positions are copied, after all watch dates and marks, and they count towards "Max writes per run". A dry run lists what it would copy.
+What starts a copy:
+
+| What happens | Whose position | Direction | When |
+| --- | --- | --- | --- |
+| An apply run over your whole library, such as "Apply changes", the poll or the scheduled action | the Plex owner's | both | after the run's watch dates and marks |
+| A player saves a new position in Shoko | the Plex owner's | both | right away, then at most once a minute for each file |
+| The owner pauses or stops in Plex | the Plex owner's | both | 10 seconds after the last pause or stop, but not within a minute after such a copy wrote the item's position to Plex |
+| A paired user pauses or stops in Plex | theirs | Plex to Shoko only | right away |
+
+The last two need a [Plex webhook](#post-pxarwebhookplex), and so Plex Pass. For the owner everything works without one, but a position from Plex then waits for the next full run or a save in Shoko.
+
+A copy waits while a run is active. It also takes longer when the plugin has to list your libraries first, for example after a restart of Shoko or for an item that is new in Plex. It does that at most once an hour. Until the libraries are listed again, a pause, stop or save for such an item is not copied, and it is not tried again later. The owner's position is copied by the next full run, with a later pause or stop in Plex, or when a player saves a new position in Shoko, at least 5 seconds away from the last one. Saving the same position again starts nothing, apart from the first save after a restart of Shoko. A paired user's is copied only when they pause or stop again.
+
+A dry run lists what it would copy for the owner. A run for single items, such as a quick action, leaves positions alone. The positions a run copies count towards its "Max writes per run". A copy without a run is one write for each pause, stop or save, and these are not counted together. With 0 there none is copied, with or without a run. So if you want to look first, set it to 0, turn on "Sync resume positions" and do a dry run.
 
 With the setting on, the first run can take a while. Each position written to Plex takes at least a second, because the plugin reads the item back to check that Plex saved it.
 
 What is copied:
 
-- Items that neither side counts as watched and that have no play in Plex's history.
+- Items in the libraries you selected that neither side counts as watched and that have no play in Plex's history. For a paired user, their own Shoko user and their own history count.
 - Positions of 60 seconds or more, and below Plex's played threshold. Two positions less than 5 seconds apart count as the same.
 - Items with exactly one Shoko file that no other Plex item uses. A file with two episodes is left out, for example.
 - A position that a player saved in Shoko with a duration of its own is left alone, because it belongs to another timeline.
@@ -149,19 +164,44 @@ What is copied:
 
 Nothing is written for a film of a movie library that is [not confirmed](#a-movie-library-you-ticked-before-this-version), or to a Plex item while it is being played. Copying a position does not mark anything watched, change a watch date or send anything to AniDB.
 
+### Paired users
+
+If you paired [other Plex users](#other-plex-users), their positions are copied too, each to their own Shoko user:
+
+- Only from Plex to Shoko, and only through the Plex webhook. Full runs don't copy them, because the owner's token doesn't show their positions. If a webhook gets lost, that position is not copied.
+- The position replaces the one in Shoko, also when it is an earlier one, because people go back.
+- It is dropped when something other than this plugin saved Shoko's data for that file and user less than 2 minutes before the webhook arrived, or after it.
+
+This has not been tried on a live server yet: that the webhook for a paired user carries that person's position and account id is not confirmed.
+
 ### When both sides have a position
 
-The plugin remembers the position it last saw on each side, for the Plex server and the Shoko user in its settings, and the side that changed since then is copied to the other. If you reset one side to the start and the other hasn't changed since, nothing is copied and the other side keeps its position. When both changed, the rule below decides, and a reset that wins copies nothing.
+This is about the Plex owner. The plugin remembers the position it last saw on each side, for the Plex server and the Shoko user in its settings, and the side that changed since then is copied to the other. If you reset one side to the start and the other hasn't changed since, nothing is copied and the other side keeps its position. When both changed, the rule below decides, and a reset that wins copies nothing.
 
-When both changed, or on a first look that finds two different positions, Plex wins if you last played the item there at least 2 minutes after Shoko last saved its data for the file. In every other case the run reports `position_conflict` and changes neither side. Play the item again in either place and the next run copies that one.
+When both changed, or on a first look that finds two different positions, the newer one is copied if it is certain which one that is:
 
-Because the plugin only compares what it sees from run to run, an older position can come back in rare cases: when a side moves by less than 5 seconds from the remembered position, or when it moves and is reset between two runs. A conflict that a run could not store can end the same way.
+- Plex wins if you last played the item there at least 2 minutes after Shoko last saved its data for the file and, if the plugin saw the position in Shoko change, at least 2 minutes after that too.
+- Shoko wins only if the plugin saw its position change. That change, and Shoko's last save for the file, must both be at least 2 minutes after you last played the item in Plex.
+
+The plugin sees a change when a player saves a position in Shoko that differs from an earlier save. It knows only the saves since Shoko started, and only those made while the setting is on, so the first save of a file does not count. Shoko's own time is not enough, because a new subtitle or audio choice moves it too.
+
+In every other case it is a conflict, `position_conflict`, and neither side is changed. Play the item again in either place and that position is copied.
+
+Because the plugin only compares what it sees each time it looks, an older position can come back in rare cases: when a side moves by less than 5 seconds from the remembered position, or when it moves and is reset between two looks. A conflict that could not be stored can end the same way.
 
 The times come from two machines. If the clocks of Plex and Shoko differ by more than 2 minutes, the wrong side can count as newer when both changed, so keep both clocks right.
 
-The "Resume positions" panel on the Status page lists the last 10 copies and conflicts and counts the open conflicts. A conflict stops counting once an apply run over your whole library finds that the item has been watched or played, no longer pairs one Plex item with one Shoko file, has a position with a duration of its own in Shoko, or is gone from the selected libraries.
+### Where you see them
 
-In reports these rows have the rule `R5`. Two reasons stand for rows of their own:
+Copies made without a run are in no report. The "Resume positions" panel on the Status page shows them:
+
+- The owner's last 10 copies and conflicts, with or without a run, and the number of open conflicts.
+- Under "Paired users", the last 10 copies for paired users, also those that failed. This list is kept in memory only and is empty after a restart of Shoko.
+- A warning when you have paired users but no webhook token, because their positions then don't arrive.
+
+A conflict stops counting once an apply run over your whole library finds that the item has been watched or played, no longer pairs one Plex item with one Shoko file, has a position with a duration of its own in Shoko, or is gone from the selected libraries.
+
+In the reports of full runs the owner's positions have the rule `R5`. Two reasons stand for rows of their own:
 
 - `position_conflict`: the two positions differ and neither is certainly newer. It stays until you play the item again. The detail shows both positions.
 - `positions_unreadable`: Shoko's positions could not be read, so the run copied none. The detail shows the error.
@@ -174,7 +214,7 @@ Other rows are copies. The detail shows both positions. A copy that was only pla
 - `position_not_saved`: Plex accepted the write but still showed the old position. After two writes in a row that Plex didn't save, the run writes no more positions to Plex.
 - `position_plex_unknown`: Plex didn't say what was playing, or stopped answering. A single failed read shows its error instead.
 
-A later run tries these copies again. A `position_in_credits` row comes back in every full apply run until you play the item on or finish it.
+The next full apply run tries these copies again, and so does the next pause or stop of the item in Plex. A save in Shoko does so only with a new position, at least 5 seconds away from the last one. A `position_in_credits` row comes back in every full apply run until you play the item on or finish it.
 
 ## Other Plex users
 
@@ -184,13 +224,14 @@ Syncing paired users has not been tried on a live Plex and Shoko server yet. The
 
 1. Make sure the person has a Shoko user of their own.
 2. On the Status page, follow "Pair users". The link is there once Plex is linked and a server is chosen.
-3. If you want to look before anything is written, first turn off what starts apply runs by itself: polling, "Run when Shoko marks a file watched", and the webhook in Plex or Tautulli. Then restart Shoko: the polling change only applies after a restart, and re-checks that are already waiting can still start an apply run until then. Otherwise an apply run can start before your dry run.
+3. If you want to look before anything is written, first turn off what starts apply runs by itself: polling, "Run when Shoko marks a file watched", and the webhook in Plex or Tautulli. Then restart Shoko: the polling change only applies after a restart, and re-checks that are already waiting can still start an apply run until then. Otherwise an apply run can start before your dry run. With "Sync resume positions" on, a pause or stop is copied without a run as soon as the pair is saved, so turn that off too. That only holds these positions back: no dry run lists a paired user's position. For your own positions, see how to look first in [Resume positions](#resume-positions).
 4. Choose a Shoko user for each Plex account you want to sync and press "Save users". "not synced" removes a pair.
 5. Do a dry run and read the rows with the person's name in the User column. The name has the account id with it, for example `sam (id 20)`, when two paired accounts share it or it is "owner". The first apply run after pairing also writes the person's past plays, not only new ones.
 
 What is synced for a paired user:
 
 - Plex to Shoko only. Nothing is written to Plex for them and nothing is sent to AniDB.
+- Plays, and with [Sync resume positions](#resume-positions) on also the position where they pause or stop. The points below are about plays.
 - Only plays in Plex's play history count, and only in the libraries you selected. A play that was removed from the history is not seen, and neither is an episode marked as played by hand, unless Plex lists it in the history.
 - R2 and R3 apply as for the owner, but they compare with what Shoko has as watched for that Shoko user, not with the AniDB MyList. R1 never applies.
 - The plugin uses the linked token of the Plex owner only. It never asks for a token of another person.
@@ -257,10 +298,10 @@ Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI
 | Re-watch of a newer release | `R2bPolicy` | `Record` | Not in Shoko's settings form: set in the Rules panel on the Status page. `Record`: a re-watch of a different release gets its own watch date (R3). `Ignore`: such re-watches are only listed in the report. Applies to paired users too. |
 | User pairs | `UserMappings` | none | Not in Shoko's settings form: set on the Users page. Pairs of a Plex account and the Shoko user its plays are saved for. The Plex owner needs no pair. See [Other Plex users](#other-plex-users). |
 | Snapshot max age (hours) | `SnapshotMaxAgeHours` | 26 | Currently has no effect. Shoko doesn't expose when it fetched the MyList, so the plugin can't measure its age. What holds back the Plex owner's R2 and R3 writes is an empty MyList. Accepts 1 or more. |
-| Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko, all users and copied resume positions together. The rest are reported as `capped` and wait for the next run. 0 allows none. |
+| Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko, all users and copied resume positions together. The rest are reported as `capped` and wait for the next run. Resume positions copied without a run don't count here, but 0 stops them too. |
 | Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs. 0 turns polling off. Values above 10080 (7 days) are treated as 7 days. When on, a run also starts once Shoko has finished starting, and waits until then. A change needs a Shoko restart. |
 | Run when Shoko marks a file watched | `EnableR1EventTrigger` | off | Queues a full apply run whenever a file is saved as watched in Shoko. The plugin's own writes don't trigger it. |
-| Sync resume positions | `SyncResumePositions` | off | Copies the position of a half-watched episode or film between Plex and Shoko. See [Resume positions](#resume-positions). |
+| Sync resume positions | `SyncResumePositions` | off | Copies the position of a half-watched episode or film between Plex and Shoko, in full runs and soon after a pause, stop or save. For paired users from Plex to Shoko only, through the Plex webhook. See [Resume positions](#resume-positions). |
 | Webhook token | `WebhookToken` | random, 32 hex characters | Shared secret for the Plex webhook and `/pxar/trigger`. Empty or only spaces: the webhook is disabled and `/pxar/trigger` accepts only a Shoko admin API key. Masked in the settings page, so you can't read it there. The "Webhook token" panel on the Status page generates a new one and shows it once, with a Copy button and the Tautulli and Plex settings to paste it into. |
 | Shoko user id | `ShokoUserId` | empty | The Shoko user the Plex owner syncs with: its watch data is read and written. Empty uses the first admin user. |
 
@@ -357,13 +398,19 @@ Both routes answer 503 with the code `settings_unavailable` while the plugin's s
 
 ### `POST /pxar/webhook/plex`
 
-For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/pxar/webhook/plex?token=<token>`. Plex can't send headers, so the token is in the URL and can appear in Shoko's request log; treat that log as sensitive.
+For a Plex webhook (Plex Pass). Set the webhook URL in Plex to `<shoko-address>/pxar/webhook/plex?token=<token>`. Plex can't send headers, so the token is in the URL and can appear in Shoko's request log; treat that log as sensitive. Webhooks must also be turned on in the settings of the Plex server itself, or it sends none.
 
 - Needs the token. With an empty "Webhook token" setting the route answers 401 to everything: the webhook is disabled, not open.
-- Only `media.scrobble` events for a selected library queue a run: an apply run scoped to that one item. Other events are accepted and ignored.
-- The run covers the Plex owner and every paired user. If the webhook's `Account.id` is the Plex account id of a paired user, the plugin checks the item again for that person instead of the owner when Plex has not recorded the play yet (see [Webhook timing](#webhook-timing)). With any other id, or none, it checks again for the owner.
-- Answers 202 with `{ "queued": ..., "coalesced": ... }`, or `{ "queued": false, "ignored": true, "reason": "..." }`. The reason is `not_a_scrobble`, `other_library` (a library that is not selected), or `not_configured` (no library is selected yet, so nothing is queued).
-- 400 for a body that is not the multipart form Plex sends, 413 for one over 2 MiB, 429 (with `Retry-After`) when the run queue is full.
+- A `media.scrobble` event for a selected library queues a run: an apply run scoped to that one item.
+- With "Sync resume positions" on, `media.pause` and `media.stop` for a selected library queue a copy of that item's [resume position](#resume-positions), without a run. If `Account.id` is the account of a paired user, the position in the webhook is copied to their Shoko user. With any other id, or none, the plugin reads the owner's position from Plex 10 seconds later.
+- Other events are accepted and ignored.
+- The run after a scrobble covers the Plex owner and every paired user. If the webhook's `Account.id` is the Plex account id of a paired user, the plugin checks the item again for that person instead of the owner when Plex has not recorded the play yet (see [Webhook timing](#webhook-timing)). With any other id, or none, it checks again for the owner.
+- Answers 202 with `{ "queued": ..., "coalesced": ... }` for a scrobble, `{ "queued": true }` for a pause or stop, or `{ "queued": false, "ignored": true, "reason": "..." }` when nothing is queued. The reasons are:
+  - `not_a_scrobble`: an event the plugin does not use. A pause or stop gets it too while "Sync resume positions" is off.
+  - `not_configured`: no library is selected yet. For a pause or stop also when the Plex URL or the Plex token is missing.
+  - `other_library`: the item is in a library that is not selected.
+  - `no_position`: a pause or stop of a paired user without a position that can be read.
+- 400 for a body that is not the multipart form Plex sends, 413 for one over 2 MiB, 429 (with `Retry-After`) when the run queue is full or too many positions wait.
 
 ### `POST /pxar/trigger`
 
@@ -373,7 +420,7 @@ Tautulli's Test Notifications button sends the header and data fields of the dia
 
 `account_id` tells the plugin whose play it was. It matters only if you paired other Plex users. An agent you set up without it keeps working, but then the plugin checks only whether the owner has played the item. A play of another person that Plex records after the trigger can then wait for a later run.
 
-Not yet confirmed on a live server: that Plex's webhook and Tautulli's `{user_id}` use the same account ids as the plugin's Users page, which shows the id of every account except the owner's. If they differ, nothing wrong is written, but the play is not checked again for that person and waits for a later run.
+Not yet confirmed on a live server: that Plex's webhook and Tautulli's `{user_id}` use the same account ids as the plugin's Users page, which shows the id of every account except the owner's. If they differ, nothing wrong is written, but the play is not checked again for that person and waits for a later run. A pause or stop of that person then counts as the owner's: the plugin compares the owner's own position, and the person's is not copied.
 
 #### Webhook timing
 
@@ -437,7 +484,7 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
 
 - `reports/` gets three files per run: the rows as CSV, a small JSON file describing the run (it also records `mylist_rows` and `mylist_ids`, how many MyList rows and distinct MyList ids the run read, and the Run page shows them as "MyList read"), and a static HTML copy of the rows. Run ids look like `20261207T180411Z-ab12cd`. Only the newest 200 runs are kept. Other files you put in the folder are left alone.
 - The CSV columns are `rule`, `kind`, `status`, `rating_key`, `file_id`, `fid`, `eids`, `when`, `reason`, `detail`, `aid`, `release_group`, `anidb_state`, `anidb_viewdate`, `title`, `path`, `user`. `user` is the Plex account name of a paired user and empty for the Plex owner. The account id is added when another paired account has the same name or the account is called "owner", for example `sam (id 20)`, and an account without a name is `Plex account <id>`. `anidb_state` and `anidb_viewdate` are empty for a paired user. Cells that a spreadsheet would run as a formula are prefixed with an apostrophe.
-- `ledger.sqlite` records every write the plugin made or tried: one row per applied or failed write, with the state before and after. A write that fails the same way again is counted on its existing row. Planned, skipped and reported items are only in the reports. With "Sync resume positions" on, the same file also holds one row per item with the last position seen on each side and the last copy or conflict. Copied positions are not in the list of writes.
+- `ledger.sqlite` records every write the plugin made or tried: one row per applied or failed write, with the state before and after. A write that fails the same way again is counted on its existing row. Planned, skipped and reported items are only in the reports. With "Sync resume positions" on, the same file also holds one row per item with the last position seen on each side and the last copy or conflict. Copied positions are not in the list of writes, and nothing is stored for the positions of paired users.
 
 ## Safety notes
 
@@ -452,6 +499,7 @@ Everything the plugin stores is in its own folder under Shoko's data directory:
 - If the Plex URL or token is changed while a run is reading, the run stops and counts as failed: nothing is written and there is no report, because its data could come from two servers. This goes for a dry run too. The next run uses the new settings.
 - Runs never overlap. Requests wait in a bounded queue and run one at a time.
 - Webhooks, the poll timer and the Shoko event trigger start apply runs. Leave them off until a dry run looks right.
+- "Sync resume positions" copies positions without a run too, as soon as it is on. See [Resume positions](#resume-positions) for how to look first.
 
 ## Known limitation: the MyList cache
 
