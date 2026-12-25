@@ -184,6 +184,7 @@ and by the light path until the libraries are listed again.
 - **T-4** T-2 and T-3 don't start a run. They use a light path that reads only the one Plex item with its history and the
   one Shoko file, needs no MyList, publishes no report, and can only copy a position. It never writes a watch date or
   marks anything played. It never overlaps a run: requests wait, and for one item and user the newest replaces an older one.
+  A waiting webhook is dropped when the Plex address changes, because its item belongs to the old server (W-4).
 - **T-5** To find the Plex item of a Shoko file, the light path uses the item list of the latest read of the libraries.
   The libraries are listed again, at most once an hour, when the file isn't in it, when its item is gone from Plex or has
   other paths, or when the Plex server, the selected libraries or the path map have changed since. Until then nothing is
