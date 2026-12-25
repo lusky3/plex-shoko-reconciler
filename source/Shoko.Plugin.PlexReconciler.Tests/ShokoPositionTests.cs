@@ -128,14 +128,38 @@ public sealed class ShokoPositionTests
         var during = new List<bool>();
         Saves((_, _, _) =>
         {
-            during.AddRange([_positions.IsWriting(1, 2), _positions.IsWriting(1, 1), _positions.IsWriting(9, 2)]);
+            during.AddRange([_positions.IsWriting(1, 2, 720_000), _positions.IsWriting(1, 1, 720_000), _positions.IsWriting(9, 2, 720_000)]);
             return Data(1, 720).Object;
         });
 
         await _positions.ForOwner().SaveAsync(1, 720000);
 
         Assert.Equal([true, false, false], during);
-        Assert.False(_positions.IsWriting(1, 2));
+        Assert.False(_positions.IsWriting(1, 2, 720_000));
+    }
+
+    // Shoko raises its event with the position it kept, which is never longer than the file.
+    [Theory]
+    [InlineData(20, 20)]
+    [InlineData(30, 24)]
+    public async Task ASaveIsOwnOnlyWithThePositionShokoKeeps(int written, int kept)
+    {
+        var media = new Mock<global::Shoko.Abstractions.Video.Media.IMediaInfo>();
+        media.SetupGet(m => m.Duration).Returns(TimeSpan.FromMinutes(24));
+        var video = new Mock<IVideo>();
+        video.SetupGet(v => v.LocalID).Returns(1);
+        video.SetupGet(v => v.MediaInfo).Returns(media.Object);
+        _videos.Setup(v => v.GetVideoByID(1)).Returns(video.Object);
+        var own = new List<int>();
+        Saves((_, _, _) =>
+        {
+            own.AddRange(Enumerable.Range(1, 40).Where(minutes => _positions.IsWriting(1, 2, minutes * 60_000)));
+            return Data(1, kept * 60).Object;
+        });
+
+        await _positions.ForOwner().SaveAsync(1, written * 60_000);
+
+        Assert.Equal([kept], own);
     }
 
     [Fact]
@@ -146,7 +170,7 @@ public sealed class ShokoPositionTests
         var ex = await Assert.ThrowsAsync<ShokoException>(() => _positions.ForOwner().SaveAsync(1, 720000));
 
         Assert.Equal("saving the position failed (InvalidOperationException)", ex.Message);
-        Assert.False(_positions.IsWriting(1, 2));
+        Assert.False(_positions.IsWriting(1, 2, 720_000));
     }
 
     [Fact]

@@ -190,7 +190,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
             if (position.Watched || position.OwnTimeline)
                 return;
             var (userId, fileId) = (e.User.LocalID, e.Video.LocalID);
-            if (seen.Observe(userId, fileId, position.PositionMs, time.GetUtcNow(), positions.IsWriting(fileId, userId)))
+            if (seen.Observe(userId, fileId, position.PositionMs, time.GetUtcNow(), positions.IsWriting(fileId, userId, position.PositionMs)))
                 loop.Enqueue(fileId);
         }
         catch (Exception ex)

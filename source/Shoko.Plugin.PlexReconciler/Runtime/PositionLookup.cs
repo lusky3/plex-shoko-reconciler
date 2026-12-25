@@ -19,8 +19,18 @@ public sealed class PositionLookup(IPlexClient plex, IPlexPositions items, IShok
     /// <summary>When this class last began to list the libraries, whatever came of it.</summary>
     private DateTimeOffset? _listedAt;
 
-    /// <summary>Keeps the listing of a run in place of an older one.</summary>
-    public void Keep(PlexListing listing) => _latest = listing;
+    /// <summary>
+    /// Keeps a listing in place of an older one, but not an incomplete one in place of a complete one made with the same
+    /// settings: it can't say that an item of a library it leaves out shares a file.
+    /// </summary>
+    /// <returns>Whether it is kept.</returns>
+    public bool Keep(PlexListing listing)
+    {
+        if (!listing.Complete && _latest is { Complete: true } && _latest.Source == listing.Source)
+            return false;
+        _latest = listing;
+        return true;
+    }
 
     /// <summary>
     /// The item that uses the file, as Plex has it now, and the file with its path; <c>null</c> when there is no such
@@ -35,27 +45,36 @@ public sealed class PositionLookup(IPlexClient plex, IPlexPositions items, IShok
     {
         if (shoko.GetFile(fileId) is not { AbsolutePaths.Count: > 0 } file)
             return null;
-        var listing = _latest;
-        if (listing?.Source != source || ItemsOf(file, listing).Count == 0)
-            listing = await ListAsync(source, changed, stop).ConfigureAwait(false);
-        if (listing is null || ItemsOf(file, listing) is not [var listed])
-            return null;
-
-        var item = await items.GetItemAsync(listed.RatingKey, stop).ConfigureAwait(false);
-        if (item is null
-            // The listing is older than the item, so it can't say who shares a path the item has got since.
-            || item.Paths != listed.Paths
-            || !source.Sections.Contains(item.Section)
-            || (item.IsFilm && !rules.Confirms(item.Section, source.Server)))
+        var listing = _latest?.Source == source ? _latest : null;
+        for (var listedAgain = false; ; listedAgain = true)
         {
-            return null;
+            if (listing is not null
+                && ItemsOf(file, listing) is [var listed]
+                && await items.GetItemAsync(listed.RatingKey, stop).ConfigureAwait(false) is { } item
+                // Else the listing is older than the item, and can't say who shares a path the item has got since.
+                && item.Paths == listed.Paths)
+            {
+                return Pair(item, file, listing, source, rules);
+            }
+            // Plex may have scanned the file anew since: the item then has another key, other paths or no twin any more.
+            if (listedAgain)
+                return null;
+            listing = await ListAsync(source, changed, stop).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>The item with its one file; <c>null</c> when the settings or I-1 leave it out.</summary>
+    private (PlexItem Item, ShokoVideoEntry File, string Path)? Pair(
+        PlexItem item, ShokoVideoEntry file, PlexListing listing, ListingSource source, ReconcileRules rules)
+    {
+        if (!source.Sections.Contains(item.Section) || (item.IsFilm && !rules.Confirms(item.Section, source.Server)))
+            return null;
         var matcher = new PathMatcher([file], source.PathMap);
         return PositionCandidates.FileOf(item, Lookup, listing.Index) is var (_, path) ? (item, file, path) : null;
 
         // The matcher knows this file only, so Shoko is asked whether another one is at the same path.
         PathLookup Lookup(string plexPath) =>
-            matcher.Lookup(plexPath) is Match { Path: { } at } match && shoko.FileAtPath(at) == fileId ? match : new NoMatch();
+            matcher.Lookup(plexPath) is Match { Path: { } at } match && shoko.FileAtPath(at) == file.VideoId ? match : new NoMatch();
     }
 
     /// <summary>The items at any path of the file, each once.</summary>
@@ -63,30 +82,36 @@ public sealed class PositionLookup(IPlexClient plex, IPlexPositions items, IShok
         [.. file.AbsolutePaths.SelectMany(listing.Index.ItemsAt).DistinctBy(item => item.RatingKey, StringComparer.Ordinal)];
 
     /// <summary>
-    /// Lists the selected libraries without their history; <c>null</c> when that was tried within the last hour, or
-    /// when the settings change meanwhile, because the client then reads from the new server.
+    /// Lists the selected libraries without their history; <c>null</c> when that was tried within the last hour, when
+    /// what was read is not kept, or when the settings change meanwhile, because the client then reads from the new server.
     /// </summary>
     private async Task<PlexListing?> ListAsync(ListingSource source, Func<bool> changed, CancellationToken stop)
     {
         var now = time.GetUtcNow();
-        if (now - _listedAt < ListsAgainAfter)
+        // A time in the future is one from before the clock was set back.
+        if (_listedAt <= now && now - _listedAt < ListsAgainAfter)
             return null;
         _listedAt = now;
         var sections = await plex.GetSectionsAsync(stop).ConfigureAwait(false);
         var found = new List<PlexItem>();
+        var complete = true;
         foreach (var id in source.Sections)
         {
             if (changed())
                 return null;
             // A library that is gone or of another type is left out, as in a run.
             if (sections.FirstOrDefault(section => section.Key == id) is not { } library || !PlexSectionTypes.CanBeSynced(library.Type))
+            {
+                complete = false;
                 continue;
+            }
             found.AddRange(library.Type == PlexSectionTypes.Movie
                 ? await plex.ListFilmsAsync(id, stop).ConfigureAwait(false)
                 : await plex.ListEpisodesAsync(id, stop).ConfigureAwait(false));
         }
         if (changed())
             return null;
-        return _latest = new PlexListing(source, found);
+        var listing = new PlexListing(source, found, complete);
+        return Keep(listing) ? listing : null;
     }
 }

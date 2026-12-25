@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Shoko.Abstractions.Core.Exceptions;
+using Shoko.Plugin.PlexReconciler.Domain;
 
 namespace Shoko.Plugin.PlexReconciler.Runtime;
 
@@ -23,8 +24,17 @@ public sealed class PositionLoop(
     public void Enqueue(int fileId)
     {
         var now = time.GetUtcNow();
-        queue.Add(new PositionRequest(null, fileId, null, null, now, HeldUntil(fileId, now) ?? now));
+        Add(new PositionRequest(null, fileId, null, null, now, HeldUntil(fileId, now) ?? now));
     }
+
+    private void Add(PositionRequest request)
+    {
+        if (!queue.Add(request))
+            logger.LogDebug("The resume position of {Item} was not queued: too many others wait", NameOf(request));
+    }
+
+    private static string NameOf(PositionRequest request) =>
+        request.RatingKey is { } key ? $"Plex item {key}" : $"Shoko file {request.FileId}";
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -53,8 +63,7 @@ public sealed class PositionLoop(
         }
         catch (Exception ex) when (ex is not StartupFailedException && !PositionErrors.IsStop(ex, stop))
         {
-            var what = request.RatingKey is { } key ? $"Plex item {key}" : $"Shoko file {request.FileId}";
-            logger.LogWarning("The resume position of {Item} was not copied ({Error})", what, PositionErrors.TextOf(ex));
+            logger.LogWarning("The resume position of {Item} was not copied ({Error})", NameOf(request), PositionErrors.TextOf(ex));
         }
     }
 
@@ -69,17 +78,21 @@ public sealed class PositionLoop(
             var now = time.GetUtcNow();
             if (HeldUntil(fileId, now) is { } due)
             {
-                queue.Add(request with { DueAt = due });
+                Add(request with { DueAt = due });
                 return;
             }
-            foreach (var (file, _) in _attempts.Where(attempt => attempt.Value + BetweenAttempts <= now))
+            foreach (var (file, _) in _attempts.Where(attempt => !Holds(attempt.Value, now)))
                 _attempts.TryRemove(file, out _);
             _attempts[fileId] = now;
         }
-        await positions.SyncOneAsync(request, stop).ConfigureAwait(false);
+        if (await positions.SyncOneAsync(request, stop).ConfigureAwait(false) is { } outcome)
+            logger.LogDebug("{Item}: {Reason}, {Status} ({Detail})", NameOf(request), outcome.Action.Reason, outcome.Status.Value(), outcome.Detail);
     }
 
     /// <summary>When the next attempt for the file may begin; <c>null</c> when it may now.</summary>
     private DateTimeOffset? HeldUntil(int fileId, DateTimeOffset now) =>
-        _attempts.TryGetValue(fileId, out var began) && began + BetweenAttempts > now ? began + BetweenAttempts : null;
+        _attempts.TryGetValue(fileId, out var began) && Holds(began, now) ? began + BetweenAttempts : null;
+
+    /// <summary>An attempt in the future was made before the clock was set back, and holds nothing back.</summary>
+    private static bool Holds(DateTimeOffset began, DateTimeOffset now) => began <= now && now < began + BetweenAttempts;
 }

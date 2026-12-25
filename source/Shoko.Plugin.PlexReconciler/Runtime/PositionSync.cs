@@ -13,14 +13,11 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// <param name="HeldKeys">The items the same run marks or writes a watch for, or plans to. Their positions wait.</param>
 /// <param name="Listing">The items by file, with the Plex address they were read from; what is stored belongs to it.</param>
 /// <param name="Budget">How many writes the run may still make.</param>
-/// <param name="PlexServerChanged">
-/// Whether the settings now name another Plex server or token. For one item also whether anything else changed that its
-/// pair of item and file was found with.
-/// </param>
+/// <param name="PlexServerChanged">Whether the settings now name another Plex server or token.</param>
 /// <param name="Unconfirmed">Whether nothing is written for an action until a movie library is confirmed.</param>
-/// <param name="EveryLibraryRead">
-/// Whether every selected library was read, so that an item not among <paramref name="Items"/> is gone from
-/// the selected libraries.
+/// <param name="WriteForbidden">
+/// For one item: whether other settings changed so that it must not be written any more. A run goes on with those it
+/// started with.
 /// </param>
 public sealed record PositionRun(
     IReadOnlyList<PlexItem> Items,
@@ -32,7 +29,7 @@ public sealed record PositionRun(
     int Budget,
     Func<bool> PlexServerChanged,
     Func<ReconcileAction, bool> Unconfirmed,
-    bool EveryLibraryRead = false);
+    Func<bool>? WriteForbidden = null);
 
 /// <summary>
 /// Copies the owner's resume positions between Plex and Shoko (<c>specs/resume-position.md</c>).
@@ -93,11 +90,13 @@ public sealed class PositionSync(
         var token = config.PlexToken;
         var source = ListingSource.Of(config.PlexUrl, rules);
         var budget = Math.Min(config.MaxWrites, 1);
+        int? film = null; // the library of the item, once it is known to be a film
 
         if (await lookup.FindAsync(fileId, source, rules, SettingsChanged, stop).ConfigureAwait(false) is not var (item, file, path))
             return null;
         if (item.ViewCount > 0 || await plex.HasPlayOfAsync(item.RatingKey, PlexClient.OwnerAccountId, stop).ConfigureAwait(false))
             return null;
+        film = item.IsFilm ? item.Section : null;
         // Else the item may be another server's, or not the file's under the new path map.
         if (SettingsChanged())
             return null;
@@ -105,20 +104,29 @@ public sealed class PositionSync(
         var none = new HashSet<string>();
         var run = new PositionRun(
             [item], none, none, new PathMatcher([file], source.PathMap), new PlexListing(source, [item]),
-            Apply: true, budget, SettingsChanged, _ => false);
+            Apply: true, budget, ServerChanged, _ => false, SettingsChanged);
         var outcomes = new List<Outcome>();
         await new Pass(plex, shoko.ForOwner(), store, seen, time, logger, run, outcomes, stop).RunOneAsync(item, file, path).ConfigureAwait(false);
         return outcomes.SingleOrDefault();
 
+        bool ServerChanged() => Changed(() =>
+            settings.Current is var now
+            && !(string.Equals(now.PlexUrl, source.Server, StringComparison.Ordinal) && string.Equals(now.PlexToken, token, StringComparison.Ordinal)));
+
+        bool SettingsChanged() => ServerChanged() || Changed(() =>
+            settings.Current is var now
+            && settings.Rules is var nowRules
+            && (!now.SyncResumePositions
+                || now.MaxWrites < budget
+                || ListingSource.Of(now.PlexUrl, nowRules) != source
+                || (film is { } section && !nowRules.Confirms(section, source.Server))));
+
         // Settings that can't be read count as changed, as in a run.
-        bool SettingsChanged()
+        bool Changed(Func<bool> compare)
         {
             try
             {
-                var now = settings.Current;
-                return !now.SyncResumePositions
-                    || !string.Equals(now.PlexToken, token, StringComparison.Ordinal)
-                    || ListingSource.Of(now.PlexUrl, settings.Rules) != source;
+                return compare();
             }
             catch (Exception ex)
             {
@@ -236,7 +244,7 @@ public sealed class PositionSync(
             var read = _run.Items.Select(item => item.RatingKey).ToHashSet(StringComparer.Ordinal);
             foreach (var row in conflicts)
             {
-                if (!open.Contains((row.RatingKey, row.FileId)) && (_run.EveryLibraryRead || read.Contains(row.RatingKey)))
+                if (!open.Contains((row.RatingKey, row.FileId)) && (_run.Listing.Complete || read.Contains(row.RatingKey)))
                     _memory.Close(row);
             }
         }
@@ -282,12 +290,12 @@ public sealed class PositionSync(
         private async Task ConflictAsync(PositionPair pair)
         {
             PositionVerdict? stored = null;
-            if (_memory.Stores(pair, PositionVerdict.Conflict) && !_stop.IsCancellationRequested && !_writer.PlexIsGivenUp && !_writer.ServerChanged())
+            if (_memory.Stores(pair, PositionVerdict.Conflict) && !_stop.IsCancellationRequested && !_writer.PlexIsGivenUp && !_writer.SettingsChanged())
             {
                 try
                 {
                     var now = await _writer.ReadAgainAsync(pair).ConfigureAwait(false);
-                    if (!_writer.ServerChanged())
+                    if (!_writer.SettingsChanged())
                     {
                         if (now is null)
                             return;

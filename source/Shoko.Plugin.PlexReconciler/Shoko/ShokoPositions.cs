@@ -25,16 +25,16 @@ public sealed class ShokoPositions(
     /// <summary>The zone a last-updated date without a kind is in: the server's own, unless a test names one.</summary>
     private readonly TimeZoneInfo _serverZone = serverZone ?? TimeZoneInfo.Local;
 
-    private readonly OwnWrites<(int VideoId, int UserId)> _writing = new();
+    private readonly OwnWrites<(int VideoId, int UserId, long PositionMs)> _writing = new();
 
     /// <summary>The <c>ProgressDuration</c> property by the type of the watch data, null where there is none.</summary>
     private static readonly ConcurrentDictionary<Type, PropertyInfo?> OwnDuration = new();
 
     /// <summary>
-    /// True while this adapter is saving the user's position in the video: the <c>VideoUserDataSaved</c> event that
-    /// save raises is the reconciler's own.
+    /// True while this adapter is saving this very position of the user in the video: the <c>VideoUserDataSaved</c> event
+    /// that save raises is the reconciler's own. One with another position is of someone else's save at the same time.
     /// </summary>
-    public bool IsWriting(int videoId, int shokoUserId) => _writing.Contains((videoId, shokoUserId));
+    public bool IsWriting(int videoId, int shokoUserId, long positionMs) => _writing.Contains((videoId, shokoUserId, positionMs));
 
     /// <summary>Whether this is the user the Plex owner syncs with now.</summary>
     public bool IsOwner(int shokoUserId) => shokoUserId == ShokoWatchWriter.OwnerId(users, settings);
@@ -75,9 +75,15 @@ public sealed class ShokoPositions(
 
     private async Task<ShokoPosition> SaveForAsync(Func<(IVideo Video, IUser User)> resolve, long positionMs)
     {
-        var (video, user) = Guard("saving the position", resolve);
+        var (video, user, keptMs) = Guard("saving the position", () =>
+        {
+            var (video, user) = resolve();
+            // Shoko shortens a position that is longer than the file, and raises its event with the shorter one.
+            var kept = video.MediaInfo is { } media ? Math.Min(positionMs, (long)Math.Round(media.Duration.TotalMilliseconds)) : positionMs;
+            return (video, user, kept);
+        });
         var update = new VideoUserDataUpdate { ProgressPosition = TimeSpan.FromMilliseconds(positionMs) };
-        using var mark = _writing.Mark((video.LocalID, user.LocalID));
+        using var mark = _writing.Mark((video.LocalID, user.LocalID, keptMs));
         try
         {
             var saved = await userData.SaveVideoUserData(video, user, update, VideoUserDataSaveReason.PlaybackProgress, updateStatsNow: true).ConfigureAwait(false);

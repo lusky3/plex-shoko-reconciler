@@ -40,6 +40,7 @@ internal sealed class PositionWriter(
     private int _unsavedInARow;
     private int _unansweredReadsInARow;
     private bool _serverChanged;
+    private bool _writeForbidden;
     private bool _sessionsUnreadable;
 
     /// <summary>Copies the position the verdict names, or says why not. Copies and failures use the budget.</summary>
@@ -59,7 +60,7 @@ internal sealed class PositionWriter(
         if (_budget <= 0)
             return new CopyResult(Status.Capped);
         // For a write to Shoko too: Plex is read again before it, and that would be the other server.
-        if (ServerChanged())
+        if (SettingsChanged())
             return new CopyResult(Status.Skipped, Reasons.PlexServerChanged);
         if (PlexIsGivenUp)
             return new CopyResult(Status.Skipped, Reasons.PositionPlexUnknown);
@@ -74,7 +75,7 @@ internal sealed class PositionWriter(
     {
         var problem = await CheckAsync(pair, verdict).ConfigureAwait(false);
         // Asked after the reads and right before the write: what another server answered says nothing.
-        if (ServerChanged())
+        if (SettingsChanged())
             return new CopyResult(Status.Skipped, Reasons.PlexServerChanged);
         if (problem is not null)
             return problem;
@@ -244,5 +245,11 @@ internal sealed class PositionWriter(
     }
 
     /// <summary>Once true it is not asked again, so a change back does not count.</summary>
-    public bool ServerChanged() => _serverChanged = _serverChanged || run.PlexServerChanged();
+    private bool ServerChanged() => _serverChanged = _serverChanged || run.PlexServerChanged();
+
+    /// <summary>
+    /// The same for every setting that forbids a write. It says nothing about a write already made, so the read-back asks
+    /// for the server only.
+    /// </summary>
+    public bool SettingsChanged() => ServerChanged() || (_writeForbidden = _writeForbidden || run.WriteForbidden?.Invoke() == true);
 }

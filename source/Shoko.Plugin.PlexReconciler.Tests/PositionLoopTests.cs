@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
@@ -50,6 +51,9 @@ public sealed class PositionLoopTests : IDisposable
     private readonly PositionQueue _queue;
     private readonly ReconcileWorker _worker;
     private readonly PositionLoop _loop;
+
+    /// <summary>Runs before a save of the plugin returns.</summary>
+    private Action? _duringOwnSave;
 
     /// <summary>How often the libraries were listed.</summary>
     private int _listings;
@@ -134,7 +138,9 @@ public sealed class PositionLoopTests : IDisposable
             {
                 var ms = (long)update.ProgressPosition!.Value.TotalMilliseconds;
                 _ownSaves.Add((video.LocalID, ms));
-                return Task.FromResult<IVideoUserData>(SaveMs(video.LocalID, ms));
+                var saved = SaveMs(video.LocalID, ms);
+                _duringOwnSave?.Invoke();
+                return Task.FromResult<IVideoUserData>(saved);
             });
         return service.Object;
     }
@@ -203,7 +209,7 @@ public sealed class PositionLoopTests : IDisposable
         Assert.False(Directory.Exists(_h.ReportsPath) && Directory.EnumerateFileSystemEntries(_h.ReportsPath).Any());
         Assert.Same(status, _worker.Status);
         Assert.Null(_queue.NextDueAt);
-        Assert.Empty(_log.Entries);
+        Assert.DoesNotContain(_log.Entries, entry => entry.Level > LogLevel.Debug);
     }
 
     [Fact]
@@ -271,6 +277,20 @@ public sealed class PositionLoopTests : IDisposable
         Assert.Equal([("rk1", Ms(12))], _h.Positions.PlexWrites);
         Assert.Null(_queue.NextDueAt);
         Assert.Single(_ownSaves);
+    }
+
+    [Fact]
+    public async Task AnotherPlayersSaveDuringOursIsNotOurs()
+    {
+        Add(1, plex: 10, viewed: 1, shoko: 5, updated: 3);
+        _duringOwnSave = () => Save(1, 12);
+        _loop.Enqueue(1);
+
+        await Next();
+
+        Assert.Equal([(1, Ms(10))], _ownSaves);
+        Assert.Equal(Now.AddMinutes(1), _queue.NextDueAt);
+        Assert.Equal(Now, _h.Seen.ChangedAt(1, 1, Ms(12)));
     }
 
     [Fact]
@@ -370,7 +390,17 @@ public sealed class PositionLoopTests : IDisposable
             case "token": _h.Config.PlexToken = "other-token"; break;
             case "library": _h.Rules.PlexSections.Add(5); break;
             case "off": _h.Config.SyncResumePositions = false; break;
+            case "no writes": _h.Config.MaxWrites = 0; break;
+            case "confirmation": _h.Rules.ConfirmedSections = []; break;
         }
+    }
+
+    private void MakeFilm(int n, bool confirmed)
+    {
+        _h.Plex.Sections = [new(4, "Films", PlexSectionTypes.Movie)];
+        Change(n, item => item with { IsFilm = true });
+        if (confirmed)
+            (_h.Rules.ConfirmedServer, _h.Rules.ConfirmedSections) = (Server, [4]);
     }
 
     // The listing may take minutes, and Plex is read from whatever server the settings name then.
@@ -380,6 +410,7 @@ public sealed class PositionLoopTests : IDisposable
     [InlineData("token")]
     [InlineData("library")]
     [InlineData("off")]
+    [InlineData("no writes")]
     public async Task SettingsThatChangeWhileListingCopyNothing(string changed)
     {
         Add(1);
@@ -414,9 +445,13 @@ public sealed class PositionLoopTests : IDisposable
     [InlineData("server")]
     [InlineData("library")]
     [InlineData("off")]
+    [InlineData("no writes")]
+    [InlineData("confirmation")]
     public async Task SettingsThatChangeRightBeforeTheWriteStopIt(string changed)
     {
         Add(1);
+        if (changed == "confirmation")
+            MakeFilm(1, confirmed: true);
         var reads = 0;
         // The first read is of the item, the second right before the write.
         _h.Positions.OnGetItem = () =>
@@ -430,6 +465,151 @@ public sealed class PositionLoopTests : IDisposable
 
         Assert.Equal(2, reads);
         AssertNothingCopied();
+    }
+
+    // The write is made by then. Only another server or token makes what the read-back says worthless.
+    [Theory]
+    [InlineData("off", PositionRow.Applied)]
+    [InlineData("path map", PositionRow.Applied)]
+    [InlineData("library", PositionRow.Applied)]
+    [InlineData("no writes", PositionRow.Applied)]
+    [InlineData("server", PositionRow.Failed)]
+    [InlineData("token", PositionRow.Failed)]
+    public async Task OnlyAnotherServerSpoilsTheReadBack(string changed, string result)
+    {
+        Add(1);
+        _h.Positions.OnSaved = () => ChangeSettings(changed);
+
+        Save(1, 10);
+        await Next();
+
+        Assert.Single(_h.Positions.PlexWrites);
+        Assert.Equal(result, _h.PositionStore.Get("rk1", Scope)?.Result);
+    }
+
+    private void InLibrary5(int n)
+    {
+        if (!_h.Rules.PlexSections.Contains(5))
+            _h.Rules.PlexSections.Add(5);
+        Change(n, item => item with { Section = 5 });
+    }
+
+    private static readonly PlexSection[] OnlyLibrary4 = [new(4, "Shows", PlexSectionTypes.Show)];
+
+    [Fact]
+    public async Task ARunsIncompleteListingIsUsedWhenThereIsNoOther()
+    {
+        Add(1);
+        Add(2);
+        InLibrary5(2);
+        _h.Plex.Sections = OnlyLibrary4;
+        await _h.Run();
+
+        Save(1, 10);
+        await Next();
+
+        Assert.Equal(1, _listings);
+        Assert.Equal([("rk1", Ms(10))], _h.Positions.PlexWrites);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnIncompleteListingDoesNotReplaceACompleteOne(bool ofARun)
+    {
+        Add(1);
+        Add(2);
+        InLibrary5(2);
+        await _h.Run();
+        _h.Plex.Sections = OnlyLibrary4;
+        if (ofARun)
+            await _h.Run();
+        else
+        {
+            _h.AddFile(3, 1003, 53, "/shoko/a/not-in-plex.mkv");
+            _loop.Enqueue(3);
+            await Next();
+        }
+
+        Save(2, 10);
+        await Next();
+
+        Assert.Equal(2, _listings);
+        Assert.Equal([("rk2", Ms(10))], _h.Positions.PlexWrites);
+    }
+
+    // The item of the unread library may share the file, which only the complete listing knows.
+    [Fact]
+    public async Task ASharedFileIsNotTakenForASingleOneByAnIncompleteListing()
+    {
+        Add(1);
+        _h.AddItem("rk2", "/plex/a/e1.mkv");
+        InLibrary5(2);
+        await _h.Run();
+        _h.Plex.Sections = OnlyLibrary4;
+
+        Save(1, 10);
+        await Next();
+
+        Assert.Equal(2, _listings);
+        AssertNothingCopied();
+    }
+
+    [Theory]
+    [InlineData("rating key", "rk9")]
+    [InlineData("paths", "rk1")]
+    [InlineData("second item gone", "rk1")]
+    public async Task AnItemWithANewRatingKeyIsFoundByListingAgain(string change, string key)
+    {
+        Add(1);
+        _h.Shoko.Files[1] = _h.Shoko.Files[1] with { AbsolutePaths = new[] { "/shoko/a/e1.mkv", "/shoko/copy/e1.mkv" } };
+        if (change == "second item gone")
+            _h.AddItem("rk2", "/plex/a/e1.mkv");
+        await _h.Run();
+        switch (change)
+        {
+            case "rating key": Change(1, item => item with { RatingKey = "rk9" }); break;
+            case "paths": Change(1, item => item with { Paths = new[] { "/plex/copy/e1.mkv" } }); break;
+            default: _h.Plex.Items.RemoveAt(1); break;
+        }
+
+        Save(1, 10);
+        await Next();
+
+        Assert.Equal(2, _listings);
+        Assert.Equal([(key, Ms(10))], _h.Positions.PlexWrites);
+    }
+
+    [Fact]
+    public async Task AFileThatHasTwoItemsListsOncePerHour()
+    {
+        Add(1);
+        _h.AddItem("rk2", "/plex/a/e1.mkv");
+        await _h.Run();
+
+        for (var minute = 0; minute <= 60; minute += 10)
+        {
+            _h.Clock.Now = Now.AddMinutes(minute);
+            Save(1, 5 + (minute / 10));
+            await Next();
+            Assert.Equal(minute < 60 ? 2 : 3, _listings);
+        }
+        AssertNothingCopied();
+    }
+
+    [Fact]
+    public async Task AClockSetBackDoesNotHoldBackTheListing()
+    {
+        Add(1);
+        _h.Plex.Items.Clear();
+        _loop.Enqueue(1);
+        await Next();
+
+        _h.Clock.Now = Now.AddDays(-1);
+        _loop.Enqueue(1);
+        await Next();
+
+        Assert.Equal(2, _listings);
     }
 
     [Theory]
@@ -486,17 +666,20 @@ public sealed class PositionLoopTests : IDisposable
         AssertNothingCopied();
     }
 
+    // Until the libraries may be listed again.
     [Fact]
     public async Task AnItemWhosePathsChangedSinceTheListingIsLeftAlone()
     {
         Add(1);
         _h.Shoko.Files[1] = _h.Shoko.Files[1] with { AbsolutePaths = new[] { "/shoko/a/e1.mkv", "/shoko/copy/e1.mkv" } };
-        await _h.Run();
+        _loop.Enqueue(1);
+        await Next();
         Change(1, item => item with { Paths = new[] { "/plex/copy/e1.mkv" } });
 
         Save(1, 10);
         await Next();
 
+        Assert.Equal(1, _listings);
         AssertNothingCopied();
     }
 
@@ -508,12 +691,7 @@ public sealed class PositionLoopTests : IDisposable
     {
         Add(1);
         if (library.StartsWith("film", StringComparison.Ordinal))
-        {
-            _h.Plex.Sections = [new(4, "Films", PlexSectionTypes.Movie)];
-            Change(1, item => item with { IsFilm = true });
-        }
-        if (copied)
-            (_h.Rules.ConfirmedServer, _h.Rules.ConfirmedSections) = (Server, [4]);
+            MakeFilm(1, confirmed: copied);
         await _h.Run();
         if (library.StartsWith("moved", StringComparison.Ordinal))
             Change(1, item => item with { Section = 5 });
@@ -696,6 +874,93 @@ public sealed class PositionLoopTests : IDisposable
     }
 
     [Fact]
+    public async Task AClockSetBackDoesNotHoldBackAFile()
+    {
+        Add(1);
+        Save(1, 10);
+        await Next();
+
+        _h.Clock.Now = Now.AddDays(-1);
+        Save(1, 11);
+
+        Assert.Equal(Now.AddDays(-1), _queue.NextDueAt);
+        await Next();
+        Assert.Null(_queue.NextDueAt);
+    }
+
+    private void FillQueue()
+    {
+        for (var i = 0; i < PositionQueue.MaxPending; i++)
+            _queue.Add(new PositionRequest($"{i}", null, null, null, Now, Now.AddDays(1)));
+    }
+
+    private const string Refused = "The resume position of Shoko file 1 was not queued: too many others wait";
+
+    [Fact]
+    public void AFullQueueIsLogged()
+    {
+        Add(1);
+        FillQueue();
+
+        Save(1, 10);
+
+        Assert.Equal([(LogLevel.Debug, Refused)], _log.Entries);
+    }
+
+    [Fact]
+    public async Task AFullQueueIsLoggedForARequestThatComesTooEarly()
+    {
+        Add(1);
+        _loop.Enqueue(1);
+        await Next();
+        _queue.Add(new PositionRequest(null, 1, null, null, _h.Clock.Now, _h.Clock.Now));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = _worker.RunExclusiveAsync(_ => release.Task, Ct);
+        var next = Next();
+        FillQueue();
+
+        release.SetResult();
+        await run;
+        await next;
+
+        Assert.Equal([(LogLevel.Debug, Refused)], _log.Entries);
+    }
+
+    [Fact]
+    public async Task WhatBecameOfARequestIsLogged()
+    {
+        Add(1);
+        _h.Positions.Playing.Add("rk1");
+
+        Save(1, 10);
+        await Next();
+
+        Assert.Equal(
+            [(LogLevel.Debug, "Shoko file 1: position_shoko_newer, skipped (position_playing; Plex none, Shoko 0:10:00)")], _log.Entries);
+    }
+
+    [Fact]
+    public async Task AStopEndsTheWaitForTheRunTurn()
+    {
+        Add(1);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = _worker.RunExclusiveAsync(_ => release.Task, Ct);
+        var queue = new PositionQueue(new FakeTimeProvider(Now));
+        using var loop = Loop(_worker, queue);
+        loop.Enqueue(1);
+        await loop.StartAsync(Ct);
+        Assert.True(SpinWait.SpinUntil(() => queue.NextDueAt is null, TimeSpan.FromSeconds(30)));
+
+        await loop.StopAsync(Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.True(loop.ExecuteTask!.IsCompletedSuccessfully);
+        release.SetResult();
+        await run;
+        Assert.Empty(_h.Positions.Calls);
+        Assert.Empty(_log.Entries);
+    }
+
+    [Fact]
     public async Task AFailureDoesNotEndTheLoop()
     {
         Add(1);
@@ -717,7 +982,7 @@ public sealed class PositionLoopTests : IDisposable
 
         Assert.True(loop.ExecuteTask!.IsCompletedSuccessfully);
         Assert.Equal("rk2", Assert.Single(_h.Positions.PlexWrites).Key);
-        Assert.Equal("The resume position of Shoko file 1 was not copied (InvalidOperationException)", Assert.Single(_log.Entries).Message);
+        Assert.Equal("The resume position of Shoko file 1 was not copied (InvalidOperationException)", Assert.Single(_log.Entries, entry => entry.Level > LogLevel.Debug).Message);
     }
 
     [Fact]
