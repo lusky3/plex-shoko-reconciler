@@ -10,7 +10,8 @@ internal sealed record PositionPair(PlexItem Item, ShokoVideoEntry File, string 
 
     public int FileId => File.VideoId;
 
-    public long PlexMs => Item.ViewOffsetMs;
+    /// <summary>Only for an item whose position could be read: an unknown one must never pass for none.</summary>
+    public long PlexMs => Item.ViewOffsetMs!.Value;
 
     public long ShokoMs => Shoko.PositionMs;
 }
@@ -20,7 +21,7 @@ internal static class PositionCandidates
 {
     /// <summary>
     /// The items nobody has played whose paths are all one Shoko file that no other item uses (I-1, I-2). Those the run
-    /// holds back are among them: the caller leaves them for a later run.
+    /// holds back, or whose position in Plex is not known, are among them: the caller leaves them for a later run.
     /// </summary>
     public static List<(PlexItem Item, ShokoVideoEntry File, string Path)> Of(PositionRun run)
     {

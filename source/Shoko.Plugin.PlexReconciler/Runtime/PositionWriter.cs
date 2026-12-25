@@ -129,7 +129,7 @@ internal sealed class PositionWriter(
         }
     }
 
-    /// <summary>Both sides as they are now; <c>null</c> when the item is gone, watched or no longer this file.</summary>
+    /// <summary>Both sides as they are now; <c>null</c> when the item is gone, watched, no longer this file or without a readable position.</summary>
     public async Task<PositionPair?> ReadAgainAsync(PositionPair pair)
     {
         PlexItem? item;
@@ -150,7 +150,7 @@ internal sealed class PositionWriter(
             throw;
         }
         var position = shoko.Read(pair.FileId);
-        return item is null || item.ViewCount > 0 || item.Paths != pair.Item.Paths || position.Watched || position.OwnTimeline
+        return item is not { ViewOffsetMs: not null, ViewCount: <= 0 } || item.Paths != pair.Item.Paths || position.Watched || position.OwnTimeline
             ? null
             : pair with { Item = item, Shoko = position };
     }
@@ -223,7 +223,7 @@ internal sealed class PositionWriter(
             try
             {
                 var item = await plex.GetItemAsync(pair.Key, CancellationToken.None).ConfigureAwait(false);
-                if (item is not null && PositionPlanner.Same(item.ViewOffsetMs, pair.ShokoMs) && !ServerChanged())
+                if (item?.ViewOffsetMs is { } shown && PositionPlanner.Same(shown, pair.ShokoMs) && !ServerChanged())
                     return true;
             }
             catch (Exception ex)

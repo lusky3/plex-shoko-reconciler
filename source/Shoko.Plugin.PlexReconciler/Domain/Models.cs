@@ -69,6 +69,8 @@ public sealed record ShokoUserWatches(
 /// Report only: what a person calls the item (see <see cref="DisplayTitle"/> and <see cref="FilmTitle"/>), or null
 /// when Plex sent nothing usable. It comes from Plex metadata, so treat it as untrusted text.
 /// </param>
+/// <param name="ViewOffsetMs">The resume position, 0 without one and null when Plex sent one that can't be read.</param>
+/// <param name="DurationMs">0 when it is missing or can't be read.</param>
 public sealed record PlexItem(
     string RatingKey,
     int Section,
@@ -77,7 +79,7 @@ public sealed record PlexItem(
     DateTimeOffset? LastViewedAt,
     string? Title = null,
     bool IsFilm = false,
-    long ViewOffsetMs = 0,
+    long? ViewOffsetMs = 0,
     long DurationMs = 0)
 {
     /// <summary>

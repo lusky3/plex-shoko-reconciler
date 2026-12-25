@@ -125,6 +125,17 @@ public sealed class PositionPlannerTests
     }
 
     [Fact]
+    public void I5_an_absurd_position_or_length_does_not_overflow()
+    {
+        // Each would wrap round and land on the other side of the threshold.
+        const long Huge = long.MaxValue / 50;
+        Assert.Equal(PositionVerdict.PlexPastThreshold, PositionPlanner.Decide(
+            new PlexSide(Huge, Duration, null), new ShokoSide(0, null, null), null, 90));
+        Assert.Equal(PositionVerdict.ToShoko, PositionPlanner.Decide(
+            new PlexSide(600_000, Huge * 2, null), new ShokoSide(0, null, null), null, 90));
+    }
+
+    [Fact]
     public void AfterTheLastWriteWasOursAndTheLedgerIsLostNothingOlderWins()
     {
         // Plex's view time is that of our own write, then Shoko moves on
@@ -223,5 +234,8 @@ public sealed class PositionPlannerTests
         Assert.True(PositionPlanner.Same(304_999, 300_000));
         Assert.False(PositionPlanner.Same(300_000, 305_000));
         Assert.False(PositionPlanner.Same(305_000, 300_000));
+        // On the two sides of 60 seconds one of them counts as none.
+        Assert.False(PositionPlanner.Same(59_000, 61_000));
+        Assert.True(PositionPlanner.Same(0, 59_000));
     }
 }

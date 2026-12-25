@@ -795,6 +795,24 @@ public sealed class PositionRunTests : IDisposable
         Assert.Equal(new StoredPosition(Ms(10), Ms(10)), Stored());
     }
 
+    // 59 seconds count as none, so they are not the 61 that were written.
+    [Fact]
+    public async Task APositionJustBelowAMinuteIsNotTheOneWritten()
+    {
+        Add(1, plex: 59 / 60.0, shoko: 61 / 60.0);
+        Add(2, plex: 61 / 60.0, shoko: 59 / 60.0);
+        Positions.PlexKeepsItsPosition = true;
+        Positions.ThrowOnShokoSave = new ShokoException("save failed");
+
+        var rows = PositionRows(await _h.Run());
+
+        Assert.Equal(["failed", "failed"], rows.Select(row => row.Status));
+        Assert.StartsWith("position_not_saved; ", rows[0].Detail, StringComparison.Ordinal);
+        Assert.StartsWith("save failed; ", rows[1].Detail, StringComparison.Ordinal);
+        Assert.Equal(0, Stored(1)!.ShokoMs); // so both are tried again
+        Assert.Equal(0, Stored(2)!.PlexMs);
+    }
+
     [Fact]
     public async Task ASlowPlexIsReadAgain()
     {
@@ -1207,6 +1225,91 @@ public sealed class PositionRunTests : IDisposable
 
         Assert.Empty(Positions.ShokoWrites);
         Assert.Equal(Ms(8), Positions.Shoko[1].PositionMs);
+    }
+
+    [Fact]
+    public async Task APositionThatFellBelowAMinuteBeforeTheWriteHasChanged()
+    {
+        Add(1, plex: 61 / 60.0, shoko: 10, viewed: 3, updated: 1);
+        BeforeTheWrite(() => Change(1, item => item with { ViewOffsetMs = 59_000 }));
+
+        Assert.StartsWith("position_changed; ", Assert.Single(await Sync(HoursAgo(1))).Detail, StringComparison.Ordinal);
+
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public async Task AConflictWhoseSidesBothCrossedAMinuteIsStoredAgain()
+    {
+        Add(1, plex: 61 / 60.0, shoko: 59 / 60.0);
+        _h.PositionStore.Conflict("rk1", 1, Scope, 58_000, 62_000);
+
+        Assert.Equal("position_conflict", Assert.Single(PositionRows(await _h.Run())).Reason);
+
+        Assert.Equal(new StoredPosition(Ms(61 / 60.0), Ms(59 / 60.0), InConflict: true), Stored());
+    }
+
+    // ---- a position Plex did not send in a readable form (I-4) ----------------------------------------------
+
+    [Fact]
+    public async Task AnUnreadablePlexPositionIsNotTakenForNone()
+    {
+        Add(1, plex: 0, shoko: 10);
+        Change(1, item => item with { ViewOffsetMs = null });
+
+        Assert.Empty(PositionRows(await _h.Run()));
+
+        AssertNothingWritten();
+        Assert.Empty(Positions.Calls);
+        Assert.Empty(_h.PositionStore.All(Scope));
+    }
+
+    [Fact]
+    public async Task AnUnreadablePlexPositionDoesNotKeepTheItemFromTheWatchSync()
+    {
+        _h.NewWatch(1, 1001, 51, "rk1");
+        Change(1, item => item with { ViewOffsetMs = null });
+
+        Assert.Equal(1, (await _h.Run()).Count(Status.Applied));
+    }
+
+    [Theory]
+    [InlineData(0, 10)]
+    [InlineData(10, 0)]
+    public async Task APlexPositionThatIsUnreadableBeforeTheWriteDropsIt(double plex, double shoko)
+    {
+        Add(1, plex, shoko);
+        BeforeTheWrite(() => Change(1, item => item with { ViewOffsetMs = null }));
+
+        var row = Assert.Single(PositionRows(await _h.Run()));
+
+        Assert.Equal("skipped", row.Status);
+        Assert.StartsWith("position_changed; ", row.Detail, StringComparison.Ordinal);
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public async Task AnUnreadablePlexPositionDoesNotShowThatAWriteWasSaved()
+    {
+        Add(1, plex: 0, shoko: 10);
+        Positions.OnSaved = () => Positions.OnGetItem = () => Change(1, item => item with { ViewOffsetMs = null });
+        Positions.PlexKeepsItsPosition = true;
+
+        Assert.Equal("failed", Assert.Single(PositionRows(await _h.Run())).Status);
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)] // watched too, so nobody can settle it
+    public async Task AConflictOfAnItemWithAnUnreadablePlexPositionStaysOpen(bool watched, int open)
+    {
+        await AConflict();
+        Change(1, item => item with { ViewOffsetMs = null, ViewCount = watched ? 1 : 0 });
+
+        await _h.Run();
+
+        Assert.Equal(open, _h.PositionStore.Conflicts(Scope));
+        Assert.Equal((Ms(10), Ms(8)), (Stored()!.PlexMs, Stored()!.ShokoMs));
     }
 
     [Fact]

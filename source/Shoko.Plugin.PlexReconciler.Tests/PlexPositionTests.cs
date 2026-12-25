@@ -36,20 +36,21 @@ public sealed class PlexPositionTests
     [Theory]
     [InlineData(""", "viewOffset": 600000, "duration": 1440000""", 600000, 1440000)]
     [InlineData(""", "viewOffset": "600000", "duration": "1440000" """, 600000, 1440000)]
-    [InlineData(""", "viewOffset": "x", "duration": "x" """, 0, 0)]
-    [InlineData(""", "viewOffset": -5, "duration": -5""", 0, 0)]
-    [InlineData(""", "viewOffset": 1.5, "duration": {}""", 0, 0)]
+    [InlineData(""", "viewOffset": "x", "duration": "x" """, null, 0)]
+    [InlineData(""", "viewOffset": -5, "duration": -5""", null, 0)]
+    [InlineData(""", "viewOffset": 1.5, "duration": {}""", null, 0)]
     [InlineData(""", "viewOffset": null, "duration": "\ud800" """, 0, 0)]
+    [InlineData(""", "viewOffset": "\ud800" """, null, 0)]
     [InlineData("", 0, 0)]
-    public async Task AListingReadsPositionAndLength(string members, long offset, long duration)
+    public async Task AListingReadsPositionAndLength(string members, int? offset, long duration)
     {
         var client = Client(new Handler(Metadata($$"""{"ratingKey": "55"{{members}}}""")));
 
         var episode = Assert.Single(await client.ListEpisodesAsync(4, TestContext.Current.CancellationToken));
         var film = Assert.Single(await client.ListFilmsAsync(4, TestContext.Current.CancellationToken));
 
-        Assert.Equal((offset, duration), (episode.ViewOffsetMs, episode.DurationMs));
-        Assert.Equal((offset, duration), (film.ViewOffsetMs, film.DurationMs));
+        Assert.Equal(((long?)offset, duration), (episode.ViewOffsetMs, episode.DurationMs));
+        Assert.Equal(((long?)offset, duration), (film.ViewOffsetMs, film.DurationMs));
     }
 
     [Theory]

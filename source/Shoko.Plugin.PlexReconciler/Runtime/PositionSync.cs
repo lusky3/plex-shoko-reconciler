@@ -121,7 +121,7 @@ public sealed class PositionSync(
             var candidates = PositionCandidates.Of(_run);
             var rows = _store.All(_scope);
             var conflicts = _run.Apply ? rows.Values.Where(row => row.Result == PositionRow.Conflict).ToList() : [];
-            if (conflicts.Count == 0 && candidates.TrueForAll(candidate => _run.HeldKeys.Contains(candidate.Item.RatingKey)))
+            if (conflicts.Count == 0 && candidates.TrueForAll(candidate => Waits(candidate.Item)))
                 return;
             if (AskShoko(_shoko.ReadAll, _logger, _outcomes, _stop) is not { } positions)
                 return;
@@ -136,13 +136,19 @@ public sealed class PositionSync(
                 .Where(pair => !pair.Shoko.Watched && !pair.Shoko.OwnTimeline)
                 .ToList();
             CloseSettled(conflicts, eligible);
-            foreach (var pair in eligible.Where(pair => !_run.HeldKeys.Contains(pair.Key)))
+            foreach (var pair in eligible.Where(pair => !Waits(pair.Item)))
                 await HandleAsync(pair).ConfigureAwait(false);
         }
 
         /// <summary>
+        /// Whether the item is left for a later run: this one writes a mark or watch for it, or Plex's position could not
+        /// be read and must not pass for none (I-4).
+        /// </summary>
+        private bool Waits(PlexItem item) => item.ViewOffsetMs is null || _run.HeldKeys.Contains(item.RatingKey);
+
+        /// <summary>
         /// Closes the conflicts that nobody can settle any more, because no later run would look at their item (U-4).
-        /// An item that is only held back is still eligible. One that was not read is gone only when every library was.
+        /// An item that only waits is still eligible. One that was not read is gone only when every library was.
         /// </summary>
         private void CloseSettled(List<PositionRow> conflicts, List<PositionPair> eligible)
         {

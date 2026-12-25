@@ -278,10 +278,18 @@ public sealed class ScenarioTests : IDisposable
             .Select(l => l.Where)
             .ToList();
         // plus the plex.tv PIN creation (an account-link POST, not watch state)
-        Assert.All(writes, w => Assert.True(
-            w.Contains("SaveVideoUserData") || w.Contains("scrobble") || w.StartsWith("PlexOAuthClient.cs:", StringComparison.Ordinal)
-                || (w.StartsWith("PlexClient.Positions.cs:", StringComparison.Ordinal) && w.Contains("HttpMethod.Post, TimelinePath,")),
-            w));
+        var other = writes
+            .Where(w => !w.Contains("SaveVideoUserData") && !w.Contains("scrobble") && !w.StartsWith("PlexOAuthClient.cs:", StringComparison.Ordinal))
+            .ToList();
+        // One place writes a position: the POST in SavePositionAsync.
+        var position = Assert.Single(other);
+        Assert.StartsWith("PlexClient.Positions.cs:", position, StringComparison.Ordinal);
+        Assert.Contains("HttpMethod.Post, TimelinePath,", position);
+        var method = SourceLines()
+            .Where(l => l.Where.StartsWith("PlexClient.Positions.cs:", StringComparison.Ordinal))
+            .TakeWhile(l => l.Where != position)
+            .Last(l => l.Line.StartsWith("    public ", StringComparison.Ordinal));
+        Assert.Contains(" SavePositionAsync(", method.Line);
     }
 
     // 14/15 -----------------------------------------------------------------------------------------------------

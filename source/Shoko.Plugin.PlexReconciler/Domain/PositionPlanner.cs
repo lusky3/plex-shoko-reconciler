@@ -91,7 +91,7 @@ public static class PositionPlanner
         if (winnerMs == 0)
             return PositionVerdict.Store;
         // Without a duration the percentage is unknown, and it counts as reached.
-        if (plex.DurationMs <= 0 || winnerMs * 100 >= plex.DurationMs * (thresholdPercent ?? FallbackThreshold))
+        if (plex.DurationMs <= 0 || (Int128)winnerMs * 100 >= (Int128)plex.DurationMs * (thresholdPercent ?? FallbackThreshold))
             return fromPlex ? PositionVerdict.PlexPastThreshold : PositionVerdict.ShokoPastThreshold;
         if (fromPlex)
             return PositionVerdict.ToShoko;
@@ -99,8 +99,8 @@ public static class PositionPlanner
         return thresholdPercent is null ? PositionVerdict.ShokoPastThreshold : PositionVerdict.ToPlex;
     }
 
-    /// <summary>Whether two positions count as the same.</summary>
-    public static bool Same(long a, long b) => Math.Abs(a - b) < SameWithinMs;
+    /// <summary>Whether two positions count as the same. One that counts as none is the same only as another such.</summary>
+    public static bool Same(long a, long b) => Math.Abs(OrNone(a) - OrNone(b)) < SameWithinMs;
 
     /// <summary>The position, or 0 when it counts as none.</summary>
     public static long OrNone(long positionMs) => positionMs < NoneBelowMs ? 0 : positionMs;

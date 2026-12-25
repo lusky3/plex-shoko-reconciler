@@ -571,7 +571,7 @@ public sealed partial class PlexClient : IPlexClient
         return new PlexItem(ParseScalarString(rkEl), section, ParsePartPaths(m), ParseViewCount(m), ParseLastViewedAt(m))
         {
             ViewOffsetMs = OptionalMilliseconds(m, "viewOffset"),
-            DurationMs = OptionalMilliseconds(m, "duration"),
+            DurationMs = OptionalMilliseconds(m, "duration") ?? 0,
         };
     }
 
@@ -599,16 +599,21 @@ public sealed partial class PlexClient : IPlexClient
         };
     }
 
-    /// <summary>A position or a length. Only position sync uses them, so nothing in them fails the item: an unusable one is 0.</summary>
-    private static long OptionalMilliseconds(JsonElement entry, string name)
+    /// <summary>
+    /// A position or a length: 0 when it is missing, <c>null</c> when it can't be read or is negative. Only position sync
+    /// uses them, so nothing in them fails the item.
+    /// </summary>
+    private static long? OptionalMilliseconds(JsonElement entry, string name)
     {
         try
         {
-            return entry.TryGetProperty(name, out var el) ? Math.Max(0, ParseInt64(el)) : 0;
+            if (!entry.TryGetProperty(name, out var el) || el.ValueKind == JsonValueKind.Null)
+                return 0;
+            return ParseInt64(el) is >= 0 and var value ? value : null;
         }
         catch (Exception ex) when (IsMalformedBody(ex))
         {
-            return 0;
+            return null;
         }
     }
 
