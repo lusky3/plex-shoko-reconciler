@@ -909,6 +909,94 @@ public sealed class PositionRunTests : IDisposable
         Assert.Empty(_h.PositionStore.All(Server));
     }
 
+    // ---- a conflict that can no longer be settled (U-4) ----------------------------------------------------
+
+    /// <summary>One item with a conflict that the run before stored.</summary>
+    private async Task AConflict()
+    {
+        Add(1, plex: 10, shoko: 8);
+        await _h.Run();
+        Assert.Equal(1, _h.PositionStore.Conflicts(Server));
+    }
+
+    [Theory]
+    [InlineData("watched in Plex")]
+    [InlineData("played by history only")]
+    [InlineData("watched in Shoko")]
+    [InlineData("own timeline")]
+    [InlineData("two files")]
+    [InlineData("file used twice")]
+    [InlineData("gone from Plex")]
+    public async Task AConflictOfAnItemThatIsNoLongerEligibleIsClosed(string why)
+    {
+        await AConflict();
+        switch (why)
+        {
+            case "watched in Plex": Change(1, item => item with { ViewCount = 1, LastViewedAt = Now }); break;
+            case "played by history only": _h.Plex.History["rk1"] = [Now]; break;
+            case "watched in Shoko": Positions.Shoko[1] = Positions.Shoko[1] with { Watched = true }; break;
+            case "own timeline": Positions.Shoko[1] = Positions.Shoko[1] with { OwnTimeline = true }; break;
+            case "two files": Change(1, item => item with { Paths = new[] { "/plex/a/e1.mkv", "/plex/a/other.mkv" } }); break;
+            case "file used twice": _h.Plex.Items.Add(_h.Plex.Items[0] with { RatingKey = "rk9" }); break;
+            default: _h.Plex.Items.Clear(); break;
+        }
+
+        var rows = PositionRows(await _h.Run());
+
+        Assert.Empty(rows);
+        Assert.Equal(0, _h.PositionStore.Conflicts(Server));
+        Assert.Equal(new StoredPosition(Ms(10), Ms(8)), Stored()); // the positions stay
+    }
+
+    [Theory]
+    [InlineData("held back")]
+    [InlineData("library not found")]
+    [InlineData("dry run")]
+    [InlineData("scoped run")]
+    [InlineData("setting off")]
+    [InlineData("Shoko not read")]
+    public async Task AConflictIsKeptWhenTheRunCannotTellThatItIsOver(string why)
+    {
+        await AConflict();
+        var apply = true;
+        RunScope? scope = null;
+        switch (why)
+        {
+            // AniDB has it as watched, so this run marks it played in Plex and its position waits.
+            case "held back": _h.Shoko.MyList[0] = Ml(1001, 51, "2026-01-05T10:00:00+00:00"); break;
+            case "library not found":
+                _h.Rules.PlexSections = [4, 12];
+                _h.Plex.Items.Clear();
+                break;
+            case "dry run": apply = false; _h.Plex.Items.Clear(); break;
+            case "scoped run": scope = new RunScope(RatingKeys: new HashSet<string> { "rk1" }); _h.Plex.Items.Clear(); break;
+            case "setting off": _h.Config.SyncResumePositions = false; _h.Plex.Items.Clear(); break;
+            default: Positions.ThrowOnReadAll = new ShokoException("read failed"); _h.Plex.Items.Clear(); break;
+        }
+
+        await _h.Run(apply: apply, scope: scope);
+
+        Assert.Equal(1, _h.PositionStore.Conflicts(Server));
+    }
+
+    // The film is still there and unplayed; only nothing is written for it until the library is confirmed.
+    [Fact]
+    public async Task AConflictOfAFilmInAnUnconfirmedLibraryIsKept()
+    {
+        _h.Plex.Sections = [new PlexSection(4, "Films", PlexSectionTypes.Movie)];
+        _h.Rules.ConfirmedSections = [4];
+        _h.Rules.ConfirmedServer = Server;
+        Add(1, plex: 10, shoko: 8);
+        Change(1, item => item with { IsFilm = true });
+        await _h.Run();
+        Assert.Equal(1, _h.PositionStore.Conflicts(Server));
+        _h.Rules.ConfirmedSections = [];
+
+        await _h.Run();
+
+        Assert.Equal(1, _h.PositionStore.Conflicts(Server));
+    }
+
     // ---- a winner that is not copied (W-5) -----------------------------------------------------------------
 
     /// <summary>

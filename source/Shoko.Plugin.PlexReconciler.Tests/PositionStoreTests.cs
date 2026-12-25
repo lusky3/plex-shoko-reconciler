@@ -280,23 +280,23 @@ public sealed class PositionStoreTests : IDisposable
         var store = new PositionStore(ledger);
         var action = new ReconcileAction(ActionKind.MarkPlexPlayed, Rule.R1, "rk1", null, null, [], null, "r");
         var cancel = TestContext.Current.CancellationToken;
-        var write = new Thread(() => ledger.Start("run", action));
+        Exception? writeError = null, readError = null;
+        var write = new Thread(() => writeError = Record.Exception(() => ledger.Start("run", action)));
         write.Start();
         Assert.True(ledger.Writing.Wait(TimeSpan.FromSeconds(30), cancel));
 
-        using var reading = new ManualResetEventSlim();
-        var read = new Thread(() =>
-        {
-            reading.Set();
-            store.Get("rk1", Server);
-        });
+        var read = new Thread(() => readError = Record.Exception(() => store.Get("rk1", Server)));
         read.Start();
-        Assert.True(reading.Wait(TimeSpan.FromSeconds(30), cancel));
+        // Until the read waits or is over, so that one that takes no lock cannot pass by being slow.
+        Assert.True(SpinWait.SpinUntil(
+            () => (read.ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) != 0, TimeSpan.FromSeconds(30)));
         var early = read.Join(TimeSpan.FromMilliseconds(300));
         ledger.Resume.Set();
 
         Assert.True(write.Join(TimeSpan.FromSeconds(30)));
         Assert.True(read.Join(TimeSpan.FromSeconds(30)));
+        Assert.Null(writeError);
+        Assert.Null(readError);
         Assert.False(early);
     }
 }

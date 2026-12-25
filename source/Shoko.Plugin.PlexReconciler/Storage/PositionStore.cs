@@ -89,6 +89,9 @@ public sealed class PositionStore(LedgerStore ledger, TimeProvider? time = null)
         VALUES ($key, $file, $server, $plex, $shoko, $now, $result, $direction, $from, $to, $now)
         """;
 
+    private const string CloseStatement =
+        "UPDATE positions SET result = NULL, result_at = NULL WHERE server = $server AND rating_key = $key AND result = $conflict";
+
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
     /// <summary>Every row of one Plex server, by rating key.</summary>
@@ -117,6 +120,14 @@ public sealed class PositionStore(LedgerStore ledger, TimeProvider? time = null)
     /// <summary>Stores both positions with the mark of a conflict.</summary>
     public void Conflict(string ratingKey, int fileId, string server, long plexMs, long shokoMs) =>
         Write(ConflictStatement, ratingKey, fileId, server, plexMs, shokoMs, ("$conflict", PositionRow.Conflict));
+
+    /// <summary>Ends an open conflict and leaves both positions as they are stored.</summary>
+    public void CloseConflict(string ratingKey, string server) =>
+        ledger.Use(db =>
+        {
+            LedgerStore.Execute(db, CloseStatement, [("$server", server), ("$key", ratingKey), ("$conflict", PositionRow.Conflict)]);
+            return true;
+        });
 
     /// <summary>Stores what both sides hold and the copy that was made or failed.</summary>
     public void Copied(

@@ -17,6 +17,9 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// <param name="ShokoChangedAt">
 /// When the plugin saw the file's position in Shoko change to the given one. Without it, Shoko is never certainly newer.
 /// </param>
+/// <param name="EveryLibraryRead">
+/// Whether every selected library was read, so that an item not among <paramref name="Items"/> is gone from Plex.
+/// </param>
 public sealed record PositionRun(
     IReadOnlyList<PlexItem> Items,
     IReadOnlySet<string> Played,
@@ -28,12 +31,14 @@ public sealed record PositionRun(
     int Budget,
     Func<bool> PlexServerChanged,
     Func<ReconcileAction, bool> Unconfirmed,
-    Func<int, long, DateTimeOffset?>? ShokoChangedAt = null);
+    Func<int, long, DateTimeOffset?>? ShokoChangedAt = null,
+    bool EveryLibraryRead = false);
 
 /// <summary>
 /// Copies the owner's resume positions between Plex and Shoko (<c>specs/resume-position.md</c>).
 /// For each of the <see cref="PositionCandidates"/>, <see cref="PositionDecider"/> says which side wins,
 /// <see cref="PositionWriter"/> copies it, and <see cref="PositionMemory"/> stores what the next decision needs.
+/// An apply run also closes the conflicts of items that are no candidates any more (U-4).
 /// <para>
 /// A position that wins and is not copied, for whatever reason, must not lose to the other side's old one later. So the
 /// losing side's position is stored and the winner's stays as it was stored (W-5): the winner is then the side that
@@ -85,8 +90,12 @@ public sealed class PositionSync(
 
         public async Task RunAsync()
         {
+            if (_stop.IsCancellationRequested)
+                return;
             var candidates = PositionCandidates.Of(_run);
-            if (candidates.Count == 0 || _stop.IsCancellationRequested)
+            var rows = _store.All(_run.Server);
+            var conflicts = _run.Apply ? rows.Values.Where(row => row.Result == PositionRow.Conflict).ToList() : [];
+            if (conflicts.Count == 0 && candidates.TrueForAll(candidate => _run.HeldKeys.Contains(candidate.Item.RatingKey)))
                 return;
             IReadOnlyDictionary<int, ShokoPosition> positions;
             try
@@ -103,12 +112,34 @@ public sealed class PositionSync(
                 return;
             }
 
-            var rows = _store.All(_run.Server);
-            foreach (var (item, file, path) in candidates)
+            var eligible = candidates
+                .Select(candidate => new PositionPair(
+                    candidate.Item,
+                    candidate.File,
+                    candidate.Path,
+                    positions.GetValueOrDefault(candidate.File.VideoId) ?? new ShokoPosition(0, null, false, false),
+                    rows.GetValueOrDefault(candidate.Item.RatingKey)?.StoredFor(candidate.File.VideoId)))
+                .Where(pair => !pair.Shoko.Watched && !pair.Shoko.OwnTimeline)
+                .ToList();
+            CloseSettled(conflicts, eligible);
+            foreach (var pair in eligible.Where(pair => !_run.HeldKeys.Contains(pair.Key)))
+                await HandleAsync(pair).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Closes the conflicts that nobody can settle any more, because no later run would look at their item (U-4).
+        /// An item that is only held back is still eligible. One that was not read is gone only when every library was.
+        /// </summary>
+        private void CloseSettled(List<PositionRow> conflicts, List<PositionPair> eligible)
+        {
+            if (conflicts.Count == 0)
+                return;
+            var open = eligible.Select(pair => (pair.Key, pair.FileId)).ToHashSet();
+            var read = _run.Items.Select(item => item.RatingKey).ToHashSet(StringComparer.Ordinal);
+            foreach (var row in conflicts)
             {
-                var position = positions.GetValueOrDefault(file.VideoId) ?? new ShokoPosition(0, null, false, false);
-                if (!position.Watched && !position.OwnTimeline)
-                    await HandleAsync(new PositionPair(item, file, path, position, rows.GetValueOrDefault(item.RatingKey)?.StoredFor(file.VideoId))).ConfigureAwait(false);
+                if (!open.Contains((row.RatingKey, row.FileId)) && (_run.EveryLibraryRead || read.Contains(row.RatingKey)))
+                    _memory.Close(row);
             }
         }
 

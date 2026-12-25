@@ -9,6 +9,9 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// </summary>
 internal sealed class PositionMemory(PositionStore store, PositionRun run, PositionDecider decider)
 {
+    /// <summary>Removes the mark of a conflict and keeps the positions stored with it.</summary>
+    public void Close(PositionRow conflict) => store.CloseConflict(conflict.RatingKey, run.Server);
+
     /// <summary>Whether this run stores anything for a verdict that copies nothing.</summary>
     public bool Stores(PositionPair pair, PositionVerdict verdict) =>
         verdict != PositionVerdict.Nothing

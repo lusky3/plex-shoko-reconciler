@@ -28,6 +28,7 @@ public static class PositionsPanel
             return $"<p class=\"problem\">{PxarHtmlRenderer.E(error)}</p>";
         var settles = view.Conflicts > 0 ? " Playing the item again on either side settles it." : "";
         return $"<p>Open conflicts: {view.Conflicts.ToString(CultureInfo.InvariantCulture)}.{settles}</p>"
+            + "<p class=\"note\">A copy shows the position copied and the one it replaced.</p>"
             + PxarHtmlRenderer.Table(
                 ["Plex item", "Direction", "Plex", "Shoko", "Time", "Result"],
                 view.Latest.Select(Row),

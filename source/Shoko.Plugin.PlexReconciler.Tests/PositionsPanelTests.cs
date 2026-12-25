@@ -31,6 +31,7 @@ public sealed class PositionsPanelTests
 
         var time = "<td><time datetime=\"2026-03-01T12:30:00+00:00\">2026-03-01 12:30 UTC</time></td>";
         Assert.Contains("<tr><td>101</td><td>Plex to Shoko</td><td>1:02:03</td><td>0:05:00</td>" + time + "<td>Applied <small>applied</small></td></tr>", html);
+        Assert.Contains("<p class=\"note\">A copy shows the position copied and the one it replaced.</p>", html);
         Assert.Contains("<tr><td>102</td><td>Shoko to Plex</td><td>none</td><td>0:10:00</td>" + time + "<td>Failed <small>failed</small></td></tr>", html);
     }
 
