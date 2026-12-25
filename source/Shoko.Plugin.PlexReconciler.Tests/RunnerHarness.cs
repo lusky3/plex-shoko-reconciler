@@ -553,14 +553,18 @@ internal sealed class RunnerHarness : IDisposable
 
     /// <summary>The changes of Shoko's positions the plugin saw. A restart loses them.</summary>
     public SeenShokoPositions Seen { get; private set; }
+
+    /// <summary>The copies for paired users. A restart loses them.</summary>
+    public PairedCopies PairedCopies { get; private set; }
     public ReconcileRunner Runner { get; private set; }
 
-    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(Ledger), nameof(PositionStore), nameof(PositionSync), nameof(Seen), nameof(Runner))]
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(Ledger), nameof(PositionStore), nameof(PositionSync), nameof(Seen), nameof(PairedCopies), nameof(Runner))]
     private void Open()
     {
         Ledger = new LedgerStore(LedgerPath);
         PositionStore = new PositionStore(Ledger, Clock);
         Seen = new SeenShokoPositions();
+        PairedCopies = new PairedCopies();
         PositionSync = new PositionSync(
             Positions,
             _shokoPositions,
@@ -568,6 +572,7 @@ internal sealed class RunnerHarness : IDisposable
             PositionStore,
             new PositionLookup(Plex, Positions, _shokoPositions, Clock),
             Seen,
+            PairedCopies,
             Settings,
             Clock,
             PositionLog);

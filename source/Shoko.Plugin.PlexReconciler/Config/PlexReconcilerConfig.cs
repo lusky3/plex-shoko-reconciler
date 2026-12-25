@@ -58,8 +58,8 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     [Display(Name = "Run when Shoko marks a file watched", Description = "Start an apply run whenever a file is marked watched in Shoko, so the matching Plex item is marked played soon after.")]
     public bool EnableR1EventTrigger { get; set; }
 
-    /// <summary>Copy resume positions between Plex and Shoko in full runs. Off by default.</summary>
-    [Display(Name = "Sync resume positions", Description = "Copy the position of a half-watched episode or film between Plex and Shoko, for the Plex owner, in every full run.")]
+    /// <summary>Copy resume positions between Plex and Shoko, in full runs and soon after a change. Off by default.</summary>
+    [Display(Name = "Sync resume positions", Description = "Copy the position of a half-watched episode or film between Plex and Shoko, in every full run and soon after a save in Shoko or, with the Plex webhook, a pause or stop in Plex. Paired users: from Plex to Shoko only, and only with the webhook.")]
     public bool SyncResumePositions { get; set; }
 
     /// <summary>Shared secret for the Plex webhook and the Tautulli trigger; empty disables the webhook.</summary>

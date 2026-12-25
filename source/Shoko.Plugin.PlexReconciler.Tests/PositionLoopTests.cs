@@ -981,6 +981,7 @@ public sealed class PositionLoopTests : IDisposable
         Assert.Null(_queue.NextDueAt);
         Assert.Equal([(LogLevel.Debug, "Plex item rk1: position_plex_newer, applied (Plex 0:10:00, Shoko none)")], _log.Entries);
         Assert.Empty(_h.PositionLog.Entries);
+        Assert.Equal([new PairedCopy(Server, "rk1", PartnerAccount, Ms(10), 0, Now, Applied: true)], _h.PairedCopies.Latest(Server));
     }
 
     [Fact]
@@ -1245,6 +1246,7 @@ public sealed class PositionLoopTests : IDisposable
         await Next();
 
         AssertNothingCopied();
+        Assert.Empty(_h.PairedCopies.Latest(Server));
     }
 
     // Shoko can save and then fail in what it does next.
@@ -1269,6 +1271,19 @@ public sealed class PositionLoopTests : IDisposable
         Assert.Equal(
             kept ? [] : ["The resume position of Plex item rk1 and Shoko file 1 was not copied (saving the position failed (InvalidOperationException))"],
             _h.PositionLog.Entries.Select(entry => entry.Message));
+        Assert.Equal(kept, Assert.Single(_h.PairedCopies.Latest(Server)).Applied);
+    }
+
+    [Fact]
+    public async Task TheOwnersCopyIsNotAmongThoseOfPairedUsers()
+    {
+        Add(1, plex: 10, viewed: 1);
+
+        Assert.True(_loop.Enqueue("rk1", null, null));
+        await Next();
+
+        Assert.Equal([(1, Ms(10))], _ownSaves);
+        Assert.Empty(_h.PairedCopies.Latest(Server));
     }
 
     // ---- the loop ------------------------------------------------------------------------------------------

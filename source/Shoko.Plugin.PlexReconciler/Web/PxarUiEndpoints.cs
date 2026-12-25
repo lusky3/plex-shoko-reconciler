@@ -238,10 +238,22 @@ public static class PxarUiEndpoints
     }
 
     /// <summary>With the setting off the ledger is not read, and an unreadable one is left to the other pages to report.</summary>
-    private static PositionsView Positions(HttpRequest request, PlexReconcilerConfig config)
+    private static PositionsView Positions(HttpRequest request, PlexReconcilerConfig config, ReconcileRules rules)
     {
         if (!config.SyncResumePositions)
             return PositionsView.Off;
+        var names = AccountNames(rules);
+        var copies = request.HttpContext.RequestServices.GetRequiredService<PairedCopies>().Latest(config.PlexUrl ?? "");
+        return OwnerPositions(request, config) with
+        {
+            PairedUsers = UsersPage.Stored(rules).Count,
+            WebhookTokenSet = TokenGuard.IsSet(config.WebhookToken),
+            Paired = [.. copies.Select(copy => (copy, SyncUser.Label(copy.PlexAccountId, names.GetValueOrDefault(copy.PlexAccountId))))],
+        };
+    }
+
+    private static PositionsView OwnerPositions(HttpRequest request, PlexReconcilerConfig config)
+    {
         var store = request.HttpContext.RequestServices.GetRequiredService<PositionStore>();
         try
         {
@@ -283,7 +295,7 @@ public static class PxarUiEndpoints
         return PxarHtmlRenderer.Status(new StatusView
         {
             Notice = notice ?? Notice(request.Query, hasPairs: mapped > 0),
-            Positions = Positions(request, config),
+            Positions = Positions(request, config, rules),
             Rules = rulesForm ?? new RulesView(
                 rules.R2bPolicy.ToString(), [.. (rules.PathMap ?? []).Select(e => new PathMapRow(e.PlexPrefix ?? "", e.ShokoPrefix ?? ""))]),
             PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),
@@ -539,6 +551,13 @@ public static class PxarUiEndpoints
     private static int QueryInt(HttpRequest request, string name, int fallback) =>
         int.TryParse(request.Query[name], NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : fallback;
 
+    /// <summary>The name each account is paired under now, by account id.</summary>
+    private static Dictionary<long, string> AccountNames(ReconcileRules rules) =>
+        // A file edited by hand can hold one account twice.
+        UserMapping.ToUsers(UsersPage.Stored(rules))
+            .DistinctBy(user => user.PlexAccountId)
+            .ToDictionary(user => user.PlexAccountId, user => user.Name);
+
     /// <summary>
     /// The name each ledger row's account is paired under now, else its id. The settings are read once, and only
     /// when a row of a mapped user is shown; when they cannot be read the page still opens, with ids.
@@ -549,10 +568,7 @@ public static class PxarUiEndpoints
         {
             try
             {
-                // A file edited by hand can hold one account twice.
-                return UserMapping.ToUsers(UsersPage.Stored(settings.Rules))
-                    .DistinctBy(user => user.PlexAccountId)
-                    .ToDictionary(user => user.PlexAccountId, user => user.Name);
+                return AccountNames(settings.Rules);
             }
             catch (Exception ex)
             {

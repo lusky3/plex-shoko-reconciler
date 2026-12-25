@@ -63,6 +63,7 @@ public sealed class PositionSync(
     PositionStore store,
     PositionLookup lookup,
     SeenShokoPositions seen,
+    PairedCopies pairedCopies,
     IReconcileSettings settings,
     TimeProvider time,
     ILogger<PositionSync> logger)
@@ -154,6 +155,11 @@ public sealed class PositionSync(
             var pair = new PositionPair(item with { ViewOffsetMs = positionMs }, file, path, held, null);
             var action = PositionRows.Row(pair, ActionKind.CopyPosition, Reasons.PositionPlexNewer) with { User = user };
             var result = budget > 0 ? await SaveAsync(pair, user).ConfigureAwait(false) : new CopyResult(Status.Capped);
+            if (result.Status is Status.Applied or Status.Failed)
+            {
+                pairedCopies.Add(new PairedCopy(
+                    source.Server, pair.Key, user.PlexAccountId, positionMs, held.PositionMs, time.GetUtcNow(), result.Status == Status.Applied));
+            }
             return PositionRows.Listed(action, pair, result.Status, result.Detail);
         }
 
