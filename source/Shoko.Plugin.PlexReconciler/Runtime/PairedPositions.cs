@@ -50,9 +50,12 @@ public sealed class PairedPositions(
             return null;
         if (settingsChanged() || stop.IsCancellationRequested)
             return null;
-        // Read only now, with nothing to wait for between this and the save (A-1).
+        // Read only now, right before the save (A-1).
         var held = shoko.Read(file.VideoId, user.ShokoUserId);
         if (held.Watched || held.OwnTimeline || PositionPlanner.Same(held.PositionMs, positionMs) || IsNewer(held, file.VideoId, user, request.ArrivedAt))
+            return null;
+        // Asked again: nothing comes between this and the save.
+        if (settingsChanged() || stop.IsCancellationRequested)
             return null;
         var pair = new PositionPair(item with { ViewOffsetMs = positionMs }, file, path, held, null);
         var action = PositionRows.Row(pair, ActionKind.CopyPosition, Reasons.PositionPlexNewer) with { User = user };

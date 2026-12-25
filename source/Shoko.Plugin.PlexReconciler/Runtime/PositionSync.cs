@@ -108,6 +108,9 @@ public sealed class PositionSync(
         // Taken now: the settings objects may be the live ones, which a save changes in place.
         var token = config.PlexToken;
         var source = ListingSource.Of(config.PlexUrl, rules);
+        // The rating key is another item on another server.
+        if (request.RatingKey is not null && request.Server != source.Server)
+            return null;
         var budget = Math.Min(config.MaxWrites, 1);
         int? film = null; // the library of the item, once it is known to be a film
 

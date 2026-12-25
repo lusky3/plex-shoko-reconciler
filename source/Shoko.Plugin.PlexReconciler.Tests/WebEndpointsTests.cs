@@ -655,7 +655,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Equal("""{"queued":true}""", await response.Content.ReadAsStringAsync(Ct));
         var now = _h.Clock.Now;
-        Assert.Equal(new PositionRequest("555", null, null, null, now, now.AddSeconds(10)), await _positions.NextAsync(Ct));
+        Assert.Equal(new PositionRequest("555", null, null, null, now, now.AddSeconds(10), _config.PlexUrl), await _positions.NextAsync(Ct));
         Assert.Null(Dequeued());
     }
 
@@ -670,7 +670,7 @@ public sealed class WebEndpointsTests : IAsyncDisposable
 
         Assert.True((await Json(response)).GetProperty("queued").GetBoolean());
         var now = _h.Clock.Now;
-        Assert.Equal(new PositionRequest("555", null, new SyncUser(20, "partner", 2), 600_000, now, now), await _positions.NextAsync(Ct));
+        Assert.Equal(new PositionRequest("555", null, new SyncUser(20, "partner", 2), 600_000, now, now, _config.PlexUrl), await _positions.NextAsync(Ct));
         Assert.Null(Dequeued());
     }
 

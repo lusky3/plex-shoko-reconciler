@@ -213,7 +213,7 @@ public static class PxarEndpoints
                 // The owner's position is read from Plex later. A paired user's is known only here.
                 if (user is not null && position.ViewOffsetMs is null)
                     return Ignored("no_position");
-                return positions.Enqueue(position.RatingKey, user, user is null ? null : position.ViewOffsetMs)
+                return positions.Enqueue(position.RatingKey, config.PlexUrl, user, user is null ? null : position.ViewOffsetMs)
                     ? Results.Json(new { queued = true }, statusCode: StatusCodes.Status202Accepted)
                     : QueueFull(ctx);
             default:

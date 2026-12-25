@@ -45,12 +45,13 @@ public sealed class PositionLoop(
     /// Queues the position of an item that Plex sent a webhook about. False when too many others wait: nothing was
     /// queued. Safe to call from any thread.
     /// </summary>
+    /// <param name="server">The Plex URL of the settings. The request is dropped when it is another one by its turn.</param>
     /// <param name="user">The paired user who stopped there, or null for the owner.</param>
     /// <param name="positionMs">Where a paired user stopped. The owner's position is read from Plex instead.</param>
-    public bool Enqueue(string ratingKey, SyncUser? user, long? positionMs)
+    public bool Enqueue(string ratingKey, string? server, SyncUser? user, long? positionMs)
     {
         var now = time.GetUtcNow();
-        return Add(new PositionRequest(ratingKey, null, user, positionMs, now, user is null ? now + AfterWebhook : now));
+        return Add(new PositionRequest(ratingKey, null, user, positionMs, now, user is null ? now + AfterWebhook : now, server));
     }
 
     private bool Add(PositionRequest request)

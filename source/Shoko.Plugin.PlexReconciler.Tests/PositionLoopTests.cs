@@ -66,6 +66,9 @@ public sealed class PositionLoopTests : IDisposable
     /// <summary>Runs before a save of the plugin returns.</summary>
     private Action? _duringOwnSave;
 
+    /// <summary>Runs after each read of one user's data for one file.</summary>
+    private Action<int>? _onShokoRead;
+
     /// <summary>How often the libraries were listed.</summary>
     private int _listings;
 
@@ -143,7 +146,11 @@ public sealed class PositionLoopTests : IDisposable
     {
         var service = new Mock<IUserDataService>();
         service.Setup(s => s.GetVideoUserData(It.IsAny<IVideo>(), It.IsAny<IUser>()))
-            .Returns((IVideo video, IUser user) => DataOf(user.LocalID).GetValueOrDefault(video.LocalID)!);
+            .Returns((IVideo video, IUser user) =>
+            {
+                _onShokoRead?.Invoke(user.LocalID);
+                return DataOf(user.LocalID).GetValueOrDefault(video.LocalID)!;
+            });
         service.Setup(s => s.GetVideoUserDataForUser(It.IsAny<IUser>())).Returns(() => [.. _data.Values]);
         service.Setup(s => s.SaveVideoUserData(It.IsAny<IVideo>(), It.IsAny<IUser>(), It.IsAny<VideoUserDataUpdate>(), It.IsAny<VideoUserDataSaveReason>(), It.IsAny<bool>()))
             .Returns((IVideo video, IUser user, VideoUserDataUpdate update, VideoUserDataSaveReason _, bool _) =>
@@ -802,7 +809,7 @@ public sealed class PositionLoopTests : IDisposable
 
     // ---- a webhook of the owner (T-2) ------------------------------------------------------------------------
 
-    private void OwnerStops(int n) => Assert.True(_loop.Enqueue($"rk{n}", null, null));
+    private void OwnerStops(int n) => Assert.True(_loop.Enqueue($"rk{n}", _h.Config.PlexUrl, null, null));
 
     [Fact]
     public async Task AnOwnersStopReachesShokoTenSecondsLater()
@@ -1075,7 +1082,7 @@ public sealed class PositionLoopTests : IDisposable
     }
 
     private void PartnerStops(double minutes) =>
-        Assert.True(_loop.Enqueue("rk1", new SyncUser(PartnerAccount, "partner", 2), Ms(minutes)));
+        Assert.True(_loop.Enqueue("rk1", _h.Config.PlexUrl, new SyncUser(PartnerAccount, "partner", 2), Ms(minutes)));
 
     [Fact]
     public async Task TheirPositionGoesToTheirShokoUserOnly()
@@ -1297,9 +1304,9 @@ public sealed class PositionLoopTests : IDisposable
         await Next();
 
         _h.Clock.Now = Now.AddHours(hours);
-        Assert.True(_loop.Enqueue("rk2", partner, Ms(5)));
+        Assert.True(_loop.Enqueue("rk2", Server, partner, Ms(5)));
         await Next();
-        await _h.PositionSync.SyncOneAsync(new PositionRequest("rk1", null, partner, Ms(12), Now.AddSeconds(30), Now), Ct);
+        await _h.PositionSync.SyncOneAsync(new PositionRequest("rk1", null, partner, Ms(12), Now.AddSeconds(30), Now, Server), Ct);
 
         Assert.Equal(remembered ? [(1, Ms(10)), (2, Ms(5)), (1, Ms(12))] : [(1, Ms(10)), (2, Ms(5))], _partnerSaves);
     }
@@ -1424,11 +1431,79 @@ public sealed class PositionLoopTests : IDisposable
     {
         Add(1, plex: 10, viewed: 1);
 
-        Assert.True(_loop.Enqueue("rk1", null, null));
+        Assert.True(_loop.Enqueue("rk1", Server, null, null));
         await Next();
 
         Assert.Equal([(1, Ms(10))], _ownSaves);
         Assert.Empty(_h.PairedCopies.Latest(Server));
+    }
+
+    [Theory]
+    [InlineData("pair")]
+    [InlineData("server")]
+    [InlineData("off")]
+    [InlineData("no writes")]
+    [InlineData("shutdown")]
+    public async Task WhatChangesWhileTheirPositionIsReadStopsTheSave(string changed)
+    {
+        Add(1);
+        PairPartner();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var reads = 0;
+        _onShokoRead = user =>
+        {
+            Assert.Equal(2, user);
+            reads++;
+            if (changed == "pair")
+                _h.Rules.UserMappings.Clear();
+            else if (changed == "shutdown")
+                stop.Cancel();
+            else
+                ChangeSettings(changed);
+        };
+
+        PartnerStops(10);
+        await _loop.RunNextAsync(stop.Token);
+
+        Assert.Equal(1, reads);
+        AssertNothingCopied();
+        Assert.Empty(_h.PairedCopies.Latest(Server));
+    }
+
+    // Another server uses the same rating keys for other items.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AWebhookOfAnotherServerIsDropped(bool owner)
+    {
+        Add(1, plex: 10, viewed: 1);
+        PairPartner();
+        if (owner)
+            OwnerStops(1);
+        else
+            PartnerStops(10);
+        _h.Config.PlexUrl = "http://another:32400";
+
+        await Next();
+
+        AssertNothingCopied();
+        Assert.Empty(_h.Positions.Calls);
+        Assert.Null(_queue.NextDueAt);
+    }
+
+    [Fact]
+    public async Task AWebhookOfTheNewServerReplacesTheOldOnes()
+    {
+        Add(1);
+        PairPartner();
+        PartnerStops(10);
+        _h.Config.PlexUrl = "http://another:32400";
+        PartnerStops(12);
+
+        await Next();
+
+        Assert.Equal([(1, Ms(12))], _partnerSaves);
+        Assert.Null(_queue.NextDueAt);
     }
 
     // ---- the loop ------------------------------------------------------------------------------------------
@@ -1548,7 +1623,7 @@ public sealed class PositionLoopTests : IDisposable
         Assert.Single(_h.Positions.PlexWrites);
         var now = _h.Clock.Now;
         // As if it had been queued before the write.
-        _queue.Add(new PositionRequest(key, file, null, null, now, now));
+        _queue.Add(new PositionRequest(key, file, null, null, now, now, key is null ? null : Server));
         var (release, run) = HoldTheTurn();
         var next = Next();
         for (var i = 0; i < places; i++)

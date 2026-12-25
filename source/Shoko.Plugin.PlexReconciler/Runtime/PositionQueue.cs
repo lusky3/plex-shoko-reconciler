@@ -5,8 +5,13 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// <summary>One position to copy without a run. Exactly one of <paramref name="RatingKey"/> and <paramref name="FileId"/> is set.</summary>
 /// <param name="User">The paired user whose position it is, or null for the owner.</param>
 /// <param name="PositionMs">The position, for a paired user only: the owner's is read when the request is handled.</param>
+/// <param name="Server">
+/// For a rating key: the Plex URL of the settings when the request was accepted, because another server uses the same keys
+/// for other items.
+/// </param>
 public sealed record PositionRequest(
-    string? RatingKey, int? FileId, SyncUser? User, long? PositionMs, DateTimeOffset ArrivedAt, DateTimeOffset DueAt);
+    string? RatingKey, int? FileId, SyncUser? User, long? PositionMs, DateTimeOffset ArrivedAt, DateTimeOffset DueAt,
+    string? Server = null);
 
 /// <summary>
 /// The position requests that wait for their time, for one consumer. A newer request for the same item or file and Plex
