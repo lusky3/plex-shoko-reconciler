@@ -9,7 +9,7 @@ namespace Shoko.Plugin.PlexReconciler.Plex;
 /// </summary>
 public interface IPlexPositions
 {
-    /// <summary>One item as the listings give it; <c>null</c> when Plex does not have it.</summary>
+    /// <summary>One item as the listings give it, and with its credits marker; <c>null</c> when Plex does not have it.</summary>
     Task<PlexItem?> GetItemAsync(string ratingKey, CancellationToken ct = default);
 
     /// <summary>Whether the account's history holds a play of the item.</summary>

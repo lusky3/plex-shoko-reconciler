@@ -67,6 +67,36 @@ public sealed class PlexPositionTests
         Assert.Equal((600000L, 1440000L), (item.ViewOffsetMs, item.DurationMs));
         var request = Assert.Single(handler.Requests);
         Assert.Equal((HttpMethod.Get, "/library/metadata/55"), (request.Method, request.Uri.AbsolutePath));
+        Assert.Equal("?includeMarkers=1", request.Uri.Query);
+    }
+
+    // 0 stands for a start that is not known: every position is past it.
+    [Theory]
+    [InlineData("", null)]
+    [InlineData(""", "Marker": null""", null)]
+    [InlineData(""", "Marker": []""", null)]
+    [InlineData(""", "Marker": [{"type": "credits", "startTimeOffset": 1200000}]""", 1200000L)]
+    [InlineData(""", "Marker": [{"type": "credits", "startTimeOffset": "1200000"}]""", 1200000L)]
+    [InlineData(""", "Marker": [{"type": "credits", "startTimeOffset": 1300000}, {"type": "credits", "startTimeOffset": 1200000}]""", 1200000L)]
+    [InlineData(""", "Marker": [{"type": "intro", "startTimeOffset": 1000}, {"type": "credits", "startTimeOffset": 1200000}]""", 1200000L)]
+    [InlineData(""", "Marker": [{"type": "intro", "startTimeOffset": "x"}]""", null)]
+    [InlineData(""", "Marker": [{"type": "commercial"}]""", null)]
+    [InlineData(""", "Marker": [{"type": "credits"}]""", 0L)]
+    [InlineData(""", "Marker": [{"type": "credits", "startTimeOffset": "x"}]""", 0L)]
+    [InlineData(""", "Marker": [{"type": "credits", "startTimeOffset": -5}]""", 0L)]
+    [InlineData(""", "Marker": [{"type": "credits", "startTimeOffset": 1200000}, {"type": "credits"}]""", 0L)]
+    [InlineData(""", "Marker": [{"startTimeOffset": 1200000}]""", 0L)]
+    [InlineData(""", "Marker": [{"type": 5, "startTimeOffset": 1200000}]""", 0L)]
+    [InlineData(""", "Marker": [{"type": "\ud800", "startTimeOffset": 1200000}]""", 0L)]
+    [InlineData(""", "Marker": [5]""", 0L)]
+    [InlineData(""", "Marker": {"type": "credits"}""", 0L)]
+    public async Task TheFirstCreditsMarkerIsRead(string members, long? expected)
+    {
+        var handler = new Handler(Metadata($$"""{"ratingKey": "55", "librarySectionID": 4, "viewOffset": 600000{{members}}}"""));
+
+        var item = await Client(handler).GetItemAsync("55", TestContext.Current.CancellationToken);
+
+        Assert.Equal((600000L, expected), (item!.ViewOffsetMs, item.FirstCreditsMs));
     }
 
     [Fact]

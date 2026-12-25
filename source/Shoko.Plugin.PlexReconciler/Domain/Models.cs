@@ -81,6 +81,12 @@ public sealed record PlexItem(
     long DurationMs = 0)
 {
     /// <summary>
+    /// Where the first credits marker starts, 0 when that can't be read, so that every position is past it, and
+    /// <c>null</c> without one. Only a read of one item asks for markers.
+    /// </summary>
+    public long? FirstCreditsMs { get; init; }
+
+    /// <summary>
     /// <c>Show S01E05 Episode title</c>, leaving out whatever is missing: <c>Show E05</c>, <c>S01E05 Episode title</c>,
     /// just the episode title. Null when nothing is known.
     /// </summary>

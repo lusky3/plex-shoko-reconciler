@@ -101,6 +101,13 @@ public static class Reasons
     /// tries to write to Plex because the last two were not saved.
     /// </summary>
     public const string PositionNotSaved = "position_not_saved";
+
+    /// <summary>
+    /// Plex can count an item as played from its first credits marker on, so a position there is not copied to Plex.
+    /// Also when it can't be read where that marker starts.
+    /// </summary>
+    public const string PositionInCredits = "position_in_credits";
+
     public const string PositionPlaying = "position_playing";
 
     /// <summary>

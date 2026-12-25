@@ -90,6 +90,8 @@ public static class PxarLabels
             "Plex and Shoko have different positions and it is not certain which is newer, so neither is changed. Playing the item again on either side settles it."),
         [Reasons.PositionChanged] = new("Position changed meanwhile",
             "One side changed between planning and writing, so nothing was written. The next run looks again."),
+        [Reasons.PositionInCredits] = new("Position in the credits",
+            "Plex can count an item as played from its credits on, so this position is not copied to Plex."),
         [Reasons.PositionNotSaved] = new("Position not saved by Plex",
             "Plex accepted the request but still shows the old position, for this item or for two others before it. The next run tries again."),
         [Reasons.PositionPlaying] = new("Playing in Plex", "The item is being played, so its position in Plex is left alone."),

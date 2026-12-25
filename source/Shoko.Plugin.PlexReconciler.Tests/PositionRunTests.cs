@@ -650,6 +650,90 @@ public sealed class PositionRunTests : IDisposable
         Assert.DoesNotContain(nameof(IPlexPositions.IsPlayingAsync), Positions.Calls);
     }
 
+    // ---- the credits (I-5) ---------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(12.0, true)]
+    [InlineData(10.0, false)] // at the marker
+    [InlineData(8.0, false)]
+    [InlineData(0.0, false)] // the marker could not be read
+    [InlineData(null, true)]
+    public async Task APositionInTheCreditsIsNotWrittenToPlex(double? credits, bool copied)
+    {
+        Add(1, plex: 0, shoko: 10);
+        Change(1, item => item with { FirstCreditsMs = credits is { } at ? Ms(at) : null });
+
+        var row = Assert.Single(PositionRows(await _h.Run()));
+
+        Assert.Equal(
+            copied ? ("applied", "Plex none, Shoko 0:10:00") : ("skipped", "position_in_credits; Plex none, Shoko 0:10:00"),
+            (row.Status, row.Detail));
+        Assert.Equal(copied ? [("rk1", Ms(10))] : [], Positions.PlexWrites);
+        Assert.Empty(Positions.ShokoWrites);
+    }
+
+    [Fact]
+    public async Task APositionInTheCreditsStillGoesToShoko()
+    {
+        Add(1, plex: 10, shoko: 0);
+        Change(1, item => item with { FirstCreditsMs = Ms(8) });
+
+        await _h.Run();
+
+        Assert.Equal([(1, Ms(10))], Positions.ShokoWrites);
+    }
+
+    [Fact]
+    public async Task APositionInTheCreditsUsesNoWriteAndIsNoFailure()
+    {
+        for (var n = 1; n <= 3; n++)
+        {
+            Add(n, plex: 0, shoko: 10);
+            Change(n, item => item with { FirstCreditsMs = Ms(8) });
+        }
+        Add(4, plex: 0, shoko: 10);
+
+        Assert.Equal(["skipped", "skipped", "skipped", "applied"], PositionRows(await _h.Run(limit: 1)).Select(row => row.Status));
+    }
+
+    // It counts for neither side: a write that Plex did not save before it still counts as the first of two.
+    [Fact]
+    public async Task APositionInTheCreditsDoesNotEndARowOfFailures()
+    {
+        for (var n = 1; n <= 4; n++)
+            Add(n, plex: 0, shoko: 10);
+        Change(2, item => item with { FirstCreditsMs = Ms(8) });
+        Positions.PlexKeepsItsPosition = true;
+
+        Assert.Equal(
+            ["position_not_saved", "position_in_credits", "position_not_saved", "position_not_saved"],
+            PositionRows(await _h.Run()).Select(row => row.Detail.Split(';')[0]));
+
+        Assert.Equal(["rk1", "rk3"], Positions.PlexWrites.Select(write => write.Key));
+    }
+
+    [Fact]
+    public async Task ADryRunListsAPositionInTheCreditsAsACopy()
+    {
+        Add(1, plex: 0, shoko: 10);
+        Change(1, item => item with { FirstCreditsMs = Ms(8) });
+
+        Assert.Equal("dry_run", Assert.Single(PositionRows(await _h.Run(apply: false))).Status);
+
+        Assert.DoesNotContain(nameof(IPlexPositions.GetItemAsync), Positions.Calls);
+    }
+
+    [Fact]
+    public async Task APositionInTheCreditsIsLookedAtAgainInTheNextRun()
+    {
+        await RunWithoutCopying("credits");
+
+        Assert.StartsWith("position_in_credits; ", Assert.Single(PositionRows(await _h.Run())).Detail, StringComparison.Ordinal);
+
+        AssertNothingWritten();
+        Assert.Equal(new StoredPosition(Ms(8), 0), Stored());
+    }
+
     // ---- what Plex shows after a write ---------------------------------------------------------------------
 
     /// <summary>Plex at 5 minutes and Shoko, certainly newer, at 10, with nothing stored, both at 5, or a conflict.</summary>
@@ -1017,6 +1101,7 @@ public sealed class PositionRunTests : IDisposable
             case "threshold unreadable": Positions.ThrowOnThreshold = new PlexException("prefs failed"); break;
             case "changed": BeforeTheWrite(() => MovePlex(1, 15)); break;
             case "playing": Positions.Playing.Add("rk1"); break;
+            case "credits": Change(1, item => item with { FirstCreditsMs = Ms(12) }); break;
             case "sessions unreadable": Positions.ThrowOnSessions = new PlexException("sessions failed"); break;
             case "server changed": BeforeTheWrite(() => _h.Config.PlexUrl = "http://other:32400"); break;
             case "shutdown": BeforeTheWrite(stop.Cancel); break;
@@ -1041,6 +1126,7 @@ public sealed class PositionRunTests : IDisposable
     [InlineData("threshold unreadable")]
     [InlineData("changed")]
     [InlineData("playing")]
+    [InlineData("credits")]
     [InlineData("sessions unreadable")]
     [InlineData("server changed")]
     [InlineData("shutdown")]

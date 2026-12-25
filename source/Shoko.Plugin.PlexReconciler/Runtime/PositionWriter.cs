@@ -111,12 +111,17 @@ internal sealed class PositionWriter(
         {
             var now = await ReadAgainAsync(pair).ConfigureAwait(false);
             // The verdict is compared too: a new time can make it uncertain which side is newer.
-            return now is not null
-                && PositionPlanner.Same(now.PlexMs, pair.PlexMs)
-                && PositionPlanner.Same(now.ShokoMs, pair.ShokoMs)
-                && await decider.DecideAsync(now).ConfigureAwait(false) == verdict
-                ? null
-                : new CopyResult(Status.Skipped, Reasons.PositionChanged, Moved: now);
+            if (now is null
+                || !PositionPlanner.Same(now.PlexMs, pair.PlexMs)
+                || !PositionPlanner.Same(now.ShokoMs, pair.ShokoMs)
+                || await decider.DecideAsync(now).ConfigureAwait(false) != verdict)
+            {
+                return new CopyResult(Status.Skipped, Reasons.PositionChanged, Moved: now);
+            }
+            // Plex can count an item as played from there on, whatever the threshold is (I-5).
+            return verdict == PositionVerdict.ToPlex && pair.ShokoMs >= now.Item.FirstCreditsMs
+                ? new CopyResult(Status.Skipped, Reasons.PositionInCredits)
+                : null;
         }
         catch (Exception ex)
         {

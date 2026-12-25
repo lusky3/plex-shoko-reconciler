@@ -19,7 +19,7 @@ public sealed partial class PlexClient : IPlexPositions
         JsonDocument doc;
         try
         {
-            doc = await SendAsync(HttpMethod.Get, path, query: null, extraHeaders: null, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
+            doc = await SendAsync(HttpMethod.Get, path, "includeMarkers=1", extraHeaders: null, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
         }
         catch (PlexException ex) when (ex.StatusCode == 404)
         {
@@ -42,7 +42,7 @@ public sealed partial class PlexClient : IPlexPositions
                 }
 
                 var parse = OptionalText(found, "type") == "movie" ? ParseFilm : (Func<JsonElement, int, PlexItem>)ParseEpisode;
-                return parse(found, ParseInt32(section));
+                return parse(found, ParseInt32(section)) with { FirstCreditsMs = ParseFirstCredits(found) };
             }
             catch (Exception ex) when (IsMalformedBody(ex))
             {
@@ -117,6 +117,32 @@ public sealed partial class PlexClient : IPlexPositions
             CultureInfo.InvariantCulture,
             $"ratingKey={ratingKey}&key={Uri.EscapeDataString($"/library/metadata/{ratingKey}")}&identifier=com.plexapp.plugins.library&state=stopped&time={positionMs}&duration={durationMs}");
         await SendAsync(HttpMethod.Post, TimelinePath, query, extraHeaders: null, _writeTimeout, IgnoreBodyAsync, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Where the first credits marker starts; <c>null</c> without one. Nothing in the markers fails the item: when one
+    /// can't be read and may be of the credits, the start is not known and 0 stands for it.
+    /// </summary>
+    private static long? ParseFirstCredits(JsonElement item)
+    {
+        if (!item.TryGetProperty("Marker", out var markers) || markers.ValueKind == JsonValueKind.Null)
+            return null;
+        try
+        {
+            long? first = null;
+            foreach (var marker in markers.EnumerateArray())
+            {
+                var type = marker.GetProperty("type").GetString() ?? throw new InvalidDataException("Marker without a type");
+                if (type == "credits")
+                    first = Math.Min(first ?? long.MaxValue, Math.Max(0, ParseInt64(marker.GetProperty("startTimeOffset"))));
+            }
+
+            return first;
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException || IsMalformedBody(ex))
+        {
+            return 0;
+        }
     }
 
     /// <summary>The key becomes part of the request, so nothing but digits may reach it.</summary>
