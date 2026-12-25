@@ -145,27 +145,31 @@ What is copied:
 - Positions of 60 seconds or more, and below Plex's played threshold. Two positions less than 5 seconds apart count as the same.
 - Items with exactly one Shoko file that no other Plex item uses. A file with two episodes is left out, for example.
 - A position that a player saved in Shoko with a duration of its own is left alone, because it belongs to another timeline.
+- To Plex, only a position before the first credits marker, because Plex can count an item as played from there on.
 
 Nothing is written for a film of a movie library that is [not confirmed](#a-movie-library-you-ticked-before-this-version), or to a Plex item while it is being played. Copying a position does not mark anything watched, change a watch date or send anything to AniDB.
 
 ### When both sides have a position
 
-The plugin remembers the position it last saw on each side, and the side that changed since then is copied to the other. If you reset one side to the start and the other hasn't changed since, nothing is copied and the other side keeps its position. When both changed, the rule below decides, and a reset that wins copies nothing.
+The plugin remembers the position it last saw on each side, for the Plex server and the Shoko user in its settings, and the side that changed since then is copied to the other. If you reset one side to the start and the other hasn't changed since, nothing is copied and the other side keeps its position. When both changed, the rule below decides, and a reset that wins copies nothing.
 
 When both changed, or on a first look that finds two different positions, Plex wins if you last played the item there at least 2 minutes after Shoko last saved its data for the file. In every other case the run reports `position_conflict` and changes neither side. Play the item again in either place and the next run copies that one.
 
 Because the plugin only compares what it sees from run to run, an older position can come back in rare cases: when a side moves by less than 5 seconds from the remembered position, or when it moves and is reset between two runs. A conflict that a run could not store can end the same way.
 
-The "Resume positions" panel on the Status page lists the last 10 copies and conflicts and counts the open conflicts. A conflict stops counting once an apply run over your whole library finds that the item has been watched or played, no longer pairs one Plex item with one Shoko file, or is gone from Plex.
+The times come from two machines. If the clocks of Plex and Shoko differ by more than 2 minutes, the wrong side can count as newer when both changed, so keep both clocks right.
+
+The "Resume positions" panel on the Status page lists the last 10 copies and conflicts and counts the open conflicts. A conflict stops counting once an apply run over your whole library finds that the item has been watched or played, no longer pairs one Plex item with one Shoko file, has a position with a duration of its own in Shoko, or is gone from the selected libraries.
 
 In reports these rows have the rule `R5`. Two reasons stand for rows of their own:
 
 - `position_conflict`: the two positions differ and neither is certainly newer. It stays until you play the item again. The detail shows both positions.
 - `positions_unreadable`: Shoko's positions could not be read, so the run copied none. The detail shows the error.
 
-Other rows are copies. When one was not made, the detail says why and then shows both positions:
+Other rows are copies. The detail shows both positions. A copy that was only planned has the status `dry_run`, and one over "Max writes per run" has `capped`. When a copy was skipped or failed, the detail starts with the reason or the error:
 
 - `position_playing`: the item was being played in Plex.
+- `position_in_credits`: the position is at or past the first credits marker, or Plex's answer didn't say where that marker starts. It is not copied to Plex.
 - `position_changed`: one side moved between planning and writing.
 - `position_not_saved`: Plex accepted the write but still showed the old position. After two writes in a row that Plex didn't save, the run writes no more positions to Plex.
 - `position_plex_unknown`: Plex didn't say what was playing, or stopped answering. A single failed read shows its error instead.

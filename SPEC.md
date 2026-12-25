@@ -530,7 +530,7 @@ See `specs/resume-position.md`. With `SyncResumePositions` off, no request is ma
 
 Items. An item takes part when its Plex view count is 0, Plex's history has no play of it, the same run plans no mark or watch date for it, and all its paths match one Shoko file by full path that no other Plex item uses. Shoko must not have the file as watched, and its position must not carry a duration of its own (`ProgressDuration`, looked up at run time). Positions under 60 seconds count as none, and two positions less than 5 seconds apart as the same.
 
-The table. The plugin stores the last position it saw on each side, per Plex item, Shoko file and Plex server. What belongs to another server or file is ignored.
+The table. The plugin stores the last position it saw on each side, per Plex item, Shoko file, Plex server and Shoko user. What belongs to another server, user or file is ignored, and replaced whole by the next write. The user is the one the Plex owner syncs with (`ShokoUserId`, else the first admin). A run looks it up once and reads, saves and stores for that user, even when the setting changes meanwhile.
 
 | Since then | Result |
 | --- | --- |
@@ -545,12 +545,14 @@ Plex is certainly newer when its `lastViewedAt` is at least 2 minutes later than
 
 Threshold. A position at or past Plex's `LibraryVideoPlayedThreshold` is not copied, and gets no row. When the server's value can't be read, 90% counts towards Shoko and nothing is written to Plex in that run.
 
+Credits. A position at or past the first credits marker is not written to Plex, whatever the threshold is. The marker is the smallest `startTimeOffset` of the item's `Marker` entries of type `credits`. When a marker can't be read, its start is unknown and nothing is written to Plex for the item. Without markers the threshold alone decides.
+
 Order of a copy, for each item in turn:
 
 1. A dry run lists the copy as `dry_run` and stops there, storing nothing. An apply run lists a film of an unconfirmed movie library as `skipped` with `library_not_confirmed`, and stores nothing for it either.
 2. No write is tried after shutdown was requested (`shutdown`), over the cap (`capped`) or after the Plex URL or token changed (`plex_server_changed`).
 3. Before a write to Plex, `/status/sessions` is read. An item being played is left alone (`position_playing`), and an unreadable answer ends writes to Plex for the run (`position_plex_unknown`).
-4. Both sides are read again. If a position or the verdict differs, the copy is dropped with `position_changed`, and what was read is decided on once more for what to store.
+4. Both sides are read again, Plex with `includeMarkers=1`. If a position or the verdict differs, the copy is dropped with `position_changed`, and what was read is decided on once more for what to store. A position in the credits is not written to Plex (`skipped`, `position_in_credits`).
 5. Shoko is saved with the reason `PlaybackProgress` and the position alone. Plex is written with `POST /:/timeline` (`state=stopped`).
 6. Read-back. After a write to Plex the item is read again after 1 second and, if needed, 4 seconds later. If Plex doesn't show the position, the copy is `failed` with `position_not_saved` or the write's own error. A write that ended in an error counts as done when the position is there; for Shoko it is read back once.
 
@@ -558,11 +560,11 @@ After two writes in a row that Plex did not save, the run writes no more positio
 
 What is stored. After a successful copy, the new positions. When a side wins and is not copied, the other side's position is stored and the winner's stays as it was, so the next run tries again. A conflict is read again before it is stored with its mark. A dry run stores nothing.
 
-Closing conflicts. An apply run without a scope removes the mark, and keeps the stored positions, of every conflict whose item no longer takes part: watched or played in Plex, watched in Shoko, a position with a duration of its own, paths that are no longer one Shoko file used by this item alone, or gone from Plex. It adds no row for this. An item that is only held back in this run, by a planned mark or watch date or an unconfirmed library, keeps its conflict. An item that was not read counts as gone only when every selected library was read. A run that is stopped, or that can't read Shoko's positions, closes nothing.
+Closing conflicts. An apply run without a scope removes the mark, and keeps the stored positions, of every conflict whose item no longer takes part: watched or played in Plex, watched in Shoko, a position with a duration of its own, paths that are no longer one Shoko file used by this item alone, or gone from the selected libraries. It adds no row for this. An item that is only held back in this run, by a planned mark or watch date or an unconfirmed library, keeps its conflict. An item that was not read counts as gone only when every selected library was read. A run that is stopped, or that can't read Shoko's positions, closes nothing.
 
-The `positions` table has one row per rating key: `file_id`, `server`, `plex_ms`, `shoko_ms`, `seen_at`, `result` (`applied`, `failed` or `position_conflict`), `direction` (`to_shoko` or `to_plex`), `from_ms`, `to_ms` and `result_at`. Copies are not rows of `actions`.
+The `positions` table has one row per rating key: `file_id`, `server`, `shoko_user_id`, `plex_ms`, `shoko_ms`, `seen_at`, `result` (`applied`, `failed` or `position_conflict`), `direction` (`to_shoko` or `to_plex`), `from_ms`, `to_ms` and `result_at`. Copies are not rows of `actions`.
 
-Report rows. A copy has the kind `copy_position` and the reason `position_plex_newer` or `position_shoko_newer`; a conflict has `report` and `position_conflict`. The detail is `Plex h:mm:ss, Shoko h:mm:ss` (`none` for no position), after the reason or error and `; ` when there is one. When Shoko's positions can't be read, the run adds one row, `positions_unreadable`, and copies nothing.
+Report rows. A copy has the kind `copy_position` and the reason `position_plex_newer` or `position_shoko_newer`; a conflict has `report` and `position_conflict`. The detail is `Plex h:mm:ss, Shoko h:mm:ss` (`none` for no position), after the reason or error and `; ` when there is one. When Shoko's positions can't be read, or the owner's Shoko user can't be found, the run adds one row, `positions_unreadable`, and copies nothing.
 
 ## 6. Plex link
 
