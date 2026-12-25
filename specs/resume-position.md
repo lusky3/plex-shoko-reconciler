@@ -103,16 +103,24 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
   - The difference must be at least 2 minutes. A missing time means a conflict.
 - **W-3** What is stored changes after a successful write, when both sides agree, for W-1, for W-5 and for a conflict.
   For a conflict both sides are read again and decided on again, and if it is still a conflict, both positions are
-  stored with a mark. If one side has gone back to none by then and the other still has its position, W-1 applies and
-  both are stored. Any other change waits for the next run. It stays a conflict until someone plays the item again on either side: the side that then differs
+  stored with a mark. It stays a conflict until someone plays the item again on either side: the side that then differs
   from what is stored is the one that changed, and the table applies as usual. Anything else that is stored removes the
-  mark.
+  mark. If one side has gone back to none by the second reading and the other still has its position, W-1 applies and
+  both are stored. Any other change found there waits for the next run.
 - **W-4** What is stored belongs to one Plex server. After a change of server it is ignored.
 - **W-5** When one side wins but its position is not copied, whatever the reason (I-5, A-1, A-2, the write cap or a failed
   write), the position the other side had when that was decided, not one read later, is stored for that side, and the winner stays as it was stored (none, if
   nothing was). So the copy is tried again, and the other side's old position never counts as a new one, even when the
   winner goes back to where it was or to none. A dry run (A-5) and a film of a library that is not confirmed (I-6) store
   nothing.
+
+Known limits. The plugin compares what it sees with what it stored, so in a few cases the older position can still come
+back:
+
+- a side ends within 5 seconds of the position stored for it, so it looks unchanged (I-4);
+- a side moves and goes back to none between two looks, or both sides move between two looks and one goes back to none;
+- a conflict is seen but can't be stored, because the run is stopped, the Plex server changes, a side can't be read
+  again or moved again at that moment, and one side goes back to none before the next run.
 
 ### Paired users (B)
 
@@ -140,9 +148,9 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
   show the new position, the write counts as failed with `position_not_saved`. W-5 matters most here: even a
   write that changes no position can move `lastViewedAt`, and Plex's old position would then look newer than Shoko's.
   A write that ends in an error is read back too, on both sides, and counts as done when the new position is there.
-  After two items in a row that could not be read again from Plex, a run copies no further position in either
-  direction, so that a server that hangs does not hold up the run for each of them. After two such failures in a row, a run
-  writes no further position to Plex.
+  After two writes in a row that Plex did not save, a run writes no further position to Plex. After two items in a row
+  for which Plex gave no answer when they were read again, a run copies no further position in either direction, so
+  that a server that hangs does not hold up the run for each of them. An answer with an error does not count.
 
 ### Triggers (T)
 
