@@ -183,6 +183,12 @@ public sealed class PxarUiPartsTests
         Assert.Equal("Needs your attention. Nothing was changed.", PxarLabels.ForStatus("reported")!.Description);
     }
 
+    [Theory]
+    [InlineData("position_not_saved", "Plex accepted the request but still shows the old position, for this item or for two others before it. The next run tries again.")]
+    [InlineData("position_plex_unknown", "Plex did not answer what is being played or where the item is, so this position was not copied. The next run tries again.")]
+    public void ThePositionLabelsCoverTheItemsLeftOutAfterAFailure(string reason, string description) =>
+        Assert.Equal(description, PxarLabels.ForReason(reason)!.Description);
+
     [Fact]
     public void TheStaleMyListLabelIsAboutThePlexOwner() =>
         Assert.Equal(

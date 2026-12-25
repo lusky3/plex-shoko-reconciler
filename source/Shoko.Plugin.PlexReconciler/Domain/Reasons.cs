@@ -103,7 +103,10 @@ public static class Reasons
     public const string PositionNotSaved = "position_not_saved";
     public const string PositionPlaying = "position_playing";
 
-    /// <summary>Plex did not say what is being played, so the run writes no position to Plex.</summary>
+    /// <summary>
+    /// Plex did not say what is being played, so the run writes no position to Plex, or it did not answer where the
+    /// last two items are, so the run copies no further position at all.
+    /// </summary>
     public const string PositionPlexUnknown = "position_plex_unknown";
 
     // ---- why the runner did not write a planned action (CSV and ledger detail) ----

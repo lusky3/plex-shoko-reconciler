@@ -460,6 +460,66 @@ public sealed class PositionRunTests : IDisposable
         AssertNothingWritten();
     }
 
+    [Fact]
+    public async Task TwoFailedItemReadsStopEveryQuestionToPlex()
+    {
+        Add(1, plex: 10, shoko: 0);
+        Add(2, plex: 10, shoko: 8); // a conflict
+        Add(3, plex: 14, shoko: 5, viewed: 1, updated: 2);
+        Add(4, plex: 0, shoko: 10);
+        Add(5, plex: 10, shoko: 8);
+        Positions.ThrowOnGetItem = new PlexException("item failed");
+
+        var rows = PositionRows(await _h.Run());
+
+        Assert.Equal(["failed", "reported", "skipped", "skipped", "reported"], rows.Select(r => r.Status));
+        Assert.Equal("position_plex_unknown; Plex 0:14:00, Shoko 0:05:00", rows[2].Detail);
+        Assert.Equal("position_plex_unknown; Plex none, Shoko 0:10:00", rows[3].Detail);
+        Assert.Equal(2, Positions.Calls.Count(call => call == nameof(IPlexPositions.GetItemAsync)));
+        Assert.DoesNotContain(nameof(IPlexPositions.IsPlayingAsync), Positions.Calls);
+        AssertNothingWritten();
+        Assert.Equal(new StoredPosition(0, Ms(5)), Stored(3));
+        Assert.Null(Stored(5));
+    }
+
+    // Nothing asked for the threshold before Plex was given up on. The position is still listed.
+    [Fact]
+    public async Task AfterTwoFailedItemReadsTheThresholdIsNotAskedForEither()
+    {
+        Add(1, plex: 10, shoko: 8);
+        Add(2, plex: 10, shoko: 8);
+        Add(3, plex: 0, shoko: 10);
+        Positions.ThrowOnGetItem = new PlexException("item failed");
+
+        var row = PositionRows(await _h.Run())[2];
+
+        Assert.Equal(("skipped", "position_plex_unknown; Plex none, Shoko 0:10:00"), (row.Status, row.Detail));
+        Assert.DoesNotContain(nameof(IPlexPositions.GetPlayedThresholdAsync), Positions.Calls);
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public async Task ASuccessfulItemReadBetweenTwoFailedOnesKeepsTheRunAsking()
+    {
+        for (var n = 1; n <= 4; n++)
+            Add(n, plex: 10, shoko: 0);
+        var reads = 0;
+        Positions.OnGetItem = () => Positions.ThrowOnGetItem = ++reads % 2 == 1 ? new PlexException("item failed") : null;
+
+        Assert.Equal(["failed", "applied", "failed", "applied"], PositionRows(await _h.Run()).Select(r => r.Status));
+    }
+
+    [Fact]
+    public async Task AFailedReadOfShokoIsNoFailedItemRead()
+    {
+        for (var n = 1; n <= 3; n++)
+            Add(n, plex: 10, shoko: 0);
+        Positions.ThrowOnShokoRead = new ShokoException("read failed");
+
+        Assert.All(PositionRows(await _h.Run()), r => Assert.Equal("failed", r.Status));
+        Assert.Equal(3, Positions.Calls.Count(call => call == nameof(IPlexPositions.GetItemAsync)));
+    }
+
     // ---- the order and the cap -----------------------------------------------------------------------------
 
     [Fact]
@@ -759,6 +819,48 @@ public sealed class PositionRunTests : IDisposable
 
         Assert.Equal("applied", Assert.Single(PositionRows(await _h.Run())).Status);
         Assert.Equal([(1, Ms(12))], Positions.ShokoWrites);
+    }
+
+    // With 5 and 5 stored, both sides still count as changed after the reset, so the decision alone would call it a conflict.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task AResetSeenWhileAConflictIsReadAgainIsRemembered(bool inPlex, bool stored)
+    {
+        Add(1, plex: 10, shoko: 8);
+        if (stored)
+            _h.PositionStore.Seen("rk1", 1, Server, Ms(5), Ms(5));
+        BeforeTheWrite(() =>
+        {
+            if (inPlex)
+                MovePlex(1, 0);
+            else
+                MoveShoko(1, 0);
+        });
+
+        Assert.Empty(PositionRows(await _h.Run()));
+        Assert.Equal(inPlex ? new StoredPosition(0, Ms(8)) : new StoredPosition(Ms(10), 0), Stored());
+        Assert.Empty(PositionRows(await _h.Run()));
+
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public async Task AResetWhileTheOtherSideMovedTooWaitsForTheNextRun()
+    {
+        Add(1, plex: 10, shoko: 8);
+        BeforeTheWrite(() =>
+        {
+            MovePlex(1, 0);
+            MoveShoko(1, 9);
+        });
+
+        Assert.Empty(PositionRows(await _h.Run()));
+
+        Assert.Empty(_h.PositionStore.All(Server));
+        AssertNothingWritten();
     }
 
     [Theory]

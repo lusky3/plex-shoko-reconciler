@@ -360,6 +360,7 @@ internal sealed class FakePositions(FakePlex plex, TimeProvider clock) : IPlexPo
     public Exception? ThrowOnSessions { get; set; }
     public Exception? ThrowOnReadAll { get; set; }
     public Exception? ThrowOnGetItem { get; set; }
+    public Exception? ThrowOnShokoRead { get; set; }
 
     /// <summary>Thrown by a save. The position is saved all the same when <see cref="SavesBeforeItThrows"/> is set.</summary>
     public Exception? ThrowOnPlexSave { get; set; }
@@ -440,6 +441,8 @@ internal sealed class FakePositions(FakePlex plex, TimeProvider clock) : IPlexPo
     public ShokoPosition Read(int videoId, int? shokoUserId = null)
     {
         Calls.Add(nameof(Read));
+        if (ThrowOnShokoRead is { } failure)
+            throw failure;
         return Shoko.GetValueOrDefault(videoId) ?? new ShokoPosition(0, null, false, false);
     }
 

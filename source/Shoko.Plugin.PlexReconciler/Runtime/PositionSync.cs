@@ -42,8 +42,9 @@ public sealed record PositionRun(
 /// <para>
 /// The token is the graceful-stop signal, as for the run's other writes: once it is cancelled nothing more is asked or
 /// written, and what would have been copied is listed as <c>skipped/shutdown</c>. A write in flight completes and its
-/// result is stored. When it is cancelled before the positions are read, there is nothing to list. A failing ledger
-/// throws. When that happens at a copy, its row is listed first.
+/// result is stored. When it is cancelled before Shoko's positions are read, nothing is listed. When it is cancelled
+/// before Plex's played threshold is read, a position that would go to Plex is not listed either: whether it is past
+/// the threshold is not known. A failing ledger throws. When that happens at a copy, its row is listed first.
 /// </para>
 /// </summary>
 public sealed class PositionSync(
@@ -51,6 +52,12 @@ public sealed class PositionSync(
 {
     /// <summary>After this many positions in a row that Plex did not save, a run writes no more to Plex.</summary>
     private const int MaxUnsavedInARow = 2;
+
+    /// <summary>
+    /// After this many items in a row that could not be read again, a run asks Plex nothing more: each request to a
+    /// server that hangs takes the whole timeout.
+    /// </summary>
+    private const int MaxFailedReadsInARow = 2;
 
     /// <summary>How long to wait before each look at whether Plex saved a position.</summary>
     private static readonly TimeSpan[] ReadBackDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4)];
@@ -90,6 +97,7 @@ public sealed class PositionSync(
     {
         private int _budget = run.Budget;
         private int _unsavedInARow;
+        private int _failedReadsInARow;
         private bool _serverChanged;
         private bool _sessionsUnreadable;
         private bool _thresholdAsked;
@@ -169,6 +177,9 @@ public sealed class PositionSync(
 
         private async Task<int?> ThresholdAsync()
         {
+            // No write follows any more, so the usual threshold will do to list what would have been copied.
+            if (!_thresholdAsked && PlexIsGivenUp)
+                return PositionPlanner.FallbackThreshold;
             if (_thresholdAsked || stop.IsCancellationRequested)
                 return _threshold;
             _thresholdAsked = true;
@@ -223,6 +234,8 @@ public sealed class PositionSync(
             // For a write to Shoko too: Plex is read again before it, and that would be the other server.
             if (ServerChanged())
                 return new Result(Status.Skipped, Reasons.PlexServerChanged);
+            if (PlexIsGivenUp)
+                return new Result(Status.Skipped, Reasons.PositionPlexUnknown);
             if (verdict != PositionVerdict.ToPlex)
                 return null;
             if (_unsavedInARow >= MaxUnsavedInARow)
@@ -287,12 +300,26 @@ public sealed class PositionSync(
         /// <summary>Both sides as they are now; <c>null</c> when the item is gone, watched or no longer this file.</summary>
         private async Task<Pair?> ReadAgainAsync(Pair pair)
         {
-            var item = await plex.GetItemAsync(pair.Key, stop).ConfigureAwait(false);
+            PlexItem? item;
+            try
+            {
+                item = await plex.GetItemAsync(pair.Key, stop).ConfigureAwait(false);
+                _failedReadsInARow = 0;
+            }
+            catch (Exception ex) when (!IsStop(ex))
+            {
+                _failedReadsInARow++;
+                if (PlexIsGivenUp)
+                    logger.LogWarning("Plex did not answer for {Count} items in a row; no further resume position is copied in this run", _failedReadsInARow);
+                throw;
+            }
             var position = shoko.Read(pair.FileId);
             return item is null || item.ViewCount > 0 || item.Paths != pair.Item.Paths || position.Watched || position.OwnTimeline
                 ? null
                 : pair with { Item = item, Shoko = position };
         }
+
+        private bool PlexIsGivenUp => _failedReadsInARow >= MaxFailedReadsInARow;
 
         // Neither save gets the stop token: once started, a write completes and its result is stored.
         private async Task<Result> SaveToShokoAsync(Pair pair)
@@ -374,33 +401,51 @@ public sealed class PositionSync(
         // ---- a conflict ------------------------------------------------------------------------------------------
 
         /// <summary>
-        /// Lists a conflict. One that is not stored yet is decided on once more with both sides as they are now, and
-        /// when it is none any more, the next run looks at the item again (W-3).
+        /// Lists a conflict. One that is not stored yet is decided on once more with both sides as they are now (W-3).
+        /// When a side was reset by then, that is stored, because the next run could not tell it from a side that never
+        /// had a position and would copy the other one's old position. After any other change the next run decides.
         /// </summary>
         private async Task ConflictAsync(Pair pair)
         {
-            var isNew = Stores(pair, PositionVerdict.Conflict) && !stop.IsCancellationRequested && !ServerChanged();
-            if (isNew)
+            PositionVerdict? stored = null;
+            if (Stores(pair, PositionVerdict.Conflict) && !stop.IsCancellationRequested && !PlexIsGivenUp && !ServerChanged())
             {
                 try
                 {
                     var now = await ReadAgainAsync(pair).ConfigureAwait(false);
-                    isNew = !ServerChanged();
-                    if (isNew && (now is null || await DecideAsync(now).ConfigureAwait(false) != PositionVerdict.Conflict))
-                        return;
-                    pair = isNew ? now! : pair;
+                    if (!ServerChanged())
+                    {
+                        if (now is null)
+                            return;
+                        stored = OneSideWasReset(pair, now) ? PositionVerdict.Store : PositionVerdict.Conflict;
+                        if (stored == PositionVerdict.Conflict && await DecideAsync(now).ConfigureAwait(false) != PositionVerdict.Conflict)
+                            return;
+                        pair = now;
+                    }
                 }
                 catch (Exception ex)
                 {
-                    isNew = false;
+                    stored = null;
                     if (!IsStop(ex))
                         logger.LogWarning("The positions of Plex item {RatingKey} and Shoko file {FileId} could not be read again ({Error})", pair.Key, pair.FileId, ErrorOf(ex));
                 }
             }
-            outcomes.Add(Listed(Row(pair, ActionKind.Report, Reasons.PositionConflict), pair, Status.Reported, ""));
-            if (isNew)
-                Keep(pair, PositionVerdict.Conflict);
+            if (stored != PositionVerdict.Store)
+                outcomes.Add(Listed(Row(pair, ActionKind.Report, Reasons.PositionConflict), pair, Status.Reported, ""));
+            if (stored is { } verdict)
+                Keep(pair, verdict);
         }
+
+        /// <summary>Whether one side that had a position has none now, while the other still has its own (W-1).</summary>
+        private static bool OneSideWasReset(Pair before, Pair now) =>
+            WasReset(before.PlexMs, now.PlexMs) && StillThere(before.ShokoMs, now.ShokoMs)
+            || WasReset(before.ShokoMs, now.ShokoMs) && StillThere(before.PlexMs, now.PlexMs);
+
+        private static bool WasReset(long before, long now) =>
+            PositionPlanner.OrNone(before) > 0 && PositionPlanner.OrNone(now) == 0;
+
+        private static bool StillThere(long before, long now) =>
+            PositionPlanner.OrNone(now) > 0 && PositionPlanner.Same(before, now);
 
         // ---- what is stored --------------------------------------------------------------------------------------
 
