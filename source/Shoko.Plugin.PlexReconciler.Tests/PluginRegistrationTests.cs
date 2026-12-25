@@ -73,6 +73,7 @@ public sealed class PluginRegistrationTests : IDisposable
         typeof(TimeProvider),
         typeof(IReconcileSettings),
         typeof(IPlexClient),
+        typeof(IPlexPositions),
         typeof(IPlexOAuthClient),
         typeof(LedgerStore),
         typeof(PxarLedgerDropIn),
@@ -82,6 +83,8 @@ public sealed class PluginRegistrationTests : IDisposable
         typeof(IShokoWatchWriter),
         typeof(IShokoUserReader),
         typeof(ShokoWatchWriter),
+        typeof(IShokoPositions),
+        typeof(ShokoPositions),
         typeof(IShokoGenericSync),
         typeof(ShokoGenericSync),
         typeof(ReconcileRunner),
@@ -97,6 +100,11 @@ public sealed class PluginRegistrationTests : IDisposable
     [Fact]
     public void ShokosUsersAreReadThroughTheShokoUserReader() =>
         Assert.IsType<ShokoUserReader>(_provider.GetRequiredService<IShokoUserReader>());
+
+    // Positions use the connection settings and the redirect refusal of every other Plex request.
+    [Fact]
+    public void PlexPositionsComeFromTheOneClient() =>
+        Assert.Same(_provider.GetRequiredService<IPlexClient>(), _provider.GetRequiredService<IPlexPositions>());
 
     [Fact]
     public void Pages_AreStatusRunsReportedLedger()

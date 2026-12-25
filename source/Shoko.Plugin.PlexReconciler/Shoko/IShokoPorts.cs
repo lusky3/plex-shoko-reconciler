@@ -61,6 +61,27 @@ public interface IShokoWatchWriter
 }
 
 /// <summary>
+/// Shoko's resume positions. A <c>shokoUserId</c> of <c>null</c> is the owner; any other names a mapped user, and is
+/// refused when it is the owner's or Shoko's AniDB user. Every failure is a <see cref="ShokoException"/>.
+/// </summary>
+public interface IShokoPositions
+{
+    /// <summary>The owner's watch data of every file that has some, by Shoko file id.</summary>
+    IReadOnlyDictionary<int, ShokoPosition> ReadAll();
+
+    ShokoPosition Read(int videoId, int? shokoUserId = null);
+
+    /// <summary>
+    /// Saves the position and nothing else, and returns what Shoko then holds: it shortens a position that is longer
+    /// than the file.
+    /// </summary>
+    Task<ShokoPosition> SaveAsync(int videoId, long positionMs, int? shokoUserId = null);
+
+    /// <summary>The id of the video at this path; <c>null</c> when there is none or more than one.</summary>
+    int? FileAtPath(string shokoPath);
+}
+
+/// <summary>
 /// Queues a manually linked video's episodes on AniDB as generic entries (no file to add), through Shoko's own MyList
 /// sync. Never throws: every failure is a detail value.
 /// </summary>

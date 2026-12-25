@@ -43,6 +43,16 @@ public sealed record ShokoUserStats(int WatchedCount, DateTimeOffset? LastWatche
     public bool Watched => LastWatchedAt is not null || WatchedCount > 0;
 }
 
+/// <summary>Where one user stopped in one Shoko file.</summary>
+/// <param name="PositionMs">0 when there is no position.</param>
+/// <param name="LastUpdatedAt">
+/// When the user's data for the file was last saved, for any reason; <c>null</c> when there is none.
+/// </param>
+/// <param name="OwnTimeline">
+/// The position is on a timeline that another plugin declared, not on the file's own, so it means nothing in Plex.
+/// </param>
+public sealed record ShokoPosition(long PositionMs, DateTimeOffset? LastUpdatedAt, bool Watched, bool OwnTimeline);
+
 /// <summary>An episode Shoko has as watched for a user, by AniDB episode id.</summary>
 /// <param name="When">When it was last played; <c>null</c> when Shoko has no date.</param>
 public sealed record EpisodeWatch(int Eid, DateTimeOffset? When);
@@ -66,7 +76,9 @@ public sealed record PlexItem(
     int ViewCount,
     DateTimeOffset? LastViewedAt,
     string? Title = null,
-    bool IsFilm = false)
+    bool IsFilm = false,
+    long ViewOffsetMs = 0,
+    long DurationMs = 0)
 {
     /// <summary>
     /// <c>Show S01E05 Episode title</c>, leaving out whatever is missing: <c>Show E05</c>, <c>S01E05 Episode title</c>,
