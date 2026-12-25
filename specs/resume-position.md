@@ -85,7 +85,7 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
 |---|---|
 | Only Plex changed | Copy to Shoko |
 | Only Shoko changed | Copy to Plex |
-| Neither changed | Nothing |
+| Neither changed | Nothing, or still the conflict that is open (W-3) |
 | Both changed | Copy the one that is certainly newer (W-2), else report `position_conflict` |
 | Nothing stored, one side has a position | Copy it |
 | Nothing stored, both have one | As "both changed" |
@@ -96,14 +96,21 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
 - **W-2** "Certainly newer" needs a time that can be trusted:
   - Plex is newer when its `lastViewedAt` is later than Shoko's "last updated", and also later than the change of
     Shoko's position if the plugin saw it. "Last updated" can be too late, which is safe. It is too early only when
-    another tool saves a position with an older date of its own, and then only a change the plugin saw can tell.
+    a position is saved with an older date of its own, as an import can do, and then only a change the plugin saw can
+    tell.
   - Shoko is newer only when the plugin itself saw the position change, through Shoko's save event, and that was later
     than Plex's `lastViewedAt`. "Last updated" is not enough, because a new subtitle choice moves it too.
   - The difference must be at least 2 minutes. A missing time means a conflict.
-- **W-3** What is stored changes after a write, when both sides agree, for W-1 and for a conflict. For a conflict both
-  positions are read again and stored with a mark. It stays a conflict until someone plays the item again on either
-  side: the side that then differs from what is stored is the one that changed, and the table applies as usual.
+- **W-3** What is stored changes after a successful write, when both sides agree, for W-1, for W-5 and for a conflict.
+  For a conflict both sides are read again and decided on again, and if it is still a conflict, both positions are
+  stored with a mark. It stays a conflict until someone plays the item again on either side: the side that then differs
+  from what is stored is the one that changed, and the table applies as usual. Anything else that is stored removes the
+  mark.
 - **W-4** What is stored belongs to one Plex server. After a change of server it is ignored.
+- **W-5** When one side wins but its position is not copied, whatever the reason (I-5, A-1, A-2, the write cap or a failed
+  write), the position the other side had is stored for that side, and the winner stays as it was stored (none, if
+  nothing was). So the copy is tried again, and the other side's old position never counts as a new one, even when the
+  winner goes back to where it was or to none.
 
 ### Paired users (B)
 
@@ -127,10 +134,8 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
 - **A-4** Positions are written after all watch dates and marks, and share "Max writes per run" with them.
 - **A-5** A dry run lists what it would copy and stores nothing.
 - **A-6** After a write to Plex the item is read again, at most twice, after 1 and after 4 more seconds. If Plex does not
-  show the new position, the write counts as failed with `position_not_saved`. After any failed write to Plex, the
-  position Plex had before it is stored for Plex, and Shoko's side stays as it was stored (none, if nothing was). The
-  next run then tries again. Otherwise it could take Plex's old position for a new one and copy it over Shoko's,
-  because even a write that changes no position can move `lastViewedAt`. After two such failures in a row, a run
+  show the new position, the write counts as failed with `position_not_saved`. W-5 matters most here: even a
+  write that changes no position can move `lastViewedAt`, and Plex's old position would then look newer than Shoko's. After two such failures in a row, a run
   writes no further position to Plex.
 
 ### Triggers (T)
