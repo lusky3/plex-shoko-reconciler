@@ -103,7 +103,8 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
   - The difference must be at least 2 minutes. A missing time means a conflict.
 - **W-3** What is stored changes after a successful write, when both sides agree, for W-1, for W-5 and for a conflict.
   For a conflict both sides are read again and decided on again, and if it is still a conflict, both positions are
-  stored with a mark. It stays a conflict until someone plays the item again on either side: the side that then differs
+  stored with a mark. If one side has gone back to none by then and the other still has its position, W-1 applies and
+  both are stored. Any other change waits for the next run. It stays a conflict until someone plays the item again on either side: the side that then differs
   from what is stored is the one that changed, and the table applies as usual. Anything else that is stored removes the
   mark.
 - **W-4** What is stored belongs to one Plex server. After a change of server it is ignored.
@@ -138,7 +139,9 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
 - **A-6** After a write to Plex the item is read again, at most twice, after 1 and after 4 more seconds. If Plex does not
   show the new position, the write counts as failed with `position_not_saved`. W-5 matters most here: even a
   write that changes no position can move `lastViewedAt`, and Plex's old position would then look newer than Shoko's.
-  A write that ends in an error is read back too, on both sides, and counts as done when the new position is there. After two such failures in a row, a run
+  A write that ends in an error is read back too, on both sides, and counts as done when the new position is there.
+  After two items in a row that could not be read again from Plex, a run copies no further position in either
+  direction, so that a server that hangs does not hold up the run for each of them. After two such failures in a row, a run
   writes no further position to Plex.
 
 ### Triggers (T)
