@@ -43,8 +43,8 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     [Range(1, int.MaxValue)]
     public int SnapshotMaxAgeHours { get; set; } = 26;
 
-    /// <summary>Most writes (R1 + R2 + R3) one apply run performs.</summary>
-    [Display(Name = "Max writes per run", Description = "Most changes one apply run makes, counting items marked played on Plex and files marked watched on AniDB together. The rest wait for the next run. 0 allows none.")]
+    /// <summary>Most writes (R1 + R2 + R3 + R5) one apply run performs.</summary>
+    [Display(Name = "Max writes per run", Description = "Most changes one apply run makes, counting items marked played on Plex, files marked watched on AniDB and resume positions copied together. The rest wait for the next run. 0 allows none.")]
     [Range(0, int.MaxValue)]
     public int MaxWrites { get; set; } = 500;
 
@@ -57,6 +57,10 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     /// <summary>Queue an apply run when a video is saved as watched in Shoko (an R1 source). Off by default.</summary>
     [Display(Name = "Run when Shoko marks a file watched", Description = "Start an apply run whenever a file is marked watched in Shoko, so the matching Plex item is marked played soon after.")]
     public bool EnableR1EventTrigger { get; set; }
+
+    /// <summary>Copy resume positions between Plex and Shoko in full runs. Off by default.</summary>
+    [Display(Name = "Sync resume positions", Description = "Copy the position of a half-watched episode or film between Plex and Shoko, for the Plex owner, in every full run.")]
+    public bool SyncResumePositions { get; set; }
 
     /// <summary>Shared secret for the Plex webhook and the Tautulli trigger; empty disables the webhook.</summary>
     [Display(Name = "Webhook token", Description = "Shared secret for the Plex webhook and the Tautulli trigger, sent as ?token=... or the X-Pxar-Token header. Empty: the webhook is disabled and /pxar/trigger accepts only a Shoko admin API key.")]

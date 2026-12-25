@@ -20,6 +20,7 @@ public static class PxarLabels
         ("R2", "Watched in Plex. Will be recorded on the Shoko file."),
         ("R3", "A re-watch of a different release."),
         ("R4", "Could not be decided. Reported only."),
+        ("R5", "A resume position that differs between Plex and Shoko."),
     ];
 
     /// <summary>In the order the pages list them.</summary>
@@ -83,6 +84,21 @@ public static class PxarLabels
         [Reasons.AniDbEpisodeWatched] = new("Episode watched on AniDB", "AniDB has the episode as watched and Plex does not."),
         [Reasons.NewWatch] = new("New watch in Plex", "Plex has a watch that AniDB does not."),
         [Reasons.RewatchNewRelease] = new("Re-watch of a newer release", "Plex has a watch of a newer release of an episode AniDB already has as watched."),
+        [Reasons.PositionPlexNewer] = new("Position newer in Plex", "The resume position in Plex is copied to Shoko."),
+        [Reasons.PositionShokoNewer] = new("Position newer in Shoko", "The resume position in Shoko is copied to Plex."),
+        [Reasons.PositionConflict] = new("Positions differ",
+            "Plex and Shoko have different positions and it is not certain which is newer, so neither is changed. Playing the item again on either side settles it."),
+        [Reasons.PositionChanged] = new("Position changed meanwhile",
+            "One side changed between planning and writing, so nothing was written. The next run looks again."),
+        [Reasons.PositionInCredits] = new("Position in the credits",
+            "Plex can count an item as played from its credits on, so this position is not copied to Plex."),
+        [Reasons.PositionNotSaved] = new("Position not saved by Plex",
+            "Plex accepted the request but still shows the old position, for this item or for two others before it. The next run tries again."),
+        [Reasons.PositionPlaying] = new("Playing in Plex", "The item is being played, so its position in Plex is left alone."),
+        [Reasons.PositionPlexUnknown] = new("Plex could not be checked",
+            "Plex did not answer what is being played or where the item is, so this position was not copied. The next run tries again."),
+        [Reasons.PositionsUnreadable] = new("Positions not read",
+            "Shoko's positions could not be read, so none were copied in this run. The detail names the error."),
         [Reasons.PrerequisiteNotApplied] = new("Earlier write not made",
             "An earlier watch of the same episode is not written yet, and would be lost if this later one were written first. A full apply run writes them in order once the earlier one can be written. If this stays, look at the row of the earlier watch in a full run's report."),
         [Reasons.Shutdown] = new("Shoko was shutting down", "The run stopped before this write. The next run makes it."),
@@ -110,6 +126,7 @@ public static class PxarLabels
         [ActionKind.SetFileWatched.Value()] = "Set watched in Shoko",
         [Wire.UserSetWatched] = "Set watched in Shoko",
         [ActionKind.Report.Value()] = "Reported only",
+        [ActionKind.CopyPosition.Value()] = "Copy resume position",
     };
 
     private static readonly Dictionary<string, string> Sources = new(StringComparer.Ordinal)

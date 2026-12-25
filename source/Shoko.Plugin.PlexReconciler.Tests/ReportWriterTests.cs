@@ -32,7 +32,7 @@ public sealed class ReportWriterTests : IDisposable
     [Fact]
     public void TheRewatchRuleIsWrittenAsR3()
     {
-        Assert.Equal(["R1", "R2", "R3", "R4"], Enum.GetValues<Rule>().Select(r => r.Value()));
+        Assert.Equal(["R1", "R2", "R3", "R4", "R5"], Enum.GetValues<Rule>().Select(r => r.Value()));
     }
 
     // ---- pruning ---------------------------------------------------------------------------------------------

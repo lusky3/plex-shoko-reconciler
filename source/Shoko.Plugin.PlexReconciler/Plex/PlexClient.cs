@@ -13,10 +13,10 @@ public sealed record PlexConnection(string BaseUrl, string Token, string ClientI
 }
 
 /// <summary>
-/// Plex Media Server HTTP client: library sections, paged episode and film watch state, accounts, play history per account, and scrobble writes.
+/// Plex Media Server HTTP client: library sections, paged episode and film watch state, accounts, play history per account, scrobble writes and resume positions.
 /// Error messages name the backend, method, and host-less path, never the token or raw response payload.
 /// </summary>
-public sealed class PlexClient : IPlexClient
+public sealed partial class PlexClient : IPlexClient
 {
     public const string HttpClientName = "PlexReconciler.Plex";
     public const string DefaultClientIdentifier = "Shoko.Plugin.PlexReconciler";
@@ -103,7 +103,7 @@ public sealed class PlexClient : IPlexClient
     public async Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct = default)
     {
         const string path = "/library/sections";
-        using var doc = await SendAsync(path, query: null, extraHeaders: null, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
+        using var doc = await SendAsync(HttpMethod.Get, path, query: null, extraHeaders: null, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
         try
         {
             var container = GetMediaContainer(doc.RootElement);
@@ -167,12 +167,15 @@ public sealed class PlexClient : IPlexClient
 
     private const int MaxRatingKeyDigits = 20;
 
+    private static bool IsRatingKey(string? key) =>
+        key is { Length: > 0 and <= MaxRatingKeyDigits } && key.All(char.IsAsciiDigit);
+
     public async Task<IReadOnlyDictionary<string, int>> GetViewCountsAsync(IReadOnlyCollection<string> ratingKeys, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(ratingKeys);
         var keys = ratingKeys.Distinct(StringComparer.Ordinal).ToList();
         // The keys become part of the request path, so nothing but digits may reach it.
-        if (keys.Exists(key => key is null || key.Length is 0 or > MaxRatingKeyDigits || !key.All(char.IsAsciiDigit)))
+        if (!keys.TrueForAll(IsRatingKey))
             throw new ArgumentException("A rating key must be 1 to 20 digits.", nameof(ratingKeys));
 
         const string basePath = "/library/metadata";
@@ -180,7 +183,7 @@ public sealed class PlexClient : IPlexClient
         foreach (var chunk in keys.Chunk(MaxKeysPerViewCountRequest))
         {
             var path = $"{basePath}/{string.Join(',', chunk)}";
-            using var doc = await SendAsync(path, query: null, extraHeaders: null, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
+            using var doc = await SendAsync(HttpMethod.Get, path, query: null, extraHeaders: null, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
             try
             {
                 var container = GetMediaContainer(doc.RootElement);
@@ -210,7 +213,7 @@ public sealed class PlexClient : IPlexClient
     public async Task<IReadOnlyList<PlexAccount>> GetAccountsAsync(CancellationToken ct = default)
     {
         const string path = "/accounts";
-        using var doc = await SendAsync(path, query: null, extraHeaders: null, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
+        using var doc = await SendAsync(HttpMethod.Get, path, query: null, extraHeaders: null, _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
         try
         {
             var container = GetMediaContainer(doc.RootElement);
@@ -240,7 +243,7 @@ public sealed class PlexClient : IPlexClient
     public async Task<bool> HasPlaysAsync(long accountId, CancellationToken ct = default)
     {
         var query = $"accountID={accountId.ToString(CultureInfo.InvariantCulture)}";
-        using var doc = await SendAsync(HistoryPath, query, PagingHeaders(0, 1), _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
+        using var doc = await SendAsync(HttpMethod.Get, HistoryPath, query, PagingHeaders(0, 1), _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
         // A row of another account, or of none, would also fail this account's history read, so it does not count.
         return ParsePage(HistoryPath, doc).Items.Exists(play => AccountOf(play) == accountId);
     }
@@ -308,7 +311,7 @@ public sealed class PlexClient : IPlexClient
         ArgumentException.ThrowIfNullOrWhiteSpace(ratingKey);
         const string path = "/:/scrobble";
         var query = $"identifier=com.plexapp.plugins.library&key={Uri.EscapeDataString(ratingKey)}";
-        await SendAsync(path, query, extraHeaders: null, _writeTimeout, IgnoreBodyAsync, ct).ConfigureAwait(false);
+        await SendAsync(HttpMethod.Get, path, query, extraHeaders: null, _writeTimeout, IgnoreBodyAsync, ct).ConfigureAwait(false);
     }
 
     private async Task<List<JsonElement>> PagedAsync(
@@ -323,7 +326,7 @@ public sealed class PlexClient : IPlexClient
 
         for (var page = 0; page < _maxPages; page++)
         {
-            using var doc = await SendAsync(path, query, PagingHeaders(start, _pageSize), _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
+            using var doc = await SendAsync(HttpMethod.Get, path, query, PagingHeaders(start, _pageSize), _readTimeout, ReadJsonAsync, ct).ConfigureAwait(false);
             var (items, total) = ParsePage(path, doc);
             if (items.Count == 0)
                 return output;
@@ -363,7 +366,7 @@ public sealed class PlexClient : IPlexClient
     ];
 
     /// <summary>
-    /// Sends one GET request and reads its result with <paramref name="read"/>. This is the only place a request is
+    /// Sends one request and reads its result with <paramref name="read"/>. This is the only place a request is
     /// sent. One timeout covers the whole exchange: the send, the wait for the response and the work of
     /// <paramref name="read"/>, which gets a token that is cancelled when the timeout passes or the caller cancels.
     /// A timeout is reported as a <see cref="PlexException"/>; a cancellation by the caller is not caught here.
@@ -371,6 +374,7 @@ public sealed class PlexClient : IPlexClient
     /// does not need it any more.
     /// </summary>
     private async Task<T> SendAsync<T>(
+        HttpMethod method,
         string path,
         string? query,
         IEnumerable<KeyValuePair<string, string>>? extraHeaders,
@@ -382,7 +386,7 @@ public sealed class PlexClient : IPlexClient
         using var exchangeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         exchangeCts.CancelAfter(timeout);
 
-        using var request = BuildRequest(path, query, extraHeaders);
+        using var request = BuildRequest(method, path, query, extraHeaders);
         var http = _httpFactory();
         try
         {
@@ -395,11 +399,11 @@ public sealed class PlexClient : IPlexClient
             }
             catch (HttpRequestException ex)
             {
-                throw TransportFailure(path, ex);
+                throw TransportFailure(method, path, ex);
             }
 
             using var response = sent;
-            ThrowIfNotSuccess(path, response);
+            ThrowIfNotSuccess(method, path, response);
             try
             {
                 return await read(response, exchangeCts.Token).ConfigureAwait(false);
@@ -408,7 +412,7 @@ public sealed class PlexClient : IPlexClient
             {
                 // Not reached while the body is buffered by the send above. Kept so that a body read from the
                 // network would report a broken connection the same way.
-                throw TransportFailure(path, ex);
+                throw TransportFailure(method, path, ex);
             }
             catch (JsonException ex)
             {
@@ -417,7 +421,7 @@ public sealed class PlexClient : IPlexClient
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
-            throw new PlexException($"Plex GET {path} timed out", ex, PlexFailureKind.NoAnswer);
+            throw new PlexException($"Plex {method} {path} timed out", ex, PlexFailureKind.NoAnswer);
         }
     }
 
@@ -432,14 +436,14 @@ public sealed class PlexClient : IPlexClient
     private static Task<bool> IgnoreBodyAsync(HttpResponseMessage response, CancellationToken ct) => Task.FromResult(true);
 
     /// <summary>Throws the <see cref="PlexException"/> for a response whose status is not a success.</summary>
-    private static void ThrowIfNotSuccess(string path, HttpResponseMessage response)
+    private static void ThrowIfNotSuccess(HttpMethod method, string path, HttpResponseMessage response)
     {
         if (response.IsSuccessStatusCode)
             return;
 
         var statusCode = (int)response.StatusCode;
         var kind = PlexException.KindOf(statusCode);
-        var message = $"Plex GET {path} returned HTTP {statusCode.ToString(CultureInfo.InvariantCulture)}";
+        var message = $"Plex {method} {path} returned HTTP {statusCode.ToString(CultureInfo.InvariantCulture)}";
         // The Location value is left out: it is another host's address and may carry a query.
         if (kind == PlexFailureKind.Redirect)
             message += ": the Plex URL redirects to another address, and the Plex token is not sent along a redirect. "
@@ -447,16 +451,17 @@ public sealed class PlexClient : IPlexClient
         throw new PlexException(message, kind: kind, statusCode: statusCode);
     }
 
-    /// <summary>The GET request for <paramref name="path"/> against the connection configured right now.</summary>
+    /// <summary>The request for <paramref name="path"/> against the connection configured right now.</summary>
     private HttpRequestMessage BuildRequest(
+        HttpMethod method,
         string path,
         string? query,
         IEnumerable<KeyValuePair<string, string>>? extraHeaders)
     {
-        var conn = _connection() ?? throw new PlexException($"Plex GET {path} failed: missing connection");
+        var conn = _connection() ?? throw new PlexException($"Plex {method} {path} failed: missing connection");
         var baseUrl = (conn.BaseUrl ?? string.Empty).Trim().TrimEnd('/');
         if (string.IsNullOrEmpty(baseUrl))
-            throw new PlexException($"Plex GET {path} failed: missing Plex URL");
+            throw new PlexException($"Plex {method} {path} failed: missing Plex URL");
 
         var fullUrl = string.IsNullOrEmpty(query) ? $"{baseUrl}{path}" : $"{baseUrl}{path}?{query}";
         if (!IsBareBaseUrl(baseUrl) ||
@@ -464,21 +469,21 @@ public sealed class PlexClient : IPlexClient
             (!uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) &&
              !uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
         {
-            throw new PlexException($"Plex GET {path} failed: invalid Plex URL");
+            throw new PlexException($"Plex {method} {path} failed: invalid Plex URL");
         }
 
         // A pasted token often carries a space or a line break around it: only what is inside the value is checked.
         var token = conn.Token?.Trim();
         if (string.IsNullOrEmpty(token) || !PlexHeaders.IsPrintableAscii(token))
-            throw new PlexException($"Plex GET {path} failed: missing or invalid Plex token");
+            throw new PlexException($"Plex {method} {path} failed: missing or invalid Plex token");
 
         var clientId = string.IsNullOrWhiteSpace(conn.ClientIdentifier)
             ? DefaultClientIdentifier
             : conn.ClientIdentifier.Trim();
         if (!PlexHeaders.IsPrintableAscii(clientId))
-            throw new PlexException($"Plex GET {path} failed: invalid Plex client identifier");
+            throw new PlexException($"Plex {method} {path} failed: invalid Plex client identifier");
 
-        var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        var request = new HttpRequestMessage(method, uri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.TryAddWithoutValidation("X-Plex-Token", token);
         request.Headers.TryAddWithoutValidation("X-Plex-Client-Identifier", clientId);
@@ -563,7 +568,11 @@ public sealed class PlexClient : IPlexClient
         if (!m.TryGetProperty("ratingKey", out var rkEl) || rkEl.ValueKind == JsonValueKind.Null)
             throw new InvalidDataException("Missing ratingKey");
 
-        return new PlexItem(ParseScalarString(rkEl), section, ParsePartPaths(m), ParseViewCount(m), ParseLastViewedAt(m));
+        return new PlexItem(ParseScalarString(rkEl), section, ParsePartPaths(m), ParseViewCount(m), ParseLastViewedAt(m))
+        {
+            ViewOffsetMs = OptionalMilliseconds(m, "viewOffset"),
+            DurationMs = OptionalMilliseconds(m, "duration") ?? 0,
+        };
     }
 
     /// <summary>The title is only shown in reports, so nothing in it fails the item: an unusable part is left out.</summary>
@@ -588,6 +597,24 @@ public sealed class PlexClient : IPlexClient
             JsonValueKind.String when int.TryParse(el.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var n) => n,
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// A position or a length: 0 when it is missing, <c>null</c> when it can't be read, is negative or is longer than any
+    /// video (almost 25 days). Only position sync uses them, so nothing in them fails the item.
+    /// </summary>
+    private static long? OptionalMilliseconds(JsonElement entry, string name)
+    {
+        try
+        {
+            if (!entry.TryGetProperty(name, out var el) || el.ValueKind == JsonValueKind.Null)
+                return 0;
+            return ParseInt64(el) is >= 0 and <= int.MaxValue and var value ? value : null;
+        }
+        catch (Exception ex) when (IsMalformedBody(ex))
+        {
+            return null;
+        }
     }
 
     /// <summary>The file path of every part of every media version of an item.</summary>
@@ -733,6 +760,6 @@ public sealed class PlexClient : IPlexClient
 
     // The transport exception is not attached: its message is written by the HTTP stack and may quote request
     // details, and PlexException.ToString() must stay free of them.
-    private static PlexException TransportFailure(string path, Exception ex) =>
-        new($"Plex GET {path} failed: {ex.GetType().Name}", kind: PlexFailureKind.NoAnswer);
+    private static PlexException TransportFailure(HttpMethod method, string path, Exception ex) =>
+        new($"Plex {method} {path} failed: {ex.GetType().Name}", kind: PlexFailureKind.NoAnswer);
 }

@@ -12,6 +12,7 @@ using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
+using Shoko.Plugin.PlexReconciler.Shoko;
 using Shoko.Plugin.PlexReconciler.Storage;
 
 namespace Shoko.Plugin.PlexReconciler.Web;
@@ -236,6 +237,30 @@ public static class PxarUiEndpoints
         ];
     }
 
+    /// <summary>With the setting off the ledger is not read, and an unreadable one is left to the other pages to report.</summary>
+    private static PositionsView Positions(HttpRequest request, PlexReconcilerConfig config)
+    {
+        if (!config.SyncResumePositions)
+            return PositionsView.Off;
+        var store = request.HttpContext.RequestServices.GetRequiredService<PositionStore>();
+        try
+        {
+            // What is stored belongs to the configured server and the owner's user, as for a run. Without a user there is none.
+            if (request.HttpContext.RequestServices.GetRequiredService<IShokoUserReader>().ListUsers().OwnerId is not { } owner)
+                return new PositionsView(true, [], 0, null);
+            var scope = new PositionScope(config.PlexUrl ?? "", owner);
+            return new PositionsView(true, store.Latest(scope, PositionsPanel.Rows), store.Conflicts(scope), null);
+        }
+        catch (ShokoException)
+        {
+            return new PositionsView(true, [], 0, "Shoko's users could not be read, so it is not known whose positions to show.");
+        }
+        catch (LedgerUnavailableException ex)
+        {
+            return new PositionsView(true, [], 0, $"The ledger file could not be opened ({ex.Cause}). Shoko's log has the details.");
+        }
+    }
+
     private static IResult Status(
         HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] ReconcileWorker worker, [FromServices] ReportReader reports) =>
         Page(StatusPage(request, settings, worker, reports, rulesForm: null));
@@ -258,6 +283,7 @@ public static class PxarUiEndpoints
         return PxarHtmlRenderer.Status(new StatusView
         {
             Notice = notice ?? Notice(request.Query, hasPairs: mapped > 0),
+            Positions = Positions(request, config),
             Rules = rulesForm ?? new RulesView(
                 rules.R2bPolicy.ToString(), [.. (rules.PathMap ?? []).Select(e => new PathMapRow(e.PlexPrefix ?? "", e.ShokoPrefix ?? ""))]),
             PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),
@@ -444,6 +470,7 @@ public static class PxarUiEndpoints
         return Page(PxarHtmlRenderer.ApplyConfirm(new ApplyConfirmView
         {
             MaxWrites = config.MaxWrites,
+            SyncResumePositions = config.SyncResumePositions,
             LatestDryRun = dryRun,
             CountsUnconfirmedFilms = dryRun is not null
                 && PxarViews.LibraryNotes([dryRun], rules, config.PlexUrl).Contains(Reasons.LibraryNotConfirmed),

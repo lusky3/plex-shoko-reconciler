@@ -60,6 +60,10 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// <c>plex_server_changed</c> and no call is made, because the items were read from another server. Watch dates go to
 /// Shoko and are not affected by a change after the reads.
 /// </para>
+/// <para>
+/// With <see cref="PlexReconcilerConfig.SyncResumePositions"/> on, a run without a scope copies the owner's resume
+/// positions after every other write, with what is left of the cap (<see cref="PositionSync"/>).
+/// </para>
 /// </summary>
 public sealed class ReconcileRunner(
     IPlexClient plex,
@@ -72,7 +76,8 @@ public sealed class ReconcileRunner(
     IReconcileSettings settings,
     TimeProvider time,
     ILogger<ReconcileRunner> logger,
-    PxarLedgerDropIn? pxarDropIn = null)
+    PxarLedgerDropIn? pxarDropIn = null,
+    PositionSync? positions = null)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly ManualLinkResyncs _resyncs = new(time);
@@ -104,6 +109,7 @@ public sealed class ReconcileRunner(
         // Taken now: the settings object may be the live one, which a save changes in place.
         var plexUrl = config.PlexUrl;
         var plexServerChanged = PlexServerChangedSince(plexUrl, config.PlexToken);
+        var syncPositions = config.SyncResumePositions && scope is { RatingKeys: null, Eids: null, Rules: null, FileId: null };
         var rules = settings.Rules;
         var runId = NewRunId(time.GetUtcNow());
         var written = ReadLedger(runId);
@@ -143,6 +149,11 @@ public sealed class ReconcileRunner(
         try
         {
             await executor.RunAsync(ordered, outcomes).ConfigureAwait(false);
+            if (syncPositions && positions is not null)
+            {
+                await positions.RunAsync(
+                    PositionsOf(plan, rules, plexUrl, apply, executor.Budget, plexServerChanged), outcomes, ct).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
@@ -163,6 +174,24 @@ public sealed class ReconcileRunner(
             NoLibraryRead = plan.NoLibraryRead,
         };
     }
+
+    /// <summary>What a run without a scope hands on for resume positions, once everything else is written.</summary>
+    private static PositionRun PositionsOf(
+        RunPlan plan, ReconcileRules rules, string? plexUrl, bool apply, int budget, Func<bool> plexServerChanged) => new(
+        plan.Reading.Items,
+        plan.Reading.History.Where(plays => plays.Value.Count > 0).Select(plays => plays.Key).ToHashSet(StringComparer.Ordinal),
+        plan.Listed.Where(a => a.Kind != ActionKind.Report)
+            .SelectMany(a => a.RatingKey is { } key ? a.SourceRatingKeys.Append(key) : a.SourceRatingKeys)
+            .ToHashSet(StringComparer.Ordinal),
+        plan.Matcher,
+        rules.PathMap,
+        plexUrl ?? "",
+        apply,
+        budget,
+        plexServerChanged,
+        plan.Hold.Holds,
+        // The other library note, of a movie library that is not confirmed, is about one that was read.
+        EveryLibraryRead: plan.Reading.Notes.All(note => note.Reason == Reasons.LibraryNotConfirmed));
 
     /// <summary>
     /// Why this run writes no watch date of the Plex owner to Shoko, or null when it may: an unreadable applied watch
@@ -254,6 +283,8 @@ public sealed class ReconcileRunner(
     /// <param name="Order">Which of the watch dates planned for every user have to wait for which.</param>
     /// <param name="Hold">What this run holds back until a movie library is confirmed.</param>
     /// <param name="NoLibraryRead">Whether none of the selected libraries was read.</param>
+    /// <param name="Reading">What was read from Plex for the owner.</param>
+    /// <param name="Matcher">Of the Shoko files the run read.</param>
     private sealed record RunPlan(
         List<ReconcileAction> Listed,
         IReadOnlyList<string> Unplayed,
@@ -262,7 +293,9 @@ public sealed class ReconcileRunner(
         IReadOnlyList<LibraryNote> Notes,
         WatchDateOrder Order,
         UnconfirmedHold Hold,
-        bool NoLibraryRead);
+        bool NoLibraryRead,
+        LibraryReading Reading,
+        PathMatcher Matcher);
 
     /// <summary>
     /// Every action a full run would plan for the owner, cut down to the ones the scope lists, the requested keys the
@@ -303,7 +336,7 @@ public sealed class ReconcileRunner(
         var order = new WatchDateOrder([.. planned, .. mapped.Planned.SelectMany(user => user.All)], ledger.SeenSuccess);
         // Only an apply run holds films back: a dry run lists what an apply would do once the libraries are confirmed.
         var hold = apply ? new UnconfirmedHold(reading.HeldKeys, order, ledger.SeenSuccess) : UnconfirmedHold.Nothing;
-        return new RunPlan(listed, unplayed, byKey, mapped, notes, order, hold, reading.Read.Count == 0);
+        return new RunPlan(listed, unplayed, byKey, mapped, notes, order, hold, reading.Read.Count == 0, reading, matcher);
     }
 
     /// <summary>
@@ -552,6 +585,9 @@ public sealed class ReconcileRunner(
 
         public int ShokoChanged { get; private set; }
 
+        /// <summary>How many more writes the cap allows.</summary>
+        public int Budget { get; private set; } = budget;
+
         /// <summary>Appends each outcome to <paramref name="outcomes"/> as it is decided, so a failure keeps the earlier ones.</summary>
         public async Task RunAsync(List<ReconcileAction> actions, List<Outcome> outcomes)
         {
@@ -597,7 +633,7 @@ public sealed class ReconcileRunner(
                 return new Outcome(action, Status.DryRun);
             if (stop.IsCancellationRequested)
                 return new Outcome(action, Status.Skipped, Reasons.Shutdown);
-            if (budget <= 0)
+            if (Budget <= 0)
                 return new Outcome(action, Status.Capped);
             return action.Kind == ActionKind.MarkPlexPlayed && PlexServerChanged()
                 ? new Outcome(action, Status.Skipped, Reasons.PlexServerChanged)
@@ -622,7 +658,7 @@ public sealed class ReconcileRunner(
                 if (action is { ManualLink: true, User: null } && outcome.Detail == Reasons.ShokoAlreadyWatched
                     && await ResyncAlreadyWatchedAsync(action.FileId!.Value).ConfigureAwait(false))
                 {
-                    budget--;
+                    Budget--;
                 }
                 return outcome;
             }
@@ -631,7 +667,7 @@ public sealed class ReconcileRunner(
             if (outcome.Detail == Reasons.ShokoChanged)
                 ShokoChanged++;
             else
-                budget--;
+                Budget--;
             outcome = outcome with { Before = AuditBefore(outcome) };
             _unrecorded = outcome;
             if (pending is { } row)

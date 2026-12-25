@@ -1,0 +1,247 @@
+using System.Globalization;
+using Microsoft.Extensions.Logging;
+using Shoko.Plugin.PlexReconciler.Domain;
+using Shoko.Plugin.PlexReconciler.Plex;
+using Shoko.Plugin.PlexReconciler.Shoko;
+using Shoko.Plugin.PlexReconciler.Storage;
+
+namespace Shoko.Plugin.PlexReconciler.Runtime;
+
+/// <summary>What a run hands on for the owner's resume positions.</summary>
+/// <param name="Played">The items the owner has a play of in Plex's history, by rating key.</param>
+/// <param name="HeldKeys">The items the same run marks or writes a watch for, or plans to. Their positions wait.</param>
+/// <param name="Server">The Plex address the items were read from; what is stored belongs to it.</param>
+/// <param name="Budget">How many writes the run may still make.</param>
+/// <param name="PlexServerChanged">Whether the settings now name another Plex server or token.</param>
+/// <param name="Unconfirmed">Whether nothing is written for an action until a movie library is confirmed.</param>
+/// <param name="ShokoChangedAt">
+/// When the plugin saw the file's position in Shoko change to the given one. Without it, Shoko is never certainly newer.
+/// </param>
+/// <param name="EveryLibraryRead">
+/// Whether every selected library was read, so that an item not among <paramref name="Items"/> is gone from
+/// the selected libraries.
+/// </param>
+public sealed record PositionRun(
+    IReadOnlyList<PlexItem> Items,
+    IReadOnlySet<string> Played,
+    IReadOnlySet<string> HeldKeys,
+    PathMatcher Matcher,
+    IReadOnlyList<PathMapEntry> PathMap,
+    string Server,
+    bool Apply,
+    int Budget,
+    Func<bool> PlexServerChanged,
+    Func<ReconcileAction, bool> Unconfirmed,
+    Func<int, long, DateTimeOffset?>? ShokoChangedAt = null,
+    bool EveryLibraryRead = false);
+
+/// <summary>
+/// Copies the owner's resume positions between Plex and Shoko (<c>specs/resume-position.md</c>).
+/// For each of the <see cref="PositionCandidates"/>, <see cref="PositionDecider"/> says which side wins,
+/// <see cref="PositionWriter"/> copies it, and <see cref="PositionMemory"/> stores what the next decision needs.
+/// An apply run also closes the conflicts of items that are no candidates any more (U-4).
+/// <para>
+/// A position that wins and is not copied, for whatever reason, must not lose to the other side's old one later. So the
+/// losing side's position is stored and the winner's stays as it was stored (W-5): the winner is then the side that
+/// changed, and the next run tries again. Only a dry run and a film of an unconfirmed library store nothing.
+/// </para>
+/// <para>
+/// The token is the graceful-stop signal, as for the run's other writes: once it is cancelled nothing more is asked or
+/// written, and what would have been copied is listed as <c>skipped/shutdown</c>. A write in flight completes and its
+/// result is stored. When it is cancelled before Shoko's positions are read, nothing is listed. When it is cancelled
+/// before Plex's played threshold is read, a position that would go to Plex is not listed either: whether it is past
+/// the threshold is not known. A failing ledger throws. When that happens at a copy, its row is listed first.
+/// </para>
+/// </summary>
+public sealed class PositionSync(
+    IPlexPositions plex, IShokoPositions shoko, PositionStore store, TimeProvider time, ILogger<PositionSync> logger)
+{
+    /// <summary>Adds each outcome to <paramref name="outcomes"/> as it is decided, so a failure keeps the earlier ones.</summary>
+    public async Task RunAsync(PositionRun run, List<Outcome> outcomes, CancellationToken stop)
+    {
+        if (stop.IsCancellationRequested)
+            return;
+        // Looked up once: what this run reads, writes and stores is this user's, whatever the settings say later.
+        if (AskShoko(shoko.ForOwner, logger, outcomes, stop) is { } owner)
+            await new Pass(plex, owner, store, time, logger, run, outcomes, stop).RunAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>What Shoko answers; <c>null</c> when it fails, which is listed, or when the run is stopped.</summary>
+    private static T? AskShoko<T>(Func<T> read, ILogger logger, List<Outcome> outcomes, CancellationToken stop)
+        where T : class
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex)
+        {
+            if (PositionErrors.IsStop(ex, stop))
+                return null;
+            var error = PositionErrors.TextOf(ex);
+            logger.LogWarning("Shoko's resume positions could not be read ({Error}); none is copied in this run", error);
+            outcomes.Add(PositionRows.Unreadable(error));
+            return null;
+        }
+    }
+
+    /// <summary>One run, with everything it remembers from item to item.</summary>
+    private sealed class Pass
+    {
+        private readonly IOwnerPositions _shoko;
+        private readonly PositionStore _store;
+        private readonly PositionScope _scope;
+        private readonly ILogger _logger;
+        private readonly PositionRun _run;
+        private readonly List<Outcome> _outcomes;
+        private readonly CancellationToken _stop;
+        private readonly PositionDecider _decider;
+        private readonly PositionWriter _writer;
+        private readonly PositionMemory _memory;
+
+        public Pass(
+            IPlexPositions plex,
+            IOwnerPositions shoko,
+            PositionStore store,
+            TimeProvider time,
+            ILogger logger,
+            PositionRun run,
+            List<Outcome> outcomes,
+            CancellationToken stop)
+        {
+            (_shoko, _store, _logger, _run, _outcomes, _stop) = (shoko, store, logger, run, outcomes, stop);
+            _scope = new PositionScope(run.Server, shoko.UserId);
+            _decider = new PositionDecider(plex, logger, run, stop);
+            _writer = new PositionWriter(plex, shoko, time, logger, run, _decider, stop);
+            _memory = new PositionMemory(store, _scope, run, _decider);
+        }
+
+        public async Task RunAsync()
+        {
+            var candidates = PositionCandidates.Of(_run);
+            var rows = _store.All(_scope);
+            var conflicts = _run.Apply ? rows.Values.Where(row => row.Result == PositionRow.Conflict).ToList() : [];
+            if (conflicts.Count == 0 && candidates.TrueForAll(candidate => Waits(candidate.Item)))
+                return;
+            if (AskShoko(_shoko.ReadAll, _logger, _outcomes, _stop) is not { } positions)
+                return;
+
+            var eligible = candidates
+                .Select(candidate => new PositionPair(
+                    candidate.Item,
+                    candidate.File,
+                    candidate.Path,
+                    positions.GetValueOrDefault(candidate.File.VideoId) ?? new ShokoPosition(0, null, false, false),
+                    rows.GetValueOrDefault(candidate.Item.RatingKey)?.StoredFor(candidate.File.VideoId)))
+                .Where(pair => !pair.Shoko.Watched && !pair.Shoko.OwnTimeline)
+                .ToList();
+            CloseSettled(conflicts, eligible);
+            foreach (var pair in eligible.Where(pair => !Waits(pair.Item)))
+                await HandleAsync(pair).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Whether the item is left for a later run: this one writes a mark or watch for it, or Plex's position could not
+        /// be read and must not pass for none (I-4).
+        /// </summary>
+        private bool Waits(PlexItem item) => item.ViewOffsetMs is null || _run.HeldKeys.Contains(item.RatingKey);
+
+        /// <summary>
+        /// Closes the conflicts that nobody can settle any more, because no later run would look at their item (U-4).
+        /// An item that only waits is still eligible. One that was not read is gone only when every library was.
+        /// </summary>
+        private void CloseSettled(List<PositionRow> conflicts, List<PositionPair> eligible)
+        {
+            // Asked again after the read of Shoko, which can take a while: a stopped run closes nothing.
+            if (conflicts.Count == 0 || _stop.IsCancellationRequested)
+                return;
+            var open = eligible.Select(pair => (pair.Key, pair.FileId)).ToHashSet();
+            var read = _run.Items.Select(item => item.RatingKey).ToHashSet(StringComparer.Ordinal);
+            foreach (var row in conflicts)
+            {
+                if (!open.Contains((row.RatingKey, row.FileId)) && (_run.EveryLibraryRead || read.Contains(row.RatingKey)))
+                    _memory.Close(row);
+            }
+        }
+
+        /// <summary>Decides on one item and does what follows. It needs nothing of the run's other items.</summary>
+        public async Task HandleAsync(PositionPair pair)
+        {
+            var verdict = await _decider.DecideAsync(pair).ConfigureAwait(false);
+            if (verdict is PositionVerdict.ToShoko or PositionVerdict.ToPlex)
+                await CopyAsync(pair, verdict).ConfigureAwait(false);
+            else if (verdict == PositionVerdict.Conflict)
+                await ConflictAsync(pair).ConfigureAwait(false);
+            else if (_memory.Stores(pair, verdict))
+                _memory.Keep(pair, verdict);
+        }
+
+        private async Task CopyAsync(PositionPair pair, PositionVerdict verdict)
+        {
+            var action = PositionRows.Row(pair, ActionKind.CopyPosition, verdict == PositionVerdict.ToPlex ? Reasons.PositionShokoNewer : Reasons.PositionPlexNewer);
+            var unconfirmed = _run.Unconfirmed(action);
+            var result = unconfirmed ? new CopyResult(Status.Skipped, Reasons.LibraryNotConfirmed)
+                : !_run.Apply ? new CopyResult(Status.DryRun)
+                : await _writer.CopyAsync(pair, verdict).ConfigureAwait(false);
+            try
+            {
+                if (_run.Apply && !unconfirmed)
+                    await _memory.StoreAsync(pair, verdict, result).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The ledger failed. The row still says what happened to Plex or Shoko.
+                _outcomes.Add(PositionRows.Listed(action, pair, result.Status, result.Status == Status.Applied ? Reasons.LedgerWriteFailed : result.Detail));
+                throw;
+            }
+            _outcomes.Add(PositionRows.Listed(action, pair, result.Status, result.Detail));
+        }
+
+        /// <summary>
+        /// Lists a conflict. One that is not stored yet is decided on once more with both sides as they are now (W-3).
+        /// When a side was reset by then, that is stored, because the next run could not tell it from a side that never
+        /// had a position and would copy the other one's old position. After any other change the next run decides.
+        /// </summary>
+        private async Task ConflictAsync(PositionPair pair)
+        {
+            PositionVerdict? stored = null;
+            if (_memory.Stores(pair, PositionVerdict.Conflict) && !_stop.IsCancellationRequested && !_writer.PlexIsGivenUp && !_writer.ServerChanged())
+            {
+                try
+                {
+                    var now = await _writer.ReadAgainAsync(pair).ConfigureAwait(false);
+                    if (!_writer.ServerChanged())
+                    {
+                        if (now is null)
+                            return;
+                        stored = OneSideWasReset(pair, now) ? PositionVerdict.Store : PositionVerdict.Conflict;
+                        if (stored == PositionVerdict.Conflict && await _decider.DecideAsync(now).ConfigureAwait(false) != PositionVerdict.Conflict)
+                            return;
+                        pair = now;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    stored = null;
+                    if (!PositionErrors.IsStop(ex, _stop))
+                        _logger.LogWarning("The positions of Plex item {RatingKey} and Shoko file {FileId} could not be read again ({Error})", pair.Key, pair.FileId, PositionErrors.TextOf(ex));
+                }
+            }
+            if (stored != PositionVerdict.Store)
+                _outcomes.Add(PositionRows.Listed(PositionRows.Row(pair, ActionKind.Report, Reasons.PositionConflict), pair, Status.Reported, ""));
+            if (stored is { } verdict)
+                _memory.Keep(pair, verdict);
+        }
+
+        /// <summary>Whether one side that had a position has none now, while the other still has its own (W-1).</summary>
+        private static bool OneSideWasReset(PositionPair before, PositionPair now) =>
+            WasReset(before.PlexMs, now.PlexMs) && StillThere(before.ShokoMs, now.ShokoMs)
+            || WasReset(before.ShokoMs, now.ShokoMs) && StillThere(before.PlexMs, now.PlexMs);
+
+        private static bool WasReset(long before, long now) =>
+            PositionPlanner.OrNone(before) > 0 && PositionPlanner.OrNone(now) == 0;
+
+        private static bool StillThere(long before, long now) =>
+            PositionPlanner.OrNone(now) > 0 && PositionPlanner.Same(before, now);
+    }
+}

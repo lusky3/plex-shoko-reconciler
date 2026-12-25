@@ -663,7 +663,8 @@ public class ReconcilePlannerTests
     public void ScenariosCoverAllActionKinds()
     {
         var kinds = AllScenarios.Values.SelectMany(b => b().Run()).Select(a => a.Kind).ToHashSet();
-        Assert.True(kinds.SetEquals(Enum.GetValues<ActionKind>()));
+        // Resume positions are not planned here (PositionSync).
+        Assert.True(kinds.SetEquals(Enum.GetValues<ActionKind>().Except([ActionKind.CopyPosition])));
     }
 
     // --- items the reconciler marked played (R1) never use lastViewedAt as an AniDB date ---

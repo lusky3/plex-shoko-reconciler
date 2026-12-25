@@ -9,7 +9,7 @@ public static class PlexServiceCollectionExtensions
     /// Registers the named <see cref="HttpClient"/> (<see cref="PlexClient.HttpClientName"/>) with an infinite client
     /// timeout so <see cref="PlexClient"/> enforces its own per-request timeouts
     /// (<see cref="PlexClient.DefaultReadTimeout"/> and <see cref="PlexClient.DefaultWriteTimeout"/>), and registers
-    /// <see cref="IPlexClient"/> backed by <see cref="IHttpClientFactory"/>. A response body over
+    /// <see cref="IPlexClient"/> and <see cref="IPlexPositions"/>, one <see cref="PlexClient"/> backed by <see cref="IHttpClientFactory"/>. A response body over
     /// <see cref="PlexClient.MaxResponseBytes"/> fails the request as a <see cref="PlexException"/>.
     /// </summary>
     public static IHttpClientBuilder AddPlexClient(this IServiceCollection services)
@@ -21,9 +21,11 @@ public static class PlexServiceCollectionExtensions
             // Without a cap a server could answer with a body that fills memory (the default is 2 GB).
             client.MaxResponseContentBufferSize = PlexClient.MaxResponseBytes;
         }).ConfigurePrimaryHttpMessageHandler(CreatePrimaryHandler);
-        services.TryAddSingleton<IPlexClient>(sp => new PlexClient(
+        services.TryAddSingleton(sp => new PlexClient(
             sp.GetRequiredService<IHttpClientFactory>(),
             sp.GetRequiredService<Func<PlexConnection>>()));
+        services.TryAddSingleton<IPlexClient>(sp => sp.GetRequiredService<PlexClient>());
+        services.TryAddSingleton<IPlexPositions>(sp => sp.GetRequiredService<PlexClient>());
         return builder;
     }
 

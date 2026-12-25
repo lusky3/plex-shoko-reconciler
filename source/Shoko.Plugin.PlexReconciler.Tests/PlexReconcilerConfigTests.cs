@@ -82,8 +82,17 @@ public sealed class PlexReconcilerConfigTests
         Assert.Equal(500, c.MaxWrites);
         Assert.Equal(0, c.PollMinutes);
         Assert.False(c.EnableR1EventTrigger);
+        Assert.False(c.SyncResumePositions);
         Assert.Equal(32, c.WebhookToken.Length);
         Assert.Null(c.ShokoUserId);
+    }
+
+    [Fact]
+    public void TheResumePositionSettingSaysWhatIsCopied()
+    {
+        var display = Prop(nameof(PlexReconcilerConfig.SyncResumePositions)).GetCustomAttribute<DisplayAttribute>()!;
+        Assert.Equal("Sync resume positions", display.Name);
+        Assert.Equal("Copy the position of a half-watched episode or film between Plex and Shoko, for the Plex owner, in every full run.", display.Description);
     }
 
     [Fact]
@@ -136,6 +145,12 @@ public sealed class PlexReconcilerConfigTests
             null!,
             null!));
     }
+
+    [Fact]
+    public void TheWriteCapDescriptionCountsResumePositions() =>
+        Assert.Contains(
+            "resume positions copied",
+            Prop(nameof(PlexReconcilerConfig.MaxWrites)).GetCustomAttribute<DisplayAttribute>()!.Description);
 
     [Fact]
     public void TheShokoUserDescriptionIsAboutThePlexOwner() =>

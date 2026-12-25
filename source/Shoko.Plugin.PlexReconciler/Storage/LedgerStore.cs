@@ -17,7 +17,8 @@ namespace Shoko.Plugin.PlexReconciler.Storage;
 /// </para>
 /// The schema is the one of the PXAR container's <c>ledger.sqlite</c>, so an existing ledger can be carried over.
 /// Columns added since are nullable. A row with a <c>shoko_user_id</c> is a mapped user's file watch and has a
-/// <c>kind</c> of its own (<see cref="Wire.UserSetWatched"/>); every other row is the owner's.
+/// <c>kind</c> of its own (<see cref="Wire.UserSetWatched"/>); every other row is the owner's. The <c>positions</c>
+/// table in the same file is <see cref="PositionStore"/>'s.
 /// <para>
 /// Constructing the store touches nothing. The first operation opens and migrates the database; when that fails,
 /// it and every later operation throw <see cref="LedgerUnavailableException"/> and the next one tries again. The
@@ -51,6 +52,20 @@ public class LedgerStore : IDisposable
         CREATE INDEX IF NOT EXISTS ix_actions_kind_status_file ON actions (kind, status, file_id);
         CREATE INDEX IF NOT EXISTS ix_actions_kind_rk_id ON actions (kind, rating_key, id);
         CREATE INDEX IF NOT EXISTS ix_actions_kind_file_id ON actions (kind, file_id, id);
+        CREATE TABLE IF NOT EXISTS positions (
+            rating_key TEXT PRIMARY KEY,
+            file_id INT,
+            server TEXT,
+            shoko_user_id INT NOT NULL,
+            plex_ms INT,
+            shoko_ms INT,
+            seen_at TEXT,
+            result TEXT,
+            direction TEXT,
+            from_ms INT,
+            to_ms INT,
+            result_at TEXT
+        );
         """;
 
     // Static statements only (no SQL built from strings).
@@ -96,7 +111,7 @@ public class LedgerStore : IDisposable
     private readonly string _connectionString;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
-    private readonly object _openGate = new();
+    private readonly object _gate = new();
     private SqliteConnection? _db;
     private string? _loggedCause;
     private bool _disposed;
@@ -111,7 +126,7 @@ public class LedgerStore : IDisposable
 
     public void Dispose()
     {
-        lock (_openGate)
+        lock (_gate)
         {
             _disposed = true;
             _db?.Dispose();
@@ -125,7 +140,7 @@ public class LedgerStore : IDisposable
     /// <summary>The store's own connection, opened and migrated on first use.</summary>
     private SqliteConnection Db()
     {
-        lock (_openGate)
+        lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             return _db ??= Open();
@@ -179,13 +194,24 @@ public class LedgerStore : IDisposable
         }
     }
 
-    /// <summary>Runs a statement group on the store's connection.</summary>
-    private T Use<T>(Func<SqliteConnection, T> operation)
+    /// <summary>
+    /// Runs a statement group on the store's connection, one caller at a time: a connection is not thread-safe, and
+    /// <see cref="PositionStore"/> is read for a page view while a run writes.
+    /// </summary>
+    internal T Use<T>(Func<SqliteConnection, T> operation)
     {
-        var db = Db();
+        lock (_gate)
+        {
+            var db = Db();
+            return Mapped(() => operation(db));
+        }
+    }
+
+    private static T Mapped<T>(Func<T> operation)
+    {
         try
         {
-            return operation(db);
+            return operation();
         }
         catch (SqliteException ex) when (LedgerUnavailableException.For(ex, opening: false) is { } unavailable)
         {
@@ -197,13 +223,16 @@ public class LedgerStore : IDisposable
     /// Runs a query on a connection of its own, so a page view never interleaves with the runner's statements on
     /// the shared one. The shared connection is opened first: that is what creates and migrates the schema.
     /// </summary>
-    private T Read<T>(Func<SqliteConnection, T> query) =>
-        Use(_ =>
+    private T Read<T>(Func<SqliteConnection, T> query)
+    {
+        Db();
+        return Mapped(() =>
         {
             using var db = new SqliteConnection(_connectionString);
             db.Open();
             return query(db);
         });
+    }
 
     internal static SqliteCommand Command(SqliteConnection db, string sql, params (string Name, object? Value)[] parameters)
     {

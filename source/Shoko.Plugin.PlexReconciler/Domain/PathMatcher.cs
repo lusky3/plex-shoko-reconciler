@@ -76,7 +76,7 @@ public sealed class PathMatcher
     /// the path has several in a row. Two at the very start are kept, because they begin a network path. Plex and
     /// Shoko can name the same file in different Unicode forms when they run on different systems.
     /// </summary>
-    private static string Normalize(string path)
+    internal static string Normalize(string path)
     {
         var slashed = FormC(path.Replace('\\', '/'));
         if (!slashed.Contains("//", StringComparison.Ordinal))
@@ -114,7 +114,8 @@ public sealed class PathMatcher
     private static string Key(string path) =>
         string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries).TakeLast(2));
 
-    private string Rewrite(string path)
+    /// <summary>The Shoko path a normalized Plex path stands for; the path itself when no rule fits.</summary>
+    internal string Rewrite(string path)
     {
         foreach (var (plex, shoko) in _map)
         {

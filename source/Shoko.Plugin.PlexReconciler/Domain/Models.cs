@@ -43,6 +43,16 @@ public sealed record ShokoUserStats(int WatchedCount, DateTimeOffset? LastWatche
     public bool Watched => LastWatchedAt is not null || WatchedCount > 0;
 }
 
+/// <summary>Where one user stopped in one Shoko file.</summary>
+/// <param name="PositionMs">0 when there is no position.</param>
+/// <param name="LastUpdatedAt">
+/// When the user's data for the file was last saved, for any reason; <c>null</c> when there is none.
+/// </param>
+/// <param name="OwnTimeline">
+/// The position is on a timeline that another plugin declared, not on the file's own, so it means nothing in Plex.
+/// </param>
+public sealed record ShokoPosition(long PositionMs, DateTimeOffset? LastUpdatedAt, bool Watched, bool OwnTimeline);
+
 /// <summary>An episode Shoko has as watched for a user, by AniDB episode id.</summary>
 /// <param name="When">When it was last played; <c>null</c> when Shoko has no date.</param>
 public sealed record EpisodeWatch(int Eid, DateTimeOffset? When);
@@ -59,6 +69,8 @@ public sealed record ShokoUserWatches(
 /// Report only: what a person calls the item (see <see cref="DisplayTitle"/> and <see cref="FilmTitle"/>), or null
 /// when Plex sent nothing usable. It comes from Plex metadata, so treat it as untrusted text.
 /// </param>
+/// <param name="ViewOffsetMs">The resume position, 0 without one and null when Plex sent one that can't be read.</param>
+/// <param name="DurationMs">0 when it is missing or can't be read.</param>
 public sealed record PlexItem(
     string RatingKey,
     int Section,
@@ -66,8 +78,16 @@ public sealed record PlexItem(
     int ViewCount,
     DateTimeOffset? LastViewedAt,
     string? Title = null,
-    bool IsFilm = false)
+    bool IsFilm = false,
+    long? ViewOffsetMs = 0,
+    long DurationMs = 0)
 {
+    /// <summary>
+    /// Where the first credits marker starts, 0 when that can't be read, so that every position is past it, and
+    /// <c>null</c> without one. Only a read of one item asks for markers.
+    /// </summary>
+    public long? FirstCreditsMs { get; init; }
+
     /// <summary>
     /// <c>Show S01E05 Episode title</c>, leaving out whatever is missing: <c>Show E05</c>, <c>S01E05 Episode title</c>,
     /// just the episode title. Null when nothing is known.
@@ -105,6 +125,9 @@ public enum Rule
 
     /// <summary>Ambiguity: report only.</summary>
     R4,
+
+    /// <summary>A resume position that differs between Plex and Shoko.</summary>
+    R5,
 }
 
 /// <summary>
@@ -147,6 +170,9 @@ public enum ActionKind
     MarkPlexPlayed,
     SetFileWatched,
     Report,
+
+    /// <summary>Kept in <see cref="Storage.PositionStore"/>, never in the ledger's list of writes.</summary>
+    CopyPosition,
 }
 
 /// <summary>The string forms of the enums, as they appear in reports, run meta files and the ledger.</summary>
@@ -158,6 +184,7 @@ public static class Wire
         Rule.R2 => "R2",
         Rule.R3 => "R3",
         Rule.R4 => "R4",
+        Rule.R5 => "R5",
         _ => throw new ArgumentOutOfRangeException(nameof(rule), rule, null),
     };
 
@@ -215,6 +242,7 @@ public static class Wire
         ActionKind.MarkPlexPlayed => "mark_plex_played",
         ActionKind.SetFileWatched => "set_file_watched",
         ActionKind.Report => "report",
+        ActionKind.CopyPosition => "copy_position",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
     };
 }

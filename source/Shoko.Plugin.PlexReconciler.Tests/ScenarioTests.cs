@@ -271,15 +271,25 @@ public sealed class ScenarioTests : IDisposable
         var signOut = Assert.Single(SourceLines().Where(l => Unwatch.IsMatch(l.Line)).Select(l => l.Where));
         Assert.StartsWith("PlexOAuthClient.cs:", signOut, StringComparison.Ordinal);
         Assert.Contains("HttpMethod.Delete, \"api/v2/users/signout\",", signOut);
-        // only writes: Shoko SaveVideoUserData and Plex /:/scrobble (comments and doc comments aside)
+        // only writes: Shoko SaveVideoUserData, Plex /:/scrobble and the resume position POST to Plex /:/timeline
+        // (comments and doc comments aside)
         var writes = SourceLines()
             .Where(l => Write.IsMatch(l.Line) && !l.Line.TrimStart().StartsWith("//", StringComparison.Ordinal) && !l.Line.Contains("///"))
             .Select(l => l.Where)
             .ToList();
         // plus the plex.tv PIN creation (an account-link POST, not watch state)
-        Assert.All(writes, w => Assert.True(
-            w.Contains("SaveVideoUserData") || w.Contains("scrobble") || w.StartsWith("PlexOAuthClient.cs:", StringComparison.Ordinal),
-            w));
+        var other = writes
+            .Where(w => !w.Contains("SaveVideoUserData") && !w.Contains("scrobble") && !w.StartsWith("PlexOAuthClient.cs:", StringComparison.Ordinal))
+            .ToList();
+        // One place writes a position: the POST in SavePositionAsync.
+        var position = Assert.Single(other);
+        Assert.StartsWith("PlexClient.Positions.cs:", position, StringComparison.Ordinal);
+        Assert.Contains("HttpMethod.Post, TimelinePath,", position);
+        var method = SourceLines()
+            .Where(l => l.Where.StartsWith("PlexClient.Positions.cs:", StringComparison.Ordinal))
+            .TakeWhile(l => l.Where != position)
+            .Last(l => l.Line.StartsWith("    public ", StringComparison.Ordinal));
+        Assert.Contains(" SavePositionAsync(", method.Line);
     }
 
     // 14/15 -----------------------------------------------------------------------------------------------------

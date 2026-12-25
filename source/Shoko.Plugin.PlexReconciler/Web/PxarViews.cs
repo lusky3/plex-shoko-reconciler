@@ -110,6 +110,9 @@ public sealed record StatusView
     /// <summary>What the Rules panel's form shows: the stored rules, or the refused submission.</summary>
     public required RulesView Rules { get; init; }
 
+    /// <summary>What the Resume positions panel shows.</summary>
+    public PositionsView Positions { get; init; } = PositionsView.Off;
+
     /// <summary><c>null</c>: the first admin user.</summary>
     public required int? ShokoUserId { get; init; }
 
@@ -165,6 +168,9 @@ public sealed record RulesView(string Rewatch, IReadOnlyList<PathMapRow> Rows, s
 public sealed record ApplyConfirmView
 {
     public required int MaxWrites { get; init; }
+
+    /// <summary>Apply also copies resume positions.</summary>
+    public bool SyncResumePositions { get; init; }
 
     /// <summary>The newest full dry run, when there is one.</summary>
     public RunSummary? LatestDryRun { get; init; }

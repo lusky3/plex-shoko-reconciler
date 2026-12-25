@@ -59,8 +59,9 @@ public sealed class ApplyChangesAction(ReconcileWorker worker, IReconcileSetting
 
     public override bool RequiresConfirmation => true;
 
+    // Shoko reads this once, when it registers the action, so the text can't follow the setting.
     public override string? ConfirmationMessage =>
-        "This marks items played on Plex and files watched on AniDB for the Plex owner, and saves the plays of paired users in Shoko, all up to the Max writes per run setting.";
+        "This marks items played on Plex and files watched on AniDB for the Plex owner, saves the plays of paired users in Shoko, and copies resume positions between Plex and Shoko if \"Sync resume positions\" is on, all up to the Max writes per run setting.";
 }
 
 /// <summary>Plans the same changes as Apply and writes nothing.</summary>

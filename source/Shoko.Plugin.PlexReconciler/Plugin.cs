@@ -74,6 +74,9 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
             Path.Combine(dataDirectory, "ledger.sqlite"),
             sp.GetService<Microsoft.Extensions.Logging.ILogger<LedgerStore>>(),
             sp.GetService<TimeProvider>()));
+        services.AddSingleton(sp => new PositionStore(
+            sp.GetRequiredService<LedgerStore>(),
+            sp.GetService<TimeProvider>()));
         services.AddSingleton(sp => new PxarLedgerDropIn(
             dataDirectory,
             sp.GetRequiredService<LedgerStore>(),
@@ -88,8 +91,11 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         services.AddSingleton<ShokoWatchWriter>();
         services.AddSingleton<IShokoWatchWriter>(sp => sp.GetRequiredService<ShokoWatchWriter>());
         services.AddSingleton<IShokoUserReader, ShokoUserReader>();
+        services.AddSingleton<ShokoPositions>();
+        services.AddSingleton<IShokoPositions>(sp => sp.GetRequiredService<ShokoPositions>());
         services.AddSingleton<ShokoGenericSync>();
         services.AddSingleton<IShokoGenericSync>(sp => sp.GetRequiredService<ShokoGenericSync>());
+        services.AddSingleton<PositionSync>();
         services.AddSingleton<ReconcileRunner>();
         services.AddSingleton<ReconcileWorker>();
         services.AddSingleton<PlexLinkService>();

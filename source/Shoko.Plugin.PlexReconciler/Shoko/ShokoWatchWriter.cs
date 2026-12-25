@@ -23,31 +23,31 @@ public sealed class ShokoWatchWriter(
     /// <summary>The zone a last-played date without a kind is in: the server's own, unless a test names one.</summary>
     private readonly TimeZoneInfo _serverZone = serverZone ?? TimeZoneInfo.Local;
 
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, int> _writing = new();
+    private readonly OwnWrites<int> _writing = new();
 
     /// <summary>
     /// True while this writer is saving the video: the <c>VideoUserDataSaved</c> event that save raises is the
     /// reconciler's own and must not queue another run. (The event's reason cannot tell: Shoko only keeps
     /// <c>Import</c> when an import source is given, which <c>SaveVideoUserData</c> has no parameter for.)
     /// </summary>
-    public bool IsWriting(int videoId) => _writing.ContainsKey(videoId);
+    public bool IsWriting(int videoId) => _writing.Contains(videoId);
 
     public ShokoUserStats ReadStats(int videoId, int? shokoUserId = null)
     {
-        var (video, user) = Resolve(videoId, shokoUserId);
+        var (video, user) = Resolve(videos, users, settings, videoId, shokoUserId);
         var data = userData.GetVideoUserData(video, user);
         return data is null ? new ShokoUserStats(0, null) : new ShokoUserStats(data.PlaybackCount, data.LastPlayedAt is { } at ? ShokoTime.FromServerLocal(at, _serverZone) : null);
     }
 
     public async Task WriteWatchedAsync(int videoId, DateTimeOffset when, CancellationToken ct, int? shokoUserId = null)
     {
-        var (video, user) = Resolve(videoId, shokoUserId);
+        var (video, user) = Resolve(videos, users, settings, videoId, shokoUserId);
         var update = new VideoUserDataUpdate
         {
             PlaybackCount = 1,
             LastPlayedAt = TruncateToSeconds(when).UtcDateTime,
         };
-        _writing.AddOrUpdate(videoId, 1, (_, n) => n + 1);
+        using var mark = _writing.Mark(videoId);
         try
         {
             await userData.SaveVideoUserData(video, user, update, VideoUserDataSaveReason.None, updateStatsNow: true).ConfigureAwait(false);
@@ -55,11 +55,6 @@ public sealed class ShokoWatchWriter(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             throw new ShokoException($"saving watch data failed ({ex.GetType().Name})", ex);
-        }
-        finally
-        {
-            if (_writing.AddOrUpdate(videoId, 0, (_, n) => n - 1) <= 0)
-                _writing.TryRemove(new KeyValuePair<int, int>(videoId, 0));
         }
     }
 
@@ -70,19 +65,11 @@ public sealed class ShokoWatchWriter(
         return new DateTimeOffset(utc.AddTicks(-(utc.Ticks % TimeSpan.TicksPerSecond)), TimeSpan.Zero);
     }
 
-    private (global::Shoko.Abstractions.Video.IVideo Video, IUser User) Resolve(int videoId, int? shokoUserId)
-    {
-        if (shokoUserId is not { } id)
-            return Resolve(videos, users, settings, videoId);
-        var video = videos.GetVideoByID(videoId) ?? throw new ShokoException($"video {videoId} not found");
-        return (video, ResolveMappedUser(id));
-    }
-
     /// <summary>
     /// The last guard before a mapped user's data is touched, in case Shoko's users changed during a run: it is never
     /// the owner's user, and never Shoko's AniDB user, whose watches Shoko sends on to AniDB.
     /// </summary>
-    private IUser ResolveMappedUser(int id)
+    private static IUser ResolveMappedUser(IUserService users, IReconcileSettings settings, int id)
     {
         try
         {
@@ -97,16 +84,21 @@ public sealed class ShokoWatchWriter(
         }
     }
 
-    /// <summary>The video and the configured user (<c>ShokoUserId</c>, else the first admin), shared by the Shoko adapters.</summary>
-    /// <exception cref="ShokoException">No such video or user.</exception>
+    /// <summary>
+    /// The video and the user a caller means, shared by the Shoko adapters: for a <paramref name="shokoUserId"/> of
+    /// <c>null</c> the configured user (<c>ShokoUserId</c>, else the first admin), else that mapped user.
+    /// </summary>
+    /// <exception cref="ShokoException">No such video or user, or the mapped user is refused or could not be looked up.</exception>
     internal static (global::Shoko.Abstractions.Video.IVideo Video, IUser User) Resolve(
-        IVideoService videos, IUserService users, IReconcileSettings settings, int videoId)
+        IVideoService videos, IUserService users, IReconcileSettings settings, int videoId, int? shokoUserId = null)
     {
         var video = videos.GetVideoByID(videoId) ?? throw new ShokoException($"video {videoId} not found");
-        return (video, ResolveUser(users, settings));
+        return (video, shokoUserId is { } id ? ResolveMappedUser(users, settings, id) : ResolveUser(users, settings));
     }
 
-    private static IUser ResolveUser(IUserService users, IReconcileSettings settings)
+    /// <summary>The user the Plex owner syncs with.</summary>
+    /// <exception cref="ShokoException">No such user.</exception>
+    internal static IUser ResolveUser(IUserService users, IReconcileSettings settings)
     {
         if (settings.Current.ShokoUserId is { } id)
             return users.GetUserByID(id) ?? throw new ShokoException($"Shoko user {id} not found");
