@@ -76,11 +76,12 @@ public static class PositionPlanner
         {
             // A missing time makes its side not newer. Shoko's "last updated" can be later than the position's change,
             // which only makes Plex lose more often. Another tool can save a position with an older date of its own, so
-            // Plex also has to be later than a change the plugin saw. For Shoko only such a change counts: "last
-            // updated" moves without one.
+            // Plex also has to be later than a change the plugin saw. Shoko needs both: "last updated" moves without a
+            // change of the position, and an import can save an old position now, with its own old date.
             var plexNewer = plex.LastViewedAt - shoko.LastUpdatedAt >= CertainlyNewer
                 && (shoko.PositionChangedAt is null || plex.LastViewedAt - shoko.PositionChangedAt >= CertainlyNewer);
-            var shokoNewer = shoko.PositionChangedAt - plex.LastViewedAt >= CertainlyNewer;
+            var shokoNewer = shoko.PositionChangedAt - plex.LastViewedAt >= CertainlyNewer
+                && shoko.LastUpdatedAt - plex.LastViewedAt >= CertainlyNewer;
             if (!plexNewer && !shokoNewer)
                 return PositionVerdict.Conflict;
             fromPlex = plexNewer;

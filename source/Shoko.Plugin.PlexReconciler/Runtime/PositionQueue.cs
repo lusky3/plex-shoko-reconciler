@@ -1,0 +1,80 @@
+using Shoko.Plugin.PlexReconciler.Domain;
+
+namespace Shoko.Plugin.PlexReconciler.Runtime;
+
+/// <summary>One position to copy without a run. Exactly one of <paramref name="RatingKey"/> and <paramref name="FileId"/> is set.</summary>
+/// <param name="User">The paired user whose position it is, or null for the owner.</param>
+/// <param name="PositionMs">The position, for a paired user only: the owner's is read when the request is handled.</param>
+public sealed record PositionRequest(
+    string? RatingKey, int? FileId, SyncUser? User, long? PositionMs, DateTimeOffset ArrivedAt, DateTimeOffset DueAt);
+
+/// <summary>
+/// The position requests that wait for their time, for one consumer. A newer request for the same item or file and Plex
+/// account takes the place of a waiting one. Held in memory only: after a restart a full run is the safety net. Safe to
+/// use from any thread.
+/// </summary>
+public sealed class PositionQueue(TimeProvider clock)
+{
+    /// <summary>Most requests that wait at once. Webhook callers feed the queue, so it must not grow without limit.</summary>
+    public const int MaxPending = 200;
+
+    private readonly Lock _gate = new();
+    private readonly List<PositionRequest> _pending = [];
+
+    /// <summary>Completed and replaced by every accepted request, so that a waiting consumer looks again.</summary>
+    private TaskCompletionSource _added = NewSignal();
+
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// Queues a request. One that replaces a waiting one keeps the earlier due time, so that a stream of requests for
+    /// one item can't put it off. False when <see cref="MaxPending"/> others already wait: nothing was queued.
+    /// </summary>
+    public bool Add(PositionRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        lock (_gate)
+        {
+            var i = _pending.FindIndex(p => p.RatingKey == request.RatingKey && p.FileId == request.FileId
+                && p.User?.PlexAccountId == request.User?.PlexAccountId);
+            if (i >= 0)
+                _pending[i] = _pending[i].DueAt < request.DueAt ? request with { DueAt = _pending[i].DueAt } : request;
+            else if (_pending.Count < MaxPending)
+                _pending.Add(request);
+            else
+                return false;
+            _added.SetResult();
+            _added = NewSignal();
+            return true;
+        }
+    }
+
+    /// <summary>Waits for the request that is due first, and removes it.</summary>
+    public async Task<PositionRequest> NextAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var wait = Timeout.InfiniteTimeSpan;
+            Task added;
+            lock (_gate)
+            {
+                if (_pending.MinBy(p => p.DueAt) is { } first)
+                {
+                    wait = first.DueAt - clock.GetUtcNow();
+                    if (wait <= TimeSpan.Zero)
+                    {
+                        _pending.Remove(first);
+                        return first;
+                    }
+                }
+                added = _added.Task;
+            }
+
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            await Task.WhenAny(added, Task.Delay(wait, clock, stop.Token)).ConfigureAwait(false);
+            // The delay's timer must not outlive the wait.
+            await stop.CancelAsync().ConfigureAwait(false);
+        }
+    }
+}

@@ -9,7 +9,7 @@ public sealed class PositionPlannerTests
     private static readonly DateTimeOffset T = new(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
 
     /// <summary>Which side the three times make certainly newer.</summary>
-    public enum Newer { Plex, Shoko, ShokoOverStaleUpdate, Neither }
+    public enum Newer { Plex, Shoko, StaleUpdate, Neither }
 
     private static DateTimeOffset? At(int? seconds) => seconds is { } s ? T.AddSeconds(s) : null;
 
@@ -26,8 +26,8 @@ public sealed class PositionPlannerTests
     {
         Newer.Plex => (120, 0, null),
         Newer.Shoko => (0, 180, 120),
-        // "last updated" is older than the view, the change the plugin saw is later than it
-        Newer.ShokoOverStaleUpdate => (120, 0, 240),
+        // "last updated" is older than the view and only the change the plugin saw is later, as an import can leave it
+        Newer.StaleUpdate => (120, 0, 240),
         _ => (60, 0, null),
     };
 
@@ -57,15 +57,15 @@ public sealed class PositionPlannerTests
     [Theory]
     [InlineData(600, 480, Newer.Plex, PositionVerdict.ToShoko)]
     [InlineData(600, 480, Newer.Shoko, PositionVerdict.ToPlex)]
-    [InlineData(600, 480, Newer.ShokoOverStaleUpdate, PositionVerdict.ToPlex)]
+    [InlineData(600, 480, Newer.StaleUpdate, PositionVerdict.Conflict)]
     [InlineData(600, 480, Newer.Neither, PositionVerdict.Conflict)]
     [InlineData(0, 480, Newer.Plex, PositionVerdict.Store)] // W-1: the side without a position is the newer one
     [InlineData(0, 480, Newer.Shoko, PositionVerdict.ToPlex)]
-    [InlineData(0, 480, Newer.ShokoOverStaleUpdate, PositionVerdict.ToPlex)]
+    [InlineData(0, 480, Newer.StaleUpdate, PositionVerdict.Conflict)]
     [InlineData(0, 480, Newer.Neither, PositionVerdict.Conflict)]
     [InlineData(600, 0, Newer.Plex, PositionVerdict.ToShoko)]
     [InlineData(600, 0, Newer.Shoko, PositionVerdict.Store)] // W-1
-    [InlineData(600, 0, Newer.ShokoOverStaleUpdate, PositionVerdict.Store)]
+    [InlineData(600, 0, Newer.StaleUpdate, PositionVerdict.Conflict)]
     [InlineData(600, 0, Newer.Neither, PositionVerdict.Conflict)]
     public void When_both_changed_only_a_certainly_newer_side_wins(int plex, int shoko, Newer newer, PositionVerdict expected)
     {
@@ -77,7 +77,7 @@ public sealed class PositionPlannerTests
     [Theory]
     [InlineData(Newer.Plex, PositionVerdict.ToShoko)]
     [InlineData(Newer.Shoko, PositionVerdict.ToPlex)]
-    [InlineData(Newer.ShokoOverStaleUpdate, PositionVerdict.ToPlex)]
+    [InlineData(Newer.StaleUpdate, PositionVerdict.Conflict)]
     [InlineData(Newer.Neither, PositionVerdict.Conflict)]
     public void Nothing_stored_and_two_positions_count_as_both_changed(Newer newer, PositionVerdict expected)
     {
@@ -89,8 +89,11 @@ public sealed class PositionPlannerTests
     [Theory]
     [InlineData(120, 0, null, PositionVerdict.ToShoko)]
     [InlineData(119, 0, null, PositionVerdict.Conflict)]
-    [InlineData(0, 0, 120, PositionVerdict.ToPlex)]
-    [InlineData(0, 0, 119, PositionVerdict.Conflict)]
+    [InlineData(0, 120, 120, PositionVerdict.ToPlex)]
+    [InlineData(0, 119, 120, PositionVerdict.Conflict)]
+    [InlineData(0, 120, 119, PositionVerdict.Conflict)]
+    [InlineData(0, 0, 120, PositionVerdict.Conflict)] // "last updated" is not later than the view
+    [InlineData(0, null, 120, PositionVerdict.Conflict)]
     [InlineData(0, 3600, null, PositionVerdict.Conflict)] // W-2: a subtitle choice moves "last updated" too
     [InlineData(null, 0, null, PositionVerdict.Conflict)]
     [InlineData(null, 0, 3600, PositionVerdict.Conflict)]
@@ -134,6 +137,11 @@ public sealed class PositionPlannerTests
         Assert.Equal(PositionVerdict.ToShoko, PositionPlanner.Decide(
             new PlexSide(600_000, Huge * 2, null), new ShokoSide(0, null, null), null, 90));
     }
+
+    [Fact]
+    public void AnImportWithAnOldDateIsNotNewer() =>
+        // The plugin saw the change an hour after the view, and the date saved with it is older than the view.
+        Assert.Equal(PositionVerdict.Conflict, Decide(600, 480, (300, 300), viewed: 0, updated: -3600, changed: 3600));
 
     [Fact]
     public void AfterTheLastWriteWasOursAndTheLedgerIsLostNothingOlderWins()
