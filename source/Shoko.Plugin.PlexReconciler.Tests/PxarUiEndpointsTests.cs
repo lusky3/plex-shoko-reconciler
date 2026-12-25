@@ -161,6 +161,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 services.AddSingleton(_ledger);
                 services.AddSingleton(_reports);
                 services.AddSingleton<ReportReader>();
+                services.AddSingleton<PositionStore>();
             },
             app => app.MapPxarEndpoints().MapPxarUiEndpoints());
         _client = _app.GetTestClient();
@@ -260,6 +261,90 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("&lt;rk&gt;", page);
         Assert.Contains("<pre>", page);
         Assert.Contains("&lt;script&gt;", page);
+    }
+
+    // ---- resume positions ----------------------------------------------------------------------------------
+
+    private void StorePositions()
+    {
+        var positions = new PositionStore(_ledger, _time);
+        positions.Copied("101", 7, _config.PlexUrl, 600_000, 600_000, PositionRow.ToShoko, 0, 600_000, applied: true);
+        positions.Conflict("102", 8, _config.PlexUrl, 600_000, 480_000);
+        positions.Copied("909", 9, "http://another:32400", 600_000, 600_000, PositionRow.ToPlex, 0, 600_000, applied: true);
+    }
+
+    [Fact]
+    public async Task TheStatusPageShowsThePositionsOfTheChosenServerAfterTheRules()
+    {
+        _config.SyncResumePositions = true;
+        StorePositions();
+
+        var page = await Get("/pxar");
+
+        var rules = page.IndexOf(">Rules</h2>", StringComparison.Ordinal);
+        var panel = page.IndexOf(">Resume positions</h2>", StringComparison.Ordinal);
+        Assert.InRange(panel, rules + 1, page.IndexOf(">AniDB MyList</h2>", StringComparison.Ordinal) - 1);
+        Assert.Contains("<p>Open conflicts: 1.", page);
+        Assert.Contains("<td>101</td>", page);
+        Assert.Contains("<td>102</td>", page);
+        Assert.DoesNotContain("<td>909</td>", page);
+    }
+
+    [Fact]
+    public async Task WithResumePositionsOffNothingOfThemIsRead()
+    {
+        await File.WriteAllTextAsync(_tmp.File("ledger.sqlite"), new string('x', 4096), Ct);
+
+        var page = await Get("/pxar");
+
+        Assert.Contains("Off. Turn on Sync resume positions", page);
+        Assert.DoesNotContain("could not be opened", page);
+    }
+
+    [Fact]
+    public async Task AnUnavailableLedgerDoesNotBreakTheStatusPage()
+    {
+        _config.SyncResumePositions = true;
+        await File.WriteAllTextAsync(_tmp.File("ledger.sqlite"), new string('x', 4096), Ct);
+
+        var page = await Get("/pxar");
+
+        Assert.Contains($"<p class=\"problem\">The ledger file could not be opened ({LedgerUnavailableException.Corrupt}).", page);
+        Assert.Contains(">Rules</h2>", page);
+        Assert.Contains(">Runs</h2>", page);
+    }
+
+    [Fact]
+    public async Task TheStatusPageShowsThePositionsPanelWithoutAPlexServer()
+    {
+        _config.SyncResumePositions = true;
+        StorePositions();
+        _config.PlexUrl = "";
+
+        var page = await Get("/pxar");
+
+        Assert.Contains("Nothing copied yet.", page);
+    }
+
+    [Fact]
+    public async Task R5RowsHaveWordsOnTheRunAndReportedPages()
+    {
+        Publish(RunA, true, "ok",
+            new Outcome(Act(Rule.R5, Reasons.PositionConflict), Status.Reported, "Plex 0:10:00, Shoko 0:08:00"),
+            new Outcome(Act(Rule.R5, Reasons.PositionPlexNewer, "rk2", ActionKind.CopyPosition), Status.Skipped,
+                "position_playing; Plex 0:10:00, Shoko none"),
+            new Outcome(Act(Rule.R5, Reasons.PositionShokoNewer, "rk3", ActionKind.CopyPosition), Status.Failed,
+                "<i>; Plex none, Shoko 0:10:00"));
+
+        var run = await Get($"/pxar/runs/{RunA}");
+        var reported = await Get("/pxar/reported");
+
+        Assert.Contains("Positions differ <small>position_conflict</small>", run);
+        Assert.Contains("<td>Copy resume position</td>", run);
+        Assert.Contains("<td>Playing in Plex <small>position_playing</small>; Plex 0:10:00, Shoko none</td>", run);
+        Assert.Contains("<td>&lt;i&gt;; Plex none, Shoko 0:10:00</td>", run);
+        Assert.Contains(
+            $"<td>R5</td><td><a href=\"/pxar/runs/{RunA}?status=reported&amp;rule=R5&amp;reason=position_conflict\">Positions differ</a>", reported);
     }
 
     // ---- users ---------------------------------------------------------------------------------------------

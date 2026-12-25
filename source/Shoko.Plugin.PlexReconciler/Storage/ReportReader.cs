@@ -9,7 +9,7 @@ namespace Shoko.Plugin.PlexReconciler.Storage;
 
 /// <summary>One run listed by the web UI: its meta file plus what its CSV rows add up to.</summary>
 /// <param name="Counts">Rows per status wire value.</param>
-/// <param name="Reasons">Reported R4 and R3 rows per (rule, reason).</param>
+/// <param name="Reasons">Reported R3, R4 and R5 rows per (rule, reason).</param>
 /// <param name="ReasonUsers">Whose rows each of those counts holds, as <see cref="ReasonCount.Users"/> names them.</param>
 public sealed record RunSummary(
     RunMeta Meta,
@@ -165,7 +165,7 @@ public sealed partial class ReportReader(ReportWriter writer, ILogger<ReportRead
             var status = row.Value("status");
             counts[status] = counts.GetValueOrDefault(status) + 1;
             var rule = Wire.CurrentRuleName(row.Value("rule"));
-            if (status == Status.Reported.Value() && rule is "R4" or "R3")
+            if (status == Status.Reported.Value() && rule is "R3" or "R4" or "R5")
             {
                 var key = (rule, row.Value("reason"));
                 reasons[key] = reasons.GetValueOrDefault(key) + 1;

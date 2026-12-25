@@ -44,7 +44,7 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     public int SnapshotMaxAgeHours { get; set; } = 26;
 
     /// <summary>Most writes (R1 + R2 + R3) one apply run performs.</summary>
-    [Display(Name = "Max writes per run", Description = "Most changes one apply run makes, counting items marked played on Plex and files marked watched on AniDB together. The rest wait for the next run. 0 allows none.")]
+    [Display(Name = "Max writes per run", Description = "Most changes one apply run makes, counting items marked played on Plex, files marked watched on AniDB and resume positions copied together. The rest wait for the next run. 0 allows none.")]
     [Range(0, int.MaxValue)]
     public int MaxWrites { get; set; } = 500;
 

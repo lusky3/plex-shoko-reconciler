@@ -236,6 +236,24 @@ public static class PxarUiEndpoints
         ];
     }
 
+    /// <summary>With the setting off the ledger is not read, and an unreadable one is left to the other pages to report.</summary>
+    private static PositionsView Positions(HttpRequest request, PlexReconcilerConfig config)
+    {
+        if (!config.SyncResumePositions)
+            return PositionsView.Off;
+        var store = request.HttpContext.RequestServices.GetRequiredService<PositionStore>();
+        // What is stored belongs to one Plex server: the configured one, as for a run.
+        var server = config.PlexUrl ?? "";
+        try
+        {
+            return new PositionsView(true, store.Latest(server, PositionsPanel.Rows), store.Conflicts(server), null);
+        }
+        catch (LedgerUnavailableException ex)
+        {
+            return new PositionsView(true, [], 0, $"The ledger file could not be opened ({ex.Cause}). Shoko's log has the details.");
+        }
+    }
+
     private static IResult Status(
         HttpRequest request, [FromServices] IReconcileSettings settings, [FromServices] ReconcileWorker worker, [FromServices] ReportReader reports) =>
         Page(StatusPage(request, settings, worker, reports, rulesForm: null));
@@ -258,6 +276,7 @@ public static class PxarUiEndpoints
         return PxarHtmlRenderer.Status(new StatusView
         {
             Notice = notice ?? Notice(request.Query, hasPairs: mapped > 0),
+            Positions = Positions(request, config),
             Rules = rulesForm ?? new RulesView(
                 rules.R2bPolicy.ToString(), [.. (rules.PathMap ?? []).Select(e => new PathMapRow(e.PlexPrefix ?? "", e.ShokoPrefix ?? ""))]),
             PlexTokenStored = !string.IsNullOrEmpty(config.PlexToken),

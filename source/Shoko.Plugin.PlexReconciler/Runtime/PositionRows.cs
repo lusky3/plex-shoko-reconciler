@@ -28,7 +28,8 @@ internal static class PositionRows
         return new Outcome(action, status, detail.Length == 0 ? positions : $"{detail}; {positions}");
     }
 
-    private static string Time(long positionMs)
+    /// <summary>A position as <c>h:mm:ss</c>, or <c>none</c>.</summary>
+    public static string Time(long positionMs)
     {
         if (PositionPlanner.OrNone(positionMs) == 0)
             return "none";

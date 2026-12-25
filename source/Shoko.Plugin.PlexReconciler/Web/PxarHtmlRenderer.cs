@@ -180,7 +180,7 @@ public static class PxarHtmlRenderer
     }
 
     /// <summary>A label with its wire value in small text; a value without a label is shown as it is.</summary>
-    private static Markup Labelled(Label? label, string wire) =>
+    internal static Markup Labelled(Label? label, string wire) =>
         label is null ? Markup.Text(wire) : Raw($"{E(label.Name)} <small>{E(wire)}</small>");
 
     private static string Legend(IEnumerable<string> reasons)
@@ -328,6 +328,7 @@ public static class PxarHtmlRenderer
         sb.Append(Panel("Plex", plex.ToString()));
         sb.Append(Panel("Webhook token", WebhookPanel(v)));
         sb.Append(Panel("Rules", RulesForm(v.Rules)));
+        sb.Append(Panel("Resume positions", PositionsPanel.Html(v.Positions)));
         sb.Append(Panel("AniDB MyList", MyList(v)));
 
         var runs = new StringBuilder();
@@ -881,7 +882,7 @@ public static class PxarHtmlRenderer
             row.Value("rule"),
             Labelled(PxarLabels.ForStatus(status), status),
             Labelled(PxarLabels.ForReason(reason), reason),
-            Labelled(PxarLabels.ForReason(detail), detail),
+            Detail(detail),
             row.Value("rating_key"),
             row.Value("file_id"),
             row.Value("fid"),
@@ -891,6 +892,15 @@ public static class PxarHtmlRenderer
             row.Value("anidb_state"),
             viewed.Length > 0 ? Time(viewed) : "",
         ];
+    }
+
+    /// <summary>A position row's detail can be a reason followed by both positions; the reason then gets its words.</summary>
+    private static Markup Detail(string detail)
+    {
+        var positions = detail.IndexOf("; Plex ", StringComparison.Ordinal);
+        return positions > 0 && PxarLabels.ForReason(detail[..positions]) is { } label
+            ? Labelled(label, detail[..positions]) + Markup.Text(detail[positions..])
+            : Labelled(PxarLabels.ForReason(detail), detail);
     }
 
     private static string RunSummaryLine(RunSummary run)

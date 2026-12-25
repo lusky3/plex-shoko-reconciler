@@ -110,6 +110,9 @@ public sealed record StatusView
     /// <summary>What the Rules panel's form shows: the stored rules, or the refused submission.</summary>
     public required RulesView Rules { get; init; }
 
+    /// <summary>What the Resume positions panel shows.</summary>
+    public PositionsView Positions { get; init; } = PositionsView.Off;
+
     /// <summary><c>null</c>: the first admin user.</summary>
     public required int? ShokoUserId { get; init; }
 

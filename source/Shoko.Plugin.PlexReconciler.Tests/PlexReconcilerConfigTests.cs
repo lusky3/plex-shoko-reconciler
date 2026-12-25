@@ -147,6 +147,12 @@ public sealed class PlexReconcilerConfigTests
     }
 
     [Fact]
+    public void TheWriteCapDescriptionCountsResumePositions() =>
+        Assert.Contains(
+            "resume positions copied",
+            Prop(nameof(PlexReconcilerConfig.MaxWrites)).GetCustomAttribute<DisplayAttribute>()!.Description);
+
+    [Fact]
     public void TheShokoUserDescriptionIsAboutThePlexOwner() =>
         Assert.Equal(
             "The Shoko user the Plex owner syncs with: its watch data is read and written. Empty uses the first admin user. Other people are paired on the plugin's Users page.",
