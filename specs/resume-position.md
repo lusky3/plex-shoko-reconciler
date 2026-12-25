@@ -108,9 +108,10 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
   mark.
 - **W-4** What is stored belongs to one Plex server. After a change of server it is ignored.
 - **W-5** When one side wins but its position is not copied, whatever the reason (I-5, A-1, A-2, the write cap or a failed
-  write), the position the other side had is stored for that side, and the winner stays as it was stored (none, if
+  write), the position the other side had when that was decided, not one read later, is stored for that side, and the winner stays as it was stored (none, if
   nothing was). So the copy is tried again, and the other side's old position never counts as a new one, even when the
-  winner goes back to where it was or to none.
+  winner goes back to where it was or to none. A dry run (A-5) and a film of a library that is not confirmed (I-6) store
+  nothing.
 
 ### Paired users (B)
 
@@ -126,7 +127,8 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
 ### Writing (A)
 
 - **A-1** Both sides are read again right before a write; for a paired user only Shoko, as Plex doesn't show theirs. If either changed since planning, the write is dropped with
-  `position_changed`.
+  `position_changed`. For the owner W-5 applies, and then the positions just read are decided on once more. What that
+  asks to store is stored, but nothing is copied before the next run.
 - **A-2** Nothing is written to a Plex item that is being played at that moment. If that can't be read, nothing is
   written to Plex in that run.
 - **A-3** Shoko is saved with the reason `PlaybackProgress` and only the position. Tests check that the watched state
@@ -135,7 +137,8 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
 - **A-5** A dry run lists what it would copy and stores nothing.
 - **A-6** After a write to Plex the item is read again, at most twice, after 1 and after 4 more seconds. If Plex does not
   show the new position, the write counts as failed with `position_not_saved`. W-5 matters most here: even a
-  write that changes no position can move `lastViewedAt`, and Plex's old position would then look newer than Shoko's. After two such failures in a row, a run
+  write that changes no position can move `lastViewedAt`, and Plex's old position would then look newer than Shoko's.
+  A write that ends in an error is read back too, on both sides, and counts as done when the new position is there. After two such failures in a row, a run
   writes no further position to Plex.
 
 ### Triggers (T)
