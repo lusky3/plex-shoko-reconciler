@@ -174,7 +174,9 @@ back:
 - **U-2** Report rows use rule `R5`, with the old and the new position. Run and Reported pages show them as times.
 - **U-3** Positions have their own ledger table with one row per item, which also holds the time and result of the last copy. They are not added to the list of writes, which
   would grow with every pause. An older version ignores the table.
-- **U-4** Status shows the latest copies and open conflicts, including those of the light path. It also says when paired users exist but no webhook token is set, because their positions then don't sync.
+- **U-4** Status shows the latest copies and open conflicts, including those of the light path. A conflict is no longer open
+  once a full apply run finds the item watched or played, left out by I-1 or I-3, or gone from Plex. An item that is only
+  held back in that run, or whose library could not be read, keeps it. It also says when paired users exist but no webhook token is set, because their positions then don't sync.
 
 ### Documentation (D)
 
