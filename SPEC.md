@@ -13,6 +13,7 @@ What the plugin does:
 - Saves a watch date on the exact Shoko file when Plex shows a play that AniDB doesn't have (R2, and R3 for a re-watch of a different release).
 - Reports anything it can't decide (R4) and writes nothing for it.
 - Saves the plays of other Plex accounts for the Shoko users they are paired with, from Plex to Shoko only.
+- With "Sync resume positions" on, copies the Plex owner's resume positions between Plex and Shoko (R5, section 5.7).
 - Links to a Plex account with the plex.tv PIN flow.
 - Exposes most settings in Shoko's settings page (the Plex libraries, path map and re-watch rule are edited on the plugin's Status page, the user pairs on its Users page), Apply and Preview as Shoko scheduled actions, "Sync with Plex" as a quick action on a series, an episode and a file (section 5.6), and an admin UI as a page inside Shoko's Web UI. The admin UI starts runs and links or unlinks Plex; it is not read-only.
 - Accepts Plex webhooks and a Tautulli-compatible trigger.
@@ -20,6 +21,7 @@ What the plugin does:
 Guarantees that hold everywhere:
 
 - Nothing is ever marked unwatched on Plex, Shoko or AniDB.
+- A resume position never changes a watched state or a watch date, and is never sent to AniDB.
 - A watch date that Shoko already has is never overwritten.
 - A dry run never writes to Plex or Shoko.
 - Nothing is written to Plex for a mapped user, and nothing is sent to AniDB on their behalf.
@@ -62,18 +64,28 @@ Users. The owner is Plex account 1, the account that owns the server, with the S
     │   │   ├── Models.cs                        # ShokoVideoEntry, PlexItem, ReconcileAction, SyncUser, Outcome, RunMeta, RunSources, enums and wire values
     │   │   ├── MyListIndex.cs                   # lookups over the MyList snapshot, SnapshotFreshness
     │   │   ├── PathMatcher.cs                   # path map and Plex path to Shoko file lookup
+    │   │   ├── PlexFileIndex.cs                 # which Plex items use a Shoko path
+    │   │   ├── PositionPlanner.cs               # which way a resume position goes
     │   │   ├── Reasons.cs                       # reason and detail strings
     │   │   └── ReconcilePlanner.cs              # WatchState and the pure decision engine
     │   ├── Plex/
     │   │   ├── IPlexClient.cs                   # IPlexClient, PlexSection, PlexSectionTypes, PlexException, PlexFailureKind
     │   │   ├── IPlexOAuthClient.cs              # IPlexOAuthClient and its records
+    │   │   ├── IPlexPositions.cs                # the requests resume positions need
     │   │   ├── PlexClient.cs                    # Plex Media Server HTTP client
+    │   │   ├── PlexClient.Positions.cs          # PlexClient as IPlexPositions
     │   │   ├── PlexHeaders.cs                   # header value check
     │   │   ├── PlexOAuthClient.cs               # plex.tv PINs, resources and sign-out
     │   │   └── PlexServiceCollectionExtensions.cs  # HttpClient registration
     │   ├── Runtime/
     │   │   ├── LibraryReading.cs                # what a run read from the selected libraries, and its rows
     │   │   ├── MappedUsers.cs                   # reads and plans the mapped users of a run
+    │   │   ├── PositionCandidates.cs            # which items may have their position copied
+    │   │   ├── PositionDecider.cs               # asks PositionPlanner, with the played threshold
+    │   │   ├── PositionMemory.cs                # what a run stores for the next decision
+    │   │   ├── PositionRows.cs                  # the R5 report rows
+    │   │   ├── PositionSync.cs                  # copies the owner's resume positions in a run
+    │   │   ├── PositionWriter.cs                # re-checks, writes and reads back
     │   │   ├── RecheckCoordinator.cs            # waiting keys per account; queues the due re-checks and records what each run saw
     │   │   ├── RecheckSchedule.cs               # the in-memory re-check queue of the webhook (section 5.6)
     │   │   ├── ReconcileRunner.cs               # one run: read, plan, write under the cap, report
@@ -83,6 +95,8 @@ Users. The owner is Plex account 1, the account that owns the server, with the S
     │   │   └── WorkerStatus.cs                  # the worker's health snapshot
     │   ├── Shoko/
     │   │   ├── IShokoPorts.cs                   # IShokoSnapshotReader, IShokoUserReader, IShokoWatchWriter, ShokoSnapshot, ShokoException
+    │   │   ├── OwnWrites.cs                     # marks the plugin's own saves in Shoko
+    │   │   ├── ShokoPositions.cs                # IUserDataService adapter for resume positions
     │   │   ├── ShokoReadiness.cs                # ShokoNotReadyException and the "database not ready" check
     │   │   ├── ShokoSnapshotReader.cs           # IVideoService + IMylistService adapter
     │   │   ├── ShokoTime.cs                     # Shoko DateTime to UTC
@@ -91,6 +105,7 @@ Users. The owner is Plex account 1, the account that owns the server, with the S
     │   │   └── UserMappingCheck.cs              # why a pair cannot be used
     │   ├── Storage/
     │   │   ├── LedgerStore.cs                   # SQLite ledger
+    │   │   ├── PositionStore.cs                 # the positions table in the ledger file
     │   │   ├── LedgerUnavailableException.cs
     │   │   ├── PxarLedgerDropIn.cs              # imports a dropped-in pxar-ledger.sqlite at start
     │   │   ├── PxarLedgerImporter.cs            # reads a PXAR ledger and copies its importable rows
@@ -102,6 +117,7 @@ Users. The owner is Plex account 1, the account that owns the server, with the S
     │       ├── Markup.cs                        # HTML that is already encoded, and the encoder
     │       ├── PlexLinkService.cs               # the pending PIN, the stored link, unlink and sign-out
     │       ├── PlexServerProbe.cs               # checks a server address before it is saved
+    │       ├── PositionsPanel.cs                # the Resume positions panel of the Status page
     │       ├── PxarAdminSession.cs              # the PxarAdmin policy: Shoko admin or session cookie
     │       ├── PxarEndpoints.cs                 # JSON routes: link, webhook, trigger, run API, health
     │       ├── PxarHealth.cs                    # the /pxar/healthz verdict
@@ -125,13 +141,19 @@ Users. The owner is Plex account 1, the account that owns the server, with the S
         ├── MovieLibraryRunTests.cs              # whole runs with movie libraries
         ├── MyListIndexTests.cs                  # MyListIndex
         ├── PathMatcherTests.cs                  # PathMatcher
+        ├── PlexFileIndexTests.cs                # PlexFileIndex
         ├── PlexClientTests.cs                   # PlexClient
         ├── PlexLinkServiceTests.cs              # PlexLinkService
         ├── PlexOAuthClientTests.cs              # PlexOAuthClient
+        ├── PlexPositionTests.cs                 # the position requests of PlexClient
         ├── PlexReconcilerConfigTests.cs         # PlexReconcilerConfig
         ├── PluginBrandingTests.cs               # the overview and images Shoko's plugin list reads
         ├── PluginPackagingTests.cs              # server-shipped packages are compile-only references
         ├── PluginRegistrationTests.cs           # the service container, the pages and Setup
+        ├── PositionPlannerTests.cs              # PositionPlanner
+        ├── PositionRunTests.cs                  # resume positions in whole runs
+        ├── PositionStoreTests.cs                # PositionStore
+        ├── PositionsPanelTests.cs               # PositionsPanel
         ├── PxarExpiredSessionTests.cs           # page routes for a caller without a valid session
         ├── PxarLedgerImportTests.cs             # the PXAR ledger import and the drop-in
         ├── PxarPlayTimingTests.cs               # the Status page notice about webhooks that arrive early
@@ -154,6 +176,7 @@ Users. The owner is Plex account 1, the account that owns the server, with the S
         ├── SameOriginTests.cs                   # SameOrigin
         ├── ScenarioTests.cs                     # PXAR's scenarios over several consecutive runs
         ├── ShokoAdapterTests.cs                 # ShokoSnapshotReader, ShokoUserReader and ShokoWatchWriter
+        ├── ShokoPositionTests.cs                # ShokoPositions
         ├── ShokoReadinessTests.cs               # ShokoReadiness
         ├── ShokoTimeTests.cs                    # ShokoTime
         ├── SyncWithPlexActionsTests.cs          # the quick actions
@@ -184,7 +207,7 @@ Service registration (`RegisterServices(IServiceCollection, IApplicationPaths)`)
 - `IPlexOAuthClient` is a typed `HttpClient` for `https://plex.tv/` with a 30 second timeout.
 - Neither client follows redirects, so the `X-Plex-Token` header can't be carried to another host. A 3xx answer is a `PlexException` of kind `Redirect`. From the Plex server its message says that the Plex URL redirects and that the final address must be set; the `Location` value is never included.
 - `PlexException` carries a `PlexFailureKind` (`TokenRejected` for HTTP 401, `NoAnswer` for a timeout or a connection failure, `Redirect` for a 3xx, `ServerChanged` for a run that stopped because the Plex address or token changed while it was reading (section 5.4), `Other` for the rest) and the HTTP status when there was an answer. The worker keeps the kind of the failure that ended a run (`WorkerStatus.LastPlexFailure`), and the admin pages choose their explanation from it, not from message text.
-- Singletons: `LedgerStore` (`ledger.sqlite` in the data directory), `PxarLedgerDropIn` (the data directory, section 5.5), `ReportWriter` (`reports/` in the data directory, keeping 200 runs), `ReportReader`, `ShokoSnapshotReader` (also as `IShokoSnapshotReader`), `ShokoWatchWriter` (also as `IShokoWatchWriter`), `ShokoUserReader` (as `IShokoUserReader`), `ReconcileRunner`, `ReconcileWorker` (also registered as the hosted service), `PlexLinkService`, `IPlexServerProbe` (`PlexServerProbe`, which asks a candidate address for its libraries with a 10 second timeout) and `PxarSessions`. `TimeProvider.System` is registered unless a `TimeProvider` already is.
+- Singletons: `LedgerStore` (`ledger.sqlite` in the data directory), `PxarLedgerDropIn` (the data directory, section 5.5), `ReportWriter` (`reports/` in the data directory, keeping 200 runs), `ReportReader`, `ShokoSnapshotReader` (also as `IShokoSnapshotReader`), `ShokoWatchWriter` (also as `IShokoWatchWriter`), `ShokoUserReader` (as `IShokoUserReader`), `ShokoPositions` (also as `IShokoPositions`), `PositionStore`, `PositionSync`, `ReconcileRunner`, `ReconcileWorker` (also registered as the hosted service), `PlexLinkService`, `IPlexServerProbe` (`PlexServerProbe`, which asks a candidate address for its libraries with a 10 second timeout) and `PxarSessions`. `TimeProvider.System` is registered unless a `TimeProvider` already is.
 - `AddPxarAdminSessions` also adds the `PxarAdmin` authorization policy and the `PxarPage` authentication scheme (section 8). It adds a scheme of the plugin's own and sets no default scheme.
 
 Route registration (`RegisterServices(IApplicationBuilder, IApplicationPaths)`) maps the JSON routes (`MapPxarEndpoints`) and the admin pages (`MapPxarUiEndpoints`, which also maps the `/pxar/session` routes).
@@ -201,9 +224,10 @@ Implements `IPluginConfiguration`, `IVisibleConfiguration` and `IConfigurationWi
 | `PlexToken` | Plex token | `string` | `""` | The `X-Plex-Token`. Password field; never logged. Set by the link flow or by hand. |
 | `PlexClientIdentifier` | Plex client identifier | `string` | new GUID | `X-Plex-Client-Identifier` for plex.tv and the Plex server. Regenerated by the link flow if blank. |
 | `SnapshotMaxAgeHours` | Snapshot max age (hours) | `int` | `26` | 1 or more. Has no effect today; see section 5.1. |
-| `MaxWrites` | Max writes per run | `int` | `500` | Write cap of one apply run; 0 or more. |
+| `MaxWrites` | Max writes per run | `int` | `500` | Write cap of one apply run, resume positions included; 0 or more. |
 | `PollMinutes` | Poll interval (minutes) | `int` | `0` | 0 turns polling off. A value above 10080 (7 days) is valid and treated as 10080. `[RequiresRestart]`. |
 | `EnableR1EventTrigger` | Run when Shoko marks a file watched | `bool` | `false` | See section 3. |
+| `SyncResumePositions` | Sync resume positions | `bool` | `false` | See section 5.7. |
 | `WebhookToken` | Webhook token | `string` | 16 random bytes as hex | Shared secret for the webhook and the trigger. Password field. Empty or only whitespace disables the webhook; see section 7. Generated on the Status page (section 8). |
 | `ShokoUserId` | Shoko user id | `int?` | `null` | The owner's Shoko user, whose watch data is read and written. Null: the first admin user by id, else the first user. |
 
@@ -350,7 +374,8 @@ Runs are serialized by a semaphore. One run:
 3. Reads the list of libraries from Plex once (`/library/sections`), then each configured library in turn: episodes of a `show` library (`/library/sections/{id}/all?type=4`) or films of a `movie` library (`type=1`), and the owner account's history (`/status/sessions/history/all`), both paged. See "Libraries" below. The history of each mapped user's account is read after the owner is planned (see "Mapped users" below).
 4. Plans (5.3) every user over everything, then keeps the actions the scope lists. Planning never depends on the scope, so a scoped run decides exactly what a full run would.
 5. Gives every report action the status `reported`, and executes the rest in this order: the owner's R1, then every R2, then every R3 of the owner, then each mapped user's R2 and R3 in the order of the pairs. Shoko gives an episode the date of the file that was written last, so each user's R3s, the owner's included, are written oldest play first (of equal dates the file with the most episodes first, then in rating-key order). When the write cap cuts R3s off, the ones left are therefore the newest, and a later run plans them again because they are later than the watches already written. An R3 of the same episode with exactly the same date as a written one is not planned again: its play no longer counts as a later one. A newer R3 waits while an older one of its episode is planned and not written; see "Order of the watch dates" below, also for the plays that can still be lost.
-6. Publishes the report and returns counts per status.
+6. With `SyncResumePositions` on and no scope, copies the owner's resume positions with what is left of the cap (section 5.7).
+7. Publishes the report and returns counts per status.
 
 Libraries (`LibraryReading`). A configured library that Plex no longer lists (`library_unavailable`), or whose type is neither `show` nor `movie` (`library_unsupported`), is not read. The run goes on with the others and logs one warning per library, which names the id and never the title. When no library at all was read, the run still publishes its report with those rows, and sets `RunResult.NoLibraryRead`: the worker then records it as `no_library_read` (section 5.6). When the list of libraries cannot be read, the run fails as for any other Plex error while planning.
 
@@ -449,7 +474,7 @@ The CSV is written under a temporary name and renamed after the meta file exists
 
 Rule names. The re-watch rule was called `R2b` before 0.1.0-rc.6, in PXAR and in the ledgers and reports the plugin wrote until then. Those still read correctly: a ledger row with `rule` `R2b` counts like `R3`, a reported `R2b` row in an old CSV is counted and filtered as R3, and imported PXAR rows keep the name `R2b`. The `R2bPolicy` setting key keeps its name.
 
-Ledger (`LedgerStore`). A SQLite file with one table, `actions`, in the schema of PXAR's `ledger.sqlite`, so an existing ledger can be carried over. Columns: `id`, `run_id`, `rule`, `kind`, `rating_key`, `file_id`, `fid`, `eids`, `when_ts`, `status`, `detail`, `created_at`, `before`, `after`, `attempts`, `last_attempt_at`, `plex_account_id`, `shoko_user_id`. Opening the ledger adds the columns an older ledger lacks, creates five indexes if they are missing (`(kind, status, rating_key)`, `(kind, status, file_id)`, `(kind, rating_key, id)`, `(kind, file_id, id)` and `(kind, shoko_user_id, file_id, id)`), and deletes rows whose status is not `applied`, `failed` or `pending` (a carried-over PXAR ledger can hold such rows). The number of rows removed is logged once at Warning; nothing is logged when there are none.
+Ledger (`LedgerStore`). A SQLite file whose table `actions` has the schema of PXAR's `ledger.sqlite`, so an existing ledger can be carried over. A second table, `positions`, belongs to resume positions (section 5.7). Columns: `id`, `run_id`, `rule`, `kind`, `rating_key`, `file_id`, `fid`, `eids`, `when_ts`, `status`, `detail`, `created_at`, `before`, `after`, `attempts`, `last_attempt_at`, `plex_account_id`, `shoko_user_id`. Opening the ledger adds the columns an older ledger lacks, creates five indexes if they are missing (`(kind, status, rating_key)`, `(kind, status, file_id)`, `(kind, rating_key, id)`, `(kind, file_id, id)` and `(kind, shoko_user_id, file_id, id)`), and deletes rows whose status is not `applied`, `failed` or `pending` (a carried-over PXAR ledger can hold such rows). The number of rows removed is logged once at Warning; nothing is logged when there are none.
 
 - It holds `applied` and `failed` rows, plus `pending` for an R1 whose result was never recorded. Planned, skipped, capped and reported actions are only in the reports.
 - A mapped user's row has `plex_account_id` and `shoko_user_id`, and the `kind` `set_user_file_watched` instead of `set_file_watched`. A row without the two ids is the owner's. `0.1.0-rc.7` selects rows by `kind`, so after a downgrade it does not take a mapped user's watch for the owner's; it also does not know `UserMappings` and drops the list when it saves the rules.
@@ -498,6 +523,44 @@ Quick actions (`SyncWithPlexActions`). Three public sealed classes, `SyncSeriesW
 Scheduled action results. A scheduled action fails in Shoko's queue (it throws `InvalidOperationException` naming the run id and the reason) whenever its run did not end with the worker status `ok`: writes failed, the owner's watch dates were held back because of unreadable ledger rows, or none of the selected libraries could be read, as well as an unavailable snapshot. Quick actions read the result the same way, although their report has no rows about libraries. If its cancellation token is cancelled by the time the run returns, it throws `OperationCanceledException` instead, as `IScheduledAction.Execute` asks, so Shoko shows it as cancelled or queues it again after a shutdown.
 
 Status. `WorkerStatus` is an immutable snapshot: last result and its time, last status (`waiting`, `ok`, `failed`, `snapshot_unavailable`, `ledger_unreadable`, `no_library_read`, `not_configured` or `error:<ExceptionType>`), last error text, the kind of Plex failure when there was one, consecutive failures, heartbeat, the active run's start, mode and source, queue length, next poll time. A run counts as failed when it throws, when any write failed, when the snapshot was unavailable, when it held back the owner's SETs for an unreadable ledger row (status `ledger_unreadable`, with an error text that names the first row id), or when it read none of the selected libraries (status `no_library_read`, with an error text that says to open "Choose libraries"). When several apply, the snapshot comes first, then the ledger, then the libraries. A run that read at least one library is not failed by the others. After a run that threw or was skipped, the last result is null so old counts are not shown beside a new failure. The loop refreshes its heartbeat every minute.
+
+### 5.7 Resume positions (`PositionSync`, rule R5)
+
+See `specs/resume-position.md`. With `SyncResumePositions` off, no request is made for positions and nothing is stored or read. With it on, a run without a scope copies the Plex owner's positions after every other write. A run that ends at the Shoko snapshot (5.1) copies none. Rows have rule `R5`.
+
+Items. An item takes part when its Plex view count is 0, Plex's history has no play of it, the same run plans no mark or watch date for it, and all its paths match one Shoko file by full path that no other Plex item uses. Shoko must not have the file as watched, and its position must not carry a duration of its own (`ProgressDuration`, looked up at run time). Positions under 60 seconds count as none, and two positions less than 5 seconds apart as the same.
+
+The table. The plugin stores the last position it saw on each side, per Plex item, Shoko file and Plex server. What belongs to another server or file is ignored.
+
+| Since then | Result |
+| --- | --- |
+| Only Plex changed | Copy to Shoko |
+| Only Shoko changed | Copy to Plex |
+| Neither changed | Nothing, or still the open conflict |
+| Both changed | Copy the certainly newer one, else `position_conflict` |
+| Nothing stored, one side has a position | Copy it |
+| Nothing stored, both have one | As "both changed" |
+
+Plex is certainly newer when its `lastViewedAt` is at least 2 minutes later than Shoko's "last updated" for the file. A run can't tell when Shoko's position itself changed, so Shoko never wins when both changed. A side that was reset to none is stored as such and nothing is copied; if the other side changed too, the newer one decides. A conflict stays until a side differs from the stored positions.
+
+Threshold. A position at or past Plex's `LibraryVideoPlayedThreshold` is not copied, and gets no row. When the server's value can't be read, 90% counts towards Shoko and nothing is written to Plex in that run.
+
+Order of a copy, for each item in turn:
+
+1. A dry run lists the copy as `dry_run` and stops there, storing nothing. An apply run lists a film of an unconfirmed movie library as `skipped` with `library_not_confirmed`, and stores nothing for it either.
+2. No write is tried after shutdown was requested (`shutdown`), over the cap (`capped`) or after the Plex URL or token changed (`plex_server_changed`).
+3. Before a write to Plex, `/status/sessions` is read. An item being played is left alone (`position_playing`), and an unreadable answer ends writes to Plex for the run (`position_plex_unknown`).
+4. Both sides are read again. If a position or the verdict differs, the copy is dropped with `position_changed`, and what was read is decided on once more for what to store.
+5. Shoko is saved with the reason `PlaybackProgress` and the position alone. Plex is written with `POST /:/timeline` (`state=stopped`).
+6. Read-back. After a write to Plex the item is read again after 1 second and, if needed, 4 seconds later. If Plex doesn't show the position, the copy is `failed` with `position_not_saved` or the write's own error. A write that ended in an error counts as done when the position is there; for Shoko it is read back once.
+
+After two writes in a row that Plex did not save, the run writes no more positions to Plex. After two items in a row for which Plex gave no answer (`NoAnswer`) when they were read again, it copies no further position in either direction and lists them as `position_plex_unknown`; an HTTP error is an answer and starts that count again. Applied and failed copies use the write cap.
+
+What is stored. After a successful copy, the new positions. When a side wins and is not copied, the other side's position is stored and the winner's stays as it was, so the next run tries again. A conflict is read again before it is stored with its mark. A dry run stores nothing.
+
+The `positions` table has one row per rating key: `file_id`, `server`, `plex_ms`, `shoko_ms`, `seen_at`, `result` (`applied`, `failed` or `position_conflict`), `direction` (`to_shoko` or `to_plex`), `from_ms`, `to_ms` and `result_at`. Copies are not rows of `actions`.
+
+Report rows. A copy has the kind `copy_position` and the reason `position_plex_newer` or `position_shoko_newer`; a conflict has `report` and `position_conflict`. The detail is `Plex h:mm:ss, Shoko h:mm:ss` (`none` for no position), after the reason or error and `; ` when there is one. When Shoko's positions can't be read, the run adds one row, `positions_unreadable`, and copies nothing.
 
 ## 6. Plex link
 
@@ -612,7 +675,7 @@ There is no `GET /pxar/link/check`: checking a link stores a token, so it is a P
 
 Pages:
 
-- Status. Four summary tiles (Plex, AniDB MyList, last run, next automatic run). A Plex section: whether a token is stored, the server, the libraries, the path map size, the Shoko user, "Synced users" (the owner plus every stored pair, those left out included) and, when there are any, the library notes (below) and the paired users the last run left out with the reason, with the links to change them ("Pair users" opens the Users page). A Webhook token panel: whether a token is set (with none: "Webhook disabled. `/pxar/trigger` accepts only a Shoko admin API key."), a "Generate new token" link to the confirmation page, and the settings to paste into Tautulli (URL `<address>/pxar/trigger`, POST, header `{"X-Pxar-Token": "<token>"}`, data `{"rating_key": "{rating_key}", "account_id": "{user_id}"}`, also when there are no pairs) and Plex (`<address>/pxar/webhook/plex?token=<token>`), with `<address>` the scheme and host of the request and `YOUR_WEBHOOK_TOKEN` where the token goes, plus a note that Tautulli's Test Notifications sends the dialog's own header and data fields and that a test with empty data queues a full apply run. That answer has a "Copy" button for the new token: a fixed inline script, allowed only in that answer by `script-src` with its SHA-256 hash, that uses the clipboard API on HTTPS or localhost and selects the text and copies it otherwise. The button is `hidden` until the script runs, and the token selects as a whole on one click. Every other `/pxar` page runs no script. The stored token is never shown again, and the token appears only in the answer that generates it: in no log line, report, `/pxar/healthz` or run API body, or redirect. An "AniDB MyList" line that shows the snapshot state of the last run (`ok`, `stale`, `unavailable`, or not known yet when there is no last run to read it from), with what to do about a stale or unavailable one. A Rules panel: the re-watch rule and the path map rows (plus an empty row to add one), saved with "Save rules". A Runs section: what is running now and what started it, how many requests wait, whether the background loop runs, the poll interval in use (with a note when the setting was changed and Shoko has not been restarted), the next automatic run, and the last run with its result and counts. After a restart, when the worker has no last run in memory, the last run is read from the newest report. A notice appears above the tiles only when the stored run summaries of the last 7 days (`PxarViews.PlayTiming`, from `ReportReader.Runs()`, scoped runs included, so it survives a restart) hold at least one `deferred_not_played_yet` row from a `plex_webhook` or `trigger_token` run: "Webhooks named N items that Plex had no play for yet (M re-check runs wrote changes, K gave up). If these were watched episodes, the webhook reached the plugin before Plex recorded the play: in Tautulli, raise Watched Percent for TV Episodes to 90 or higher. A trigger that fires for an unwatched item, such as Playback Stop, is counted here too." M is the number of `recheck` runs that applied at least one write and K the number of `recheck_gave_up` rows. With no deferred row there is no notice.
+- Status. Four summary tiles (Plex, AniDB MyList, last run, next automatic run). A Plex section: whether a token is stored, the server, the libraries, the path map size, the Shoko user, "Synced users" (the owner plus every stored pair, those left out included) and, when there are any, the library notes (below) and the paired users the last run left out with the reason, with the links to change them ("Pair users" opens the Users page). A Webhook token panel: whether a token is set (with none: "Webhook disabled. `/pxar/trigger` accepts only a Shoko admin API key."), a "Generate new token" link to the confirmation page, and the settings to paste into Tautulli (URL `<address>/pxar/trigger`, POST, header `{"X-Pxar-Token": "<token>"}`, data `{"rating_key": "{rating_key}", "account_id": "{user_id}"}`, also when there are no pairs) and Plex (`<address>/pxar/webhook/plex?token=<token>`), with `<address>` the scheme and host of the request and `YOUR_WEBHOOK_TOKEN` where the token goes, plus a note that Tautulli's Test Notifications sends the dialog's own header and data fields and that a test with empty data queues a full apply run. That answer has a "Copy" button for the new token: a fixed inline script, allowed only in that answer by `script-src` with its SHA-256 hash, that uses the clipboard API on HTTPS or localhost and selects the text and copies it otherwise. The button is `hidden` until the script runs, and the token selects as a whole on one click. Every other `/pxar` page runs no script. The stored token is never shown again, and the token appears only in the answer that generates it: in no log line, report, `/pxar/healthz` or run API body, or redirect. An "AniDB MyList" line that shows the snapshot state of the last run (`ok`, `stale`, `unavailable`, or not known yet when there is no last run to read it from), with what to do about a stale or unavailable one. A Rules panel: the re-watch rule and the path map rows (plus an empty row to add one), saved with "Save rules". A "Resume positions" panel: with the setting off, one line that says where to turn it on, and the ledger is not read; with it on, the number of open conflicts and the last 10 copies and conflicts of the configured Plex server (rating key, direction, both positions, time and result), or why the ledger can't be opened. A copy shows the position that was copied and the one it replaced. A Runs section: what is running now and what started it, how many requests wait, whether the background loop runs, the poll interval in use (with a note when the setting was changed and Shoko has not been restarted), the next automatic run, and the last run with its result and counts. After a restart, when the worker has no last run in memory, the last run is read from the newest report. A notice appears above the tiles only when the stored run summaries of the last 7 days (`PxarViews.PlayTiming`, from `ReportReader.Runs()`, scoped runs included, so it survives a restart) hold at least one `deferred_not_played_yet` row from a `plex_webhook` or `trigger_token` run: "Webhooks named N items that Plex had no play for yet (M re-check runs wrote changes, K gave up). If these were watched episodes, the webhook reached the plugin before Plex recorded the play: in Tautulli, raise Watched Percent for TV Episodes to 90 or higher. A trigger that fires for an unwatched item, such as Playback Stop, is counted here too." M is the number of `recheck` runs that applied at least one write and K the number of `recheck_gave_up` rows. With no deferred row there is no notice.
 - Library notes, in the row "Library notes from the last run". The library reasons of the newest report that read libraries, which is one whose snapshot was not unavailable and that no quick action started: `library_not_confirmed`, `library_unavailable`, `library_unsupported` and `library_without_match`, each once, with a "Choose libraries" link when the picker can be opened. `library_not_confirmed` is dropped as soon as every selected library is confirmed for the Plex address in the settings, without waiting for the next run. The note therefore appears only after a run of a version that syncs films.
 - Problems. When the last attempt did not end well the page explains it in place: a rejected Plex token (with a link to unlink), a Plex server that did not answer or a Plex URL that redirects (each with a link to the server picker), another Plex error, a Plex address or token that changed while the run was reading (the message alone, in the Runs panel; the Plex tile stays normal), missing settings (each with the link to the step that sets it), an unavailable ledger, an unreadable ledger row, no selected library that could be read (with a link to the library picker), failed writes, or an unexpected error.
 - Run controls. "Dry run (changes nothing)" is a button that queues a dry run directly. "Apply changes..." is a link to the confirmation page. That page says what apply does, the write cap, and how many writes the newest full dry run would make. When that dry run has a `library_not_confirmed` row and a selected library is still not confirmed, it adds that films of an unconfirmed movie library are counted there but not written until the libraries are saved. "Apply now" queues the run, and it is not offered while a setting is missing. While a run is active or waiting the controls are hidden and the page reloads every 10 seconds (a `<meta http-equiv="refresh">`, which no CSP directive governs), except when it answers a refused Rules save, which would lose the form, or shows a new webhook token, which would lose the token. The Rules panel says the page reloads during runs. While the worker loop is not running the page says so, shows the worker's last error, hides the controls and does not reload: nothing would drain the queue.
@@ -629,7 +692,7 @@ Pages:
 - Unlink. `GET /pxar/link/unlink` asks for confirmation; the POST removes the stored token and server address and forgets a pending PIN. The library choices and the user pairs are kept, also when another server, which may use different account ids, is chosen afterwards. The token is then signed out at plex.tv, and the Status page says which happened: it was signed out, it could not be and the "Shoko Plex Reconciler" device should be removed by hand in the Plex account, or no token was stored. The confirmation page says the token is signed out at plex.tv and that a token typed in by hand is signed out as well. With pairs stored, the notice after the libraries are saved later asks to check the pairs if another server was chosen.
 - Failed saves. A settings save that fails on a link page or the Users page (completing a link, the server, the libraries, the pairs, the unlink) answers with the plugin's own page: 400 with Shoko's message when Shoko refused the values, otherwise 500 pointing at the Shoko log. The log names the failure by its type alone.
 - Runs. Each stored run with its mode, what started it, snapshot state and counts; one run's rows with labels beside the wire values and a legend for the rules, results and reasons that occur. A "User" column names the mapped user as the report does, or "owner", and the text search finds the owner's rows by that word.
-- Reported. The reported rows of the latest full run whose snapshot was not unavailable, counted per rule and reason, highest count first except that `film_not_in_shoko` is always last, with "Not in Shoko. Expected for films that aren't anime." next to the reason, with the change against the previous such run of the same mode (dry run against dry run, apply against apply; a dry run and an apply run a minute apart list the same items, so comparing across modes would show no change). Reasons that dropped to zero stay listed. The counts are totals over all users, and a "Users" column says whose rows they are.
+- Reported. The reported R3, R4 and R5 rows of the latest full run whose snapshot was not unavailable, counted per rule and reason, highest count first except that `film_not_in_shoko` is always last, with "Not in Shoko. Expected for films that aren't anime." next to the reason, with the change against the previous such run of the same mode (dry run against dry run, apply against apply; a dry run and an apply run a minute apart list the same items, so comparing across modes would show no change). Reasons that dropped to zero stay listed. The counts are totals over all users, and a "Users" column says whose rows they are.
 - Ledger. The writes, with a "User" column: "owner", or the name the row's account is paired under now, by the same rule as in reports, or its id when it is no longer paired.
 
 ## 9. Delivery history
