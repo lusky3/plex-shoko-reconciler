@@ -17,7 +17,7 @@ internal sealed record CopyResult(Status Status, string Detail = "", long Target
 /// </summary>
 internal sealed class PositionWriter(
     IPlexPositions plex,
-    IShokoPositions shoko,
+    IOwnerPositions shoko,
     TimeProvider time,
     ILogger logger,
     PositionRun run,

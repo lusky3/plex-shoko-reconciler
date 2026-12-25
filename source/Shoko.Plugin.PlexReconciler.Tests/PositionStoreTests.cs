@@ -7,7 +7,9 @@ namespace Shoko.Plugin.PlexReconciler.Tests;
 /// <summary>The position last seen on each side and the last copy of each item (specs/resume-position.md, W-3 to W-5, U-3).</summary>
 public sealed class PositionStoreTests : IDisposable
 {
-    private const string Server = "server-a";
+    private static readonly PositionScope Scope = new("server-a", 1);
+    private static readonly PositionScope AnotherServer = new("server-b", 1);
+    private static readonly PositionScope AnotherUser = new("server-a", 2);
 
     private static readonly DateTimeOffset T = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
 
@@ -35,48 +37,54 @@ public sealed class PositionStoreTests : IDisposable
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    private void Copy(string ratingKey, int fileId = 7, string server = Server, bool applied = true) =>
-        _store.Copied(ratingKey, fileId, server, 100_000, 100_000, PositionRow.ToShoko, 70_000, 100_000, applied);
+    private void Copy(string ratingKey, int fileId = 7, PositionScope? scope = null, bool applied = true) =>
+        _store.Copied(ratingKey, fileId, scope ?? Scope, 100_000, 100_000, PositionRow.ToShoko, 70_000, 100_000, applied);
 
     [Fact]
     public void ASeenPositionIsReadBack()
     {
-        Assert.Null(_store.Get("rk1", Server));
+        Assert.Null(_store.Get("rk1", Scope));
 
-        _store.Seen("rk1", 7, Server, 100_000, 90_000);
+        _store.Seen("rk1", 7, Scope, 100_000, 90_000);
 
         var row = new PositionRow("rk1", 7, 100_000, 90_000, null, null, null, null, null);
-        Assert.Equal(row, _store.Get("rk1", Server));
-        Assert.Equal(row, Assert.Single(_store.All(Server)).Value);
+        Assert.Equal(row, _store.Get("rk1", Scope));
+        Assert.Equal(row, Assert.Single(_store.All(Scope)).Value);
         Assert.Equal(new StoredPosition(100_000, 90_000), row.StoredFor(7));
     }
 
-    [Fact]
-    public void AnotherServersRowIsNotStored()
+    [Theory]
+    [InlineData("server-b", 1)]
+    [InlineData("server-a", 2)]
+    public void AnotherServersOrUsersRowIsNotStored(string server, int user)
     {
-        _store.Seen("rk1", 7, "server-b", 100_000, 90_000);
+        _store.Seen("rk1", 7, new PositionScope(server, user), 100_000, 90_000);
 
-        Assert.Null(_store.Get("rk1", Server));
-        Assert.Empty(_store.All(Server));
+        Assert.Null(_store.Get("rk1", Scope));
+        Assert.Empty(_store.All(Scope));
     }
 
     [Fact]
     public void AnotherFileForTheSameItemIsNotStored()
     {
-        _store.Seen("rk1", 7, Server, 100_000, 90_000);
+        _store.Seen("rk1", 7, Scope, 100_000, 90_000);
 
-        Assert.Null(_store.Get("rk1", Server)!.StoredFor(8));
+        Assert.Null(_store.Get("rk1", Scope)!.StoredFor(8));
     }
 
     [Theory]
-    [InlineData(Server, 8, "seen")]
-    [InlineData(Server, 8, "conflict")]
-    [InlineData(Server, 8, "copied")]
-    [InlineData("server-b", 7, "seen")]
-    [InlineData("server-b", 7, "conflict")]
-    [InlineData("server-b", 7, "copied")]
-    public void NothingOfAnotherServersOrFilesRowSurvivesAWrite(string server, int fileId, string write)
+    [InlineData("server-a", 1, 8, "seen")]
+    [InlineData("server-a", 1, 8, "conflict")]
+    [InlineData("server-a", 1, 8, "copied")]
+    [InlineData("server-b", 1, 7, "seen")]
+    [InlineData("server-b", 1, 7, "conflict")]
+    [InlineData("server-b", 1, 7, "copied")]
+    [InlineData("server-a", 2, 7, "seen")]
+    [InlineData("server-a", 2, 7, "conflict")]
+    [InlineData("server-a", 2, 7, "copied")]
+    public void NothingOfAnotherServersUsersOrFilesRowSurvivesAWrite(string server, int user, int fileId, string write)
     {
+        var scope = new PositionScope(server, user);
         Copy("rk1");
         _clock.Now = T.AddHours(1);
 
@@ -84,21 +92,21 @@ public sealed class PositionStoreTests : IDisposable
         switch (write)
         {
             case "seen":
-                _store.Seen("rk1", fileId, server, 200_000, 210_000);
+                _store.Seen("rk1", fileId, scope, 200_000, 210_000);
                 expected = new("rk1", fileId, 200_000, 210_000, null, null, null, null, null);
                 break;
             case "conflict":
-                _store.Conflict("rk1", fileId, server, 200_000, 210_000);
+                _store.Conflict("rk1", fileId, scope, 200_000, 210_000);
                 expected = new("rk1", fileId, 200_000, 210_000, PositionRow.Conflict, null, null, null, _clock.Now);
                 break;
             default:
-                _store.Copied("rk1", fileId, server, 200_000, 210_000, PositionRow.ToPlex, 200_000, 210_000, applied: false);
+                _store.Copied("rk1", fileId, scope, 200_000, 210_000, PositionRow.ToPlex, 200_000, 210_000, applied: false);
                 expected = new("rk1", fileId, 200_000, 210_000, PositionRow.Failed, PositionRow.ToPlex, 200_000, 210_000, _clock.Now);
                 break;
         }
 
-        Assert.Equal(expected, _store.Get("rk1", server));
-        Assert.Single(_store.All(server));
+        Assert.Equal(expected, _store.Get("rk1", scope));
+        Assert.Single(_store.All(scope));
     }
 
     [Theory]
@@ -106,11 +114,11 @@ public sealed class PositionStoreTests : IDisposable
     [InlineData(false, "failed")]
     public void ACopyIsStoredWithWhatItReplaced(bool applied, string result)
     {
-        _store.Copied("rk1", 7, Server, 100_000, 90_000, PositionRow.ToPlex, 80_000, 90_000, applied);
+        _store.Copied("rk1", 7, Scope, 100_000, 90_000, PositionRow.ToPlex, 80_000, 90_000, applied);
 
         Assert.Equal(
             new PositionRow("rk1", 7, 100_000, 90_000, result, PositionRow.ToPlex, 80_000, 90_000, T),
-            _store.Get("rk1", Server));
+            _store.Get("rk1", Scope));
     }
 
     [Fact]
@@ -119,11 +127,11 @@ public sealed class PositionStoreTests : IDisposable
         Copy("rk1");
         _clock.Now = T.AddHours(1);
 
-        _store.Seen("rk1", 7, Server, 200_000, 210_000);
+        _store.Seen("rk1", 7, Scope, 200_000, 210_000);
 
         Assert.Equal(
             new PositionRow("rk1", 7, 200_000, 210_000, PositionRow.Applied, PositionRow.ToShoko, 70_000, 100_000, T),
-            _store.Get("rk1", Server));
+            _store.Get("rk1", Scope));
     }
 
     [Fact]
@@ -132,9 +140,9 @@ public sealed class PositionStoreTests : IDisposable
         Copy("rk1");
         _clock.Now = T.AddHours(1);
 
-        _store.Conflict("rk1", 7, Server, 200_000, 300_000);
+        _store.Conflict("rk1", 7, Scope, 200_000, 300_000);
 
-        var row = _store.Get("rk1", Server)!;
+        var row = _store.Get("rk1", Scope)!;
         Assert.Equal(
             new PositionRow("rk1", 7, 200_000, 300_000, PositionRow.Conflict, null, null, null, T.AddHours(1)), row);
         Assert.Equal(new StoredPosition(200_000, 300_000, InConflict: true), row.StoredFor(7));
@@ -146,12 +154,12 @@ public sealed class PositionStoreTests : IDisposable
     [InlineData(200_000, 300_001, 1)]
     public void AConflictKeepsItsTimeWhileThePositionsStayTheSame(long plexMs, long shokoMs, int hours)
     {
-        _store.Conflict("rk1", 7, Server, 200_000, 300_000);
+        _store.Conflict("rk1", 7, Scope, 200_000, 300_000);
         _clock.Now = T.AddHours(1);
 
-        _store.Conflict("rk1", 7, Server, plexMs, shokoMs);
+        _store.Conflict("rk1", 7, Scope, plexMs, shokoMs);
 
-        Assert.Equal(T.AddHours(hours), _store.Get("rk1", Server)!.ResultAt);
+        Assert.Equal(T.AddHours(hours), _store.Get("rk1", Scope)!.ResultAt);
     }
 
     [Fact]
@@ -160,59 +168,86 @@ public sealed class PositionStoreTests : IDisposable
         Copy("rk1");
         _clock.Now = T.AddHours(1);
 
-        _store.Conflict("rk1", 7, Server, 100_000, 100_000);
+        _store.Conflict("rk1", 7, Scope, 100_000, 100_000);
 
-        Assert.Equal(T.AddHours(1), _store.Get("rk1", Server)!.ResultAt);
+        Assert.Equal(T.AddHours(1), _store.Get("rk1", Scope)!.ResultAt);
     }
 
     [Fact]
     public void AgreeingClearsTheConflict()
     {
-        _store.Conflict("rk1", 7, Server, 200_000, 300_000);
+        _store.Conflict("rk1", 7, Scope, 200_000, 300_000);
 
-        _store.Seen("rk1", 7, Server, 300_000, 300_000);
+        _store.Seen("rk1", 7, Scope, 300_000, 300_000);
 
-        Assert.Equal(new PositionRow("rk1", 7, 300_000, 300_000, null, null, null, null, null), _store.Get("rk1", Server));
-        Assert.Equal(0, _store.Conflicts(Server));
+        Assert.Equal(new PositionRow("rk1", 7, 300_000, 300_000, null, null, null, null, null), _store.Get("rk1", Scope));
+        Assert.Equal(0, _store.Conflicts(Scope));
     }
 
     [Fact]
     public void ACopyClearsTheConflict()
     {
-        _store.Conflict("rk1", 7, Server, 200_000, 300_000);
+        _store.Conflict("rk1", 7, Scope, 200_000, 300_000);
 
         Copy("rk1");
 
-        Assert.Equal(PositionRow.Applied, _store.Get("rk1", Server)!.Result);
-        Assert.Equal(0, _store.Conflicts(Server));
+        Assert.Equal(PositionRow.Applied, _store.Get("rk1", Scope)!.Result);
+        Assert.Equal(0, _store.Conflicts(Scope));
     }
 
     [Fact]
-    public void ConflictsCountsTheOpenOnesOfOneServer()
+    public void ConflictsCountsTheOpenOnesOfOneServerAndUser()
     {
-        _store.Conflict("rk1", 7, Server, 200_000, 300_000);
-        _store.Conflict("rk2", 8, Server, 200_000, 300_000);
-        _store.Conflict("rk3", 9, "server-b", 200_000, 300_000);
+        _store.Conflict("rk1", 7, Scope, 200_000, 300_000);
+        _store.Conflict("rk2", 8, Scope, 200_000, 300_000);
+        _store.Conflict("rk3", 9, AnotherServer, 200_000, 300_000);
+        _store.Conflict("rk5", 9, AnotherUser, 200_000, 300_000);
         Copy("rk4");
 
-        Assert.Equal(2, _store.Conflicts(Server));
+        Assert.Equal(2, _store.Conflicts(Scope));
     }
 
     [Fact]
-    public void LatestIsTheNewestResultsOfOneServerWithTiesByRatingKey()
+    public void LatestIsTheNewestResultsOfOneServerAndUserWithTiesByRatingKey()
     {
         Copy("old");
         _clock.Now = T.AddSeconds(0.5);
         Copy("tie-b");
         Copy("tie-a");
-        _store.Seen("never-copied", 7, Server, 100_000, 100_000);
+        _store.Seen("never-copied", 7, Scope, 100_000, 100_000);
         _clock.Now = T.AddHours(1);
-        _store.Conflict("new", 7, Server, 200_000, 300_000);
-        Copy("elsewhere", server: "server-b");
+        _store.Conflict("new", 7, Scope, 200_000, 300_000);
+        Copy("elsewhere", scope: AnotherServer);
+        Copy("of-another-user", scope: AnotherUser);
 
-        Assert.Equal(["new", "tie-a", "tie-b", "old"], _store.Latest(Server, 10).Select(r => r.RatingKey));
-        Assert.Equal(["new", "tie-a"], _store.Latest(Server, 2).Select(r => r.RatingKey));
-        Assert.Empty(_store.Latest(Server, -1));
+        Assert.Equal(["new", "tie-a", "tie-b", "old"], _store.Latest(Scope, 10).Select(r => r.RatingKey));
+        Assert.Equal(["new", "tie-a"], _store.Latest(Scope, 2).Select(r => r.RatingKey));
+        Assert.Empty(_store.Latest(Scope, -1));
+    }
+
+    // The same positions found again for another user are a conflict of that user's, found just now.
+    [Fact]
+    public void AConflictOfAnotherUserGetsItsOwnTime()
+    {
+        _store.Conflict("rk1", 7, Scope, 200_000, 300_000);
+        _clock.Now = T.AddHours(1);
+
+        _store.Conflict("rk1", 7, AnotherUser, 200_000, 300_000);
+
+        Assert.Equal(T.AddHours(1), _store.Get("rk1", AnotherUser)!.ResultAt);
+    }
+
+    [Fact]
+    public void OnlyAConflictOfTheSameServerAndUserIsClosed()
+    {
+        _store.Conflict("rk1", 7, Scope, 200_000, 300_000);
+
+        _store.CloseConflict("rk1", AnotherServer);
+        _store.CloseConflict("rk1", AnotherUser);
+        Assert.Equal(1, _store.Conflicts(Scope));
+
+        _store.CloseConflict("rk1", Scope);
+        Assert.Equal(new PositionRow("rk1", 7, 200_000, 300_000, null, null, null, null, null), _store.Get("rk1", Scope));
     }
 
     [Fact]
@@ -221,9 +256,9 @@ public sealed class PositionStoreTests : IDisposable
         for (var i = 0; i < 100; i++)
         {
             if (i % 3 == 0)
-                _store.Seen("rk1", 7, Server, i, i);
+                _store.Seen("rk1", 7, Scope, i, i);
             else if (i % 3 == 1)
-                _store.Conflict("rk1", 7, Server, i, i);
+                _store.Conflict("rk1", 7, Scope, i, i);
             else
                 Copy("rk1", fileId: i);
         }
@@ -244,13 +279,14 @@ public sealed class PositionStoreTests : IDisposable
         var store = new PositionStore(ledger);
         Action[] operations =
         [
-            () => store.All(Server),
-            () => store.Get("rk1", Server),
-            () => store.Seen("rk1", 7, Server, 1, 1),
-            () => store.Conflict("rk1", 7, Server, 1, 2),
-            () => store.Copied("rk1", 7, Server, 1, 1, PositionRow.ToPlex, 0, 1, applied: true),
-            () => store.Latest(Server, 1),
-            () => store.Conflicts(Server),
+            () => store.All(Scope),
+            () => store.Get("rk1", Scope),
+            () => store.Seen("rk1", 7, Scope, 1, 1),
+            () => store.Conflict("rk1", 7, Scope, 1, 2),
+            () => store.Copied("rk1", 7, Scope, 1, 1, PositionRow.ToPlex, 0, 1, applied: true),
+            () => store.Latest(Scope, 1),
+            () => store.Conflicts(Scope),
+            () => store.CloseConflict("rk1", Scope),
         ];
 
         foreach (var operation in operations)
@@ -285,7 +321,7 @@ public sealed class PositionStoreTests : IDisposable
         write.Start();
         Assert.True(ledger.Writing.Wait(TimeSpan.FromSeconds(30), cancel));
 
-        var read = new Thread(() => readError = Record.Exception(() => store.Get("rk1", Server)));
+        var read = new Thread(() => readError = Record.Exception(() => store.Get("rk1", Scope)));
         read.Start();
         // Until the read waits or is over, so that one that takes no lock cannot pass by being slow.
         Assert.True(SpinWait.SpinUntil(

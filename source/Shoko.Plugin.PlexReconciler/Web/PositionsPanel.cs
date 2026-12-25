@@ -6,9 +6,9 @@ using Shoko.Plugin.PlexReconciler.Storage;
 namespace Shoko.Plugin.PlexReconciler.Web;
 
 /// <summary>What the Resume positions panel shows.</summary>
-/// <param name="Latest">The newest copies and conflicts of the chosen Plex server.</param>
-/// <param name="Conflicts">How many conflicts of that server are open.</param>
-/// <param name="Error">Why the ledger could not be read; <c>null</c> when it could.</param>
+/// <param name="Latest">The newest copies and conflicts of the chosen Plex server and the owner's Shoko user.</param>
+/// <param name="Conflicts">How many of their conflicts are open.</param>
+/// <param name="Error">Why the rows could not be read; <c>null</c> when they could.</param>
 public sealed record PositionsView(bool Enabled, IReadOnlyList<PositionRow> Latest, int Conflicts, string? Error)
 {
     public static readonly PositionsView Off = new(false, [], 0, null);

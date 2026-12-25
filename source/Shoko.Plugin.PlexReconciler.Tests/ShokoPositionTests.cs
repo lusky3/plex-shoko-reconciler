@@ -98,7 +98,7 @@ public sealed class ShokoPositionTests
             return Data(1, 720).Object;
         });
 
-        await _positions.SaveAsync(1, 720000);
+        await _positions.ForOwner().SaveAsync(1, 720000);
 
         Assert.Same(_admin, savedFor);
         Assert.Equal(VideoUserDataSaveReason.PlaybackProgress, savedReason);
@@ -119,7 +119,7 @@ public sealed class ShokoPositionTests
     {
         Saves((_, _, _) => Data(1, 1400).Object);
 
-        Assert.Equal(1_400_000, (await _positions.SaveAsync(1, 9_000_000)).PositionMs);
+        Assert.Equal(1_400_000, (await _positions.ForOwner().SaveAsync(1, 9_000_000)).PositionMs);
     }
 
     [Fact]
@@ -132,7 +132,7 @@ public sealed class ShokoPositionTests
             return Data(1, 720).Object;
         });
 
-        await _positions.SaveAsync(1, 720000);
+        await _positions.ForOwner().SaveAsync(1, 720000);
 
         Assert.Equal([true, false, false], during);
         Assert.False(_positions.IsWriting(1, 2));
@@ -143,7 +143,7 @@ public sealed class ShokoPositionTests
     {
         Saves((_, _, _) => throw new InvalidOperationException("boom at /secret/path"));
 
-        var ex = await Assert.ThrowsAsync<ShokoException>(() => _positions.SaveAsync(1, 720000));
+        var ex = await Assert.ThrowsAsync<ShokoException>(() => _positions.ForOwner().SaveAsync(1, 720000));
 
         Assert.Equal("saving the position failed (InvalidOperationException)", ex.Message);
         Assert.False(_positions.IsWriting(1, 2));
@@ -154,7 +154,7 @@ public sealed class ShokoPositionTests
     {
         Holds(null);
 
-        Assert.Equal(new ShokoPosition(0, null, false, false), _positions.Read(1));
+        Assert.Equal(new ShokoPosition(0, null, false, false), _positions.ForOwner().Read(1));
     }
 
     [Fact]
@@ -164,7 +164,7 @@ public sealed class ShokoPositionTests
 
         Assert.Equal(
             new ShokoPosition(600_000, new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero), true, false),
-            _positions.Read(1));
+            _positions.ForOwner().Read(1));
     }
 
     [Theory]
@@ -174,7 +174,7 @@ public sealed class ShokoPositionTests
     {
         Holds(new DataWithDuration { ProgressDuration = seconds is { } s ? TimeSpan.FromSeconds(s) : null });
 
-        Assert.Equal(ownTimeline, _positions.Read(1).OwnTimeline);
+        Assert.Equal(ownTimeline, _positions.ForOwner().Read(1).OwnTimeline);
     }
 
     // Shoko 6.0.0 hands out the server's wall clock without a kind, 6.0.1 hands out UTC.
@@ -185,7 +185,7 @@ public sealed class ShokoPositionTests
     {
         Holds(Data(1, 600, new DateTime(2026, 3, 1, hour, 0, 0, kind)).Object);
 
-        Assert.Equal(new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero), _positions.Read(1).LastUpdatedAt);
+        Assert.Equal(new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero), _positions.ForOwner().Read(1).LastUpdatedAt);
     }
 
     [Fact]
@@ -194,11 +194,56 @@ public sealed class ShokoPositionTests
         _config.ShokoUserId = 1;
         _data.Setup(d => d.GetVideoUserDataForUser(_plain)).Returns([Data(1, 600).Object, Data(4, 0, watched: true).Object]);
 
-        var all = _positions.ReadAll();
+        var all = _positions.ForOwner().ReadAll();
 
         Assert.Equal([1, 4], all.Keys.Order());
         Assert.Equal(600_000, all[1].PositionMs);
         Assert.True(all[4].Watched);
+    }
+
+    [Theory]
+    [InlineData(null, 2)] // the first admin
+    [InlineData(1, 1)] // the configured user
+    [InlineData(3, 3)] // Shoko's AniDB user may be the owner's
+    public void TheOwnerIsTheConfiguredUserElseTheFirstAdmin(int? configured, int expected)
+    {
+        _config.ShokoUserId = configured;
+
+        Assert.Equal(expected, _positions.ForOwner().UserId);
+    }
+
+    [Fact]
+    public async Task TheOwnerStaysTheSameWhenTheSettingChanges()
+    {
+        var used = new List<IUser>();
+        _data.Setup(d => d.GetVideoUserData(It.IsAny<IVideo>(), It.IsAny<IUser>())).Callback<IVideo, IUser>((_, user) => used.Add(user));
+        _data.Setup(d => d.GetVideoUserDataForUser(It.IsAny<IUser>())).Callback<IUser>(used.Add).Returns([]);
+        Saves((user, _, _) =>
+        {
+            used.Add(user);
+            return Data(1, 720).Object;
+        });
+        var owner = _positions.ForOwner();
+        _config.ShokoUserId = 1;
+
+        owner.ReadAll();
+        owner.Read(1);
+        await owner.SaveAsync(1, 720000);
+
+        Assert.Equal([_admin, _admin, _admin], used);
+        Assert.Equal((2, 1), (owner.UserId, _positions.ForOwner().UserId));
+    }
+
+    [Fact]
+    public async Task AnOwnerWhoIsGoneIsNotReplacedByAnother()
+    {
+        var owner = _positions.ForOwner();
+        _users.Setup(u => u.GetUserByID(2)).Returns((IUser?)null);
+
+        Assert.Throws<ShokoException>(() => owner.ReadAll());
+        Assert.Throws<ShokoException>(() => owner.Read(1));
+        await Assert.ThrowsAsync<ShokoException>(() => owner.SaveAsync(1, 720000));
+        NothingWasSaved();
     }
 
     [Fact]
@@ -240,14 +285,17 @@ public sealed class ShokoPositionTests
     public async Task EveryFailureIsAShokoExceptionThatNamesOnlyTheType()
     {
         var failure = new InvalidOperationException("boom at /secret/path");
+        var owner = _positions.ForOwner();
         _users.Setup(u => u.GetUsers()).Throws(failure);
+        _users.Setup(u => u.GetUserByID(It.IsAny<int>())).Throws(failure);
         _videos.Setup(v => v.GetVideoFilesByAbsolutePath("/a.mkv")).Throws(failure);
 
         ShokoException[] all =
         [
-            Assert.Throws<ShokoException>(() => _positions.ReadAll()),
-            Assert.Throws<ShokoException>(() => _positions.Read(1)),
-            await Assert.ThrowsAsync<ShokoException>(() => _positions.SaveAsync(1, 720000)),
+            Assert.Throws<ShokoException>(() => _positions.ForOwner()),
+            Assert.Throws<ShokoException>(() => owner.ReadAll()),
+            Assert.Throws<ShokoException>(() => owner.Read(1)),
+            await Assert.ThrowsAsync<ShokoException>(() => owner.SaveAsync(1, 720000)),
             Assert.Throws<ShokoException>(() => _positions.FileAtPath("/a.mkv")),
         ];
 

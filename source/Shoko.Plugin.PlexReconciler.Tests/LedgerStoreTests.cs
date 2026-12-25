@@ -778,7 +778,7 @@ public sealed class LedgerStoreTests : IDisposable
         Assert.Equal(1, Open(p).Count());
 
         Assert.Equal(
-            ["rating_key", "file_id", "server", "plex_ms", "shoko_ms", "seen_at", "result", "direction", "from_ms", "to_ms", "result_at"],
+            ["rating_key", "file_id", "server", "shoko_user_id", "plex_ms", "shoko_ms", "seen_at", "result", "direction", "from_ms", "to_ms", "result_at"],
             Query(p, "PRAGMA table_info(positions)").Select(r => (string)r[1]!));
         Assert.Equal(objects, Query(p, Objects));
         Assert.Equal(rows, Query(p, Rows));
@@ -791,8 +791,8 @@ public sealed class LedgerStoreTests : IDisposable
         led.Record("run", Set, Status.Applied);
         var positions = new PositionStore(led);
 
-        positions.Seen("rk1", 7, "server", 100_000, 90_000);
-        positions.Copied("rk2", 8, "server", 100_000, 100_000, PositionRow.ToPlex, 0, 100_000, applied: true);
+        positions.Seen("rk1", 7, new PositionScope("server", 1), 100_000, 90_000);
+        positions.Copied("rk2", 8, new PositionScope("server", 1), 100_000, 100_000, PositionRow.ToPlex, 0, 100_000, applied: true);
 
         Assert.Equal(1, led.Count());
         Assert.Equal("rk2", Assert.Single(led.Page(0, 10)).RatingKey);

@@ -61,24 +61,44 @@ public interface IShokoWatchWriter
 }
 
 /// <summary>
-/// Shoko's resume positions. A <c>shokoUserId</c> of <c>null</c> is the owner; any other names a mapped user, and is
-/// refused when it is the owner's or Shoko's AniDB user. Every failure is a <see cref="ShokoException"/>.
+/// Shoko's resume positions: the owner's through <see cref="ForOwner"/>, a mapped user's by id. An id is refused when it
+/// is the owner's or Shoko's AniDB user. Every failure is a <see cref="ShokoException"/>.
 /// </summary>
 public interface IShokoPositions
 {
-    /// <summary>The owner's watch data of every file that has some, by Shoko file id.</summary>
+    /// <summary>
+    /// The positions of the user the Plex owner syncs with now. A run asks once, so that settings changed while it runs
+    /// don't mix two users.
+    /// </summary>
+    IOwnerPositions ForOwner();
+
+    ShokoPosition Read(int videoId, int shokoUserId);
+
+    /// <inheritdoc cref="IOwnerPositions.SaveAsync"/>
+    Task<ShokoPosition> SaveAsync(int videoId, long positionMs, int shokoUserId);
+
+    /// <summary>The id of the video at this path; <c>null</c> when there is none or more than one.</summary>
+    int? FileAtPath(string shokoPath);
+}
+
+/// <summary>
+/// The resume positions of one Shoko user, the one the Plex owner synced with when this was asked for. Every failure is
+/// a <see cref="ShokoException"/>, also when that user no longer exists.
+/// </summary>
+public interface IOwnerPositions
+{
+    int UserId { get; }
+
+    /// <summary>The watch data of every file that has some, by Shoko file id.</summary>
     IReadOnlyDictionary<int, ShokoPosition> ReadAll();
 
-    ShokoPosition Read(int videoId, int? shokoUserId = null);
+    ShokoPosition Read(int videoId);
 
     /// <summary>
     /// Saves the position and nothing else, and returns what Shoko then holds: it shortens a position that is longer
     /// than the file.
     /// </summary>
-    Task<ShokoPosition> SaveAsync(int videoId, long positionMs, int? shokoUserId = null);
-
-    /// <summary>The id of the video at this path; <c>null</c> when there is none or more than one.</summary>
-    int? FileAtPath(string shokoPath);
+    Task<ShokoPosition> SaveAsync(int videoId, long positionMs);
 }
 
 /// <summary>

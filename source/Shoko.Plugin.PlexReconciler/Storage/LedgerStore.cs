@@ -56,6 +56,7 @@ public class LedgerStore : IDisposable
             rating_key TEXT PRIMARY KEY,
             file_id INT,
             server TEXT,
+            shoko_user_id INT NOT NULL,
             plex_ms INT,
             shoko_ms INT,
             seen_at TEXT,

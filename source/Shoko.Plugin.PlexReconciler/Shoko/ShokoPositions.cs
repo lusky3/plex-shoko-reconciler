@@ -36,24 +36,45 @@ public sealed class ShokoPositions(
     /// </summary>
     public bool IsWriting(int videoId, int shokoUserId) => _writing.Contains((videoId, shokoUserId));
 
-    public IReadOnlyDictionary<int, ShokoPosition> ReadAll() => Guard("reading the positions", () =>
-    {
-        var user = ShokoWatchWriter.ResolveUser(users, settings);
-        // Shoko's sequence is lazy, so it is read to the end here, inside the guard.
-        return userData.GetVideoUserDataForUser(user).ToDictionary(data => data.VideoID, ToPosition);
-    });
+    public IOwnerPositions ForOwner() =>
+        new Owner(this, Guard("looking up the Shoko user", () => ShokoWatchWriter.ResolveUser(users, settings).LocalID));
 
-    public ShokoPosition Read(int videoId, int? shokoUserId = null) => Guard("reading the position", () =>
+    public ShokoPosition Read(int videoId, int shokoUserId) => ReadFor(() => Resolve(videoId, shokoUserId));
+
+    public Task<ShokoPosition> SaveAsync(int videoId, long positionMs, int shokoUserId) =>
+        SaveForAsync(() => Resolve(videoId, shokoUserId), positionMs);
+
+    /// <summary>
+    /// The owner's way in: the user <see cref="ForOwner"/> found, whatever the settings say later. The check of a mapped
+    /// user's id stays with the methods that take one.
+    /// </summary>
+    private sealed class Owner(ShokoPositions positions, int userId) : IOwnerPositions
     {
-        var (video, user) = Resolve(videoId, shokoUserId);
+        public int UserId => userId;
+
+        public IReadOnlyDictionary<int, ShokoPosition> ReadAll() => positions.ReadAllFor(userId);
+
+        public ShokoPosition Read(int videoId) => positions.ReadFor(() => positions.ResolveOwner(videoId, userId));
+
+        public Task<ShokoPosition> SaveAsync(int videoId, long positionMs) =>
+            positions.SaveForAsync(() => positions.ResolveOwner(videoId, userId), positionMs);
+    }
+
+    private Dictionary<int, ShokoPosition> ReadAllFor(int ownerId) => Guard("reading the positions", () =>
+        // Shoko's sequence is lazy, so it is read to the end here, inside the guard.
+        userData.GetVideoUserDataForUser(OwnerUser(ownerId)).ToDictionary(data => data.VideoID, ToPosition));
+
+    private ShokoPosition ReadFor(Func<(IVideo Video, IUser User)> resolve) => Guard("reading the position", () =>
+    {
+        var (video, user) = resolve();
         return ToPosition(userData.GetVideoUserData(video, user));
     });
 
-    public async Task<ShokoPosition> SaveAsync(int videoId, long positionMs, int? shokoUserId = null)
+    private async Task<ShokoPosition> SaveForAsync(Func<(IVideo Video, IUser User)> resolve, long positionMs)
     {
-        var (video, user) = Guard("saving the position", () => Resolve(videoId, shokoUserId));
+        var (video, user) = Guard("saving the position", resolve);
         var update = new VideoUserDataUpdate { ProgressPosition = TimeSpan.FromMilliseconds(positionMs) };
-        using var mark = _writing.Mark((videoId, user.LocalID));
+        using var mark = _writing.Mark((video.LocalID, user.LocalID));
         try
         {
             var saved = await userData.SaveVideoUserData(video, user, update, VideoUserDataSaveReason.PlaybackProgress, updateStatsNow: true).ConfigureAwait(false);
@@ -71,8 +92,13 @@ public sealed class ShokoPositions(
         return ids.Count == 1 ? ids[0] : (int?)null;
     });
 
-    private (IVideo Video, IUser User) Resolve(int videoId, int? shokoUserId) =>
+    private (IVideo Video, IUser User) Resolve(int videoId, int shokoUserId) =>
         ShokoWatchWriter.Resolve(videos, users, settings, videoId, shokoUserId);
+
+    private (IVideo Video, IUser User) ResolveOwner(int videoId, int ownerId) =>
+        (videos.GetVideoByID(videoId) ?? throw new ShokoException($"video {videoId} not found"), OwnerUser(ownerId));
+
+    private IUser OwnerUser(int id) => users.GetUserByID(id) ?? throw new ShokoException($"Shoko user {id} not found");
 
     private ShokoPosition ToPosition(IVideoUserData? data) => data is null
         ? new ShokoPosition(0, null, false, false)

@@ -13,6 +13,9 @@ public sealed class PositionRunTests : IDisposable
     private const string Server = "http://plex:32400";
     private const long Minute = 60_000;
 
+    /// <summary>What the stored positions belong to, unless a test changes the server or the owner's user.</summary>
+    private static readonly PositionScope Scope = new(Server, 1);
+
     private readonly RunnerHarness _h = new();
 
     public PositionRunTests()
@@ -95,7 +98,7 @@ public sealed class PositionRunTests : IDisposable
     private static List<(string Key, string Status, string Reason, string Detail)> PositionRows(RunResult result) =>
         [.. Rows(result).Where(r => r["rule"] == "R5").Select(r => (r["rating_key"], r["status"], r["reason"], r["detail"]))];
 
-    private StoredPosition? Stored(int n = 1) => _h.PositionStore.Get($"rk{n}", Server)?.StoredFor(n);
+    private StoredPosition? Stored(int n = 1) => _h.PositionStore.Get($"rk{n}", Scope)?.StoredFor(n);
 
     private void ClearCalls()
     {
@@ -122,7 +125,7 @@ public sealed class PositionRunTests : IDisposable
 
         Assert.Empty(Positions.Calls);
         Assert.Empty(PositionRows(result));
-        Assert.Empty(_h.PositionStore.All(Server));
+        Assert.Empty(_h.PositionStore.All(Scope));
     }
 
     [Fact]
@@ -139,7 +142,7 @@ public sealed class PositionRunTests : IDisposable
         Assert.Equal(("copy_position", "1", "1001", "/shoko/a/e1.mkv"), (row["kind"], row["file_id"], row["fid"], row["path"]));
         Assert.Equal(
             new PositionRow("rk1", 1, Ms(10), Ms(10), PositionRow.Applied, PositionRow.ToShoko, Ms(5), Ms(10), Now),
-            _h.PositionStore.Get("rk1", Server));
+            _h.PositionStore.Get("rk1", Scope));
         Assert.Empty(_h.LedgerRows()); // a position is no row of the list of writes
         Assert.Empty(_h.Shoko.Writes);
         Assert.Empty(_h.Plex.Scrobbles);
@@ -156,7 +159,7 @@ public sealed class PositionRunTests : IDisposable
         Assert.Empty(Positions.ShokoWrites);
         Assert.Equal([("rk1", "applied", "position_shoko_newer", "Plex none, Shoko 0:05:00")], PositionRows(result));
         Assert.Equal([TimeSpan.FromSeconds(1)], _h.Clock.Delays);
-        var row = _h.PositionStore.Get("rk1", Server)!;
+        var row = _h.PositionStore.Get("rk1", Scope)!;
         Assert.Equal(
             (Ms(5), Ms(5), PositionRow.Applied, PositionRow.ToPlex, 0L, Ms(5)),
             (row.PlexMs, row.ShokoMs, row.Result!, row.Direction!, row.FromMs!.Value, row.ToMs!.Value));
@@ -231,7 +234,7 @@ public sealed class PositionRunTests : IDisposable
 
         Assert.Empty(PositionRows(result));
         AssertNothingWritten();
-        Assert.Empty(_h.PositionStore.All(Server));
+        Assert.Empty(_h.PositionStore.All(Scope));
     }
 
     [Theory]
@@ -302,7 +305,7 @@ public sealed class PositionRunTests : IDisposable
             PositionRows(applied));
         Assert.Equal(["dry_run", "reported"], PositionRows(dry).Select(r => r.Status));
         AssertNothingWritten();
-        Assert.Empty(_h.PositionStore.All(Server));
+        Assert.Empty(_h.PositionStore.All(Scope));
     }
 
     [Fact]
@@ -376,7 +379,7 @@ public sealed class PositionRunTests : IDisposable
         Assert.Equal("skipped", row.Status);
         Assert.StartsWith("position_changed; Plex ", row.Detail, StringComparison.Ordinal);
         AssertNothingWritten();
-        Assert.Empty(_h.PositionStore.All(Server));
+        Assert.Empty(_h.PositionStore.All(Scope));
     }
 
     // Both hold what they held, but Shoko was used after Plex by now, so Plex is no longer certainly newer.
@@ -445,7 +448,7 @@ public sealed class PositionRunTests : IDisposable
         Assert.Equal(["skipped", "skipped"], rows.Select(r => r.Status));
         Assert.All(rows, r => Assert.StartsWith("plex_server_changed; ", r.Detail, StringComparison.Ordinal));
         AssertNothingWritten();
-        Assert.Empty(_h.PositionStore.All("http://other:32400"));
+        Assert.Empty(_h.PositionStore.All(Scope with { Server = "http://other:32400" }));
     }
 
     [Fact]
@@ -595,7 +598,7 @@ public sealed class PositionRunTests : IDisposable
         Assert.Equal(
             [("rk1", "dry_run"), ("rk2", "dry_run"), ("rk3", "reported")], PositionRows(result).Select(r => (r.Key, r.Status)));
         AssertNothingWritten();
-        Assert.Empty(_h.PositionStore.All(Server));
+        Assert.Empty(_h.PositionStore.All(Scope));
         Assert.DoesNotContain(nameof(IPlexPositions.IsPlayingAsync), Positions.Calls);
         Assert.DoesNotContain(nameof(IPlexPositions.GetItemAsync), Positions.Calls);
     }
@@ -654,9 +657,9 @@ public sealed class PositionRunTests : IDisposable
     {
         Add(1, plex: 5, shoko: 10, viewed: 3, updated: 1);
         if (stored == "same")
-            _h.PositionStore.Seen("rk1", 1, Server, Ms(5), Ms(5));
+            _h.PositionStore.Seen("rk1", 1, Scope, Ms(5), Ms(5));
         else if (stored == "conflict")
-            _h.PositionStore.Conflict("rk1", 1, Server, Ms(5), Ms(8));
+            _h.PositionStore.Conflict("rk1", 1, Scope, Ms(5), Ms(8));
     }
 
     [Theory]
@@ -672,7 +675,7 @@ public sealed class PositionRunTests : IDisposable
 
         Assert.Equal((Status.Failed, "position_not_saved; Plex 0:05:00, Shoko 0:10:00"), (outcome.Status, outcome.Detail));
         Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4)], _h.Clock.Delays);
-        Assert.Equal(PositionRow.Failed, _h.PositionStore.Get("rk1", Server)!.Result);
+        Assert.Equal(PositionRow.Failed, _h.PositionStore.Get("rk1", Scope)!.Result);
         await AssertPlexIsTriedAgain();
     }
 
@@ -784,17 +787,17 @@ public sealed class PositionRunTests : IDisposable
         (string, string, string, string)[] expected = [("rk1", "reported", "position_conflict", "Plex 0:10:00, Shoko 0:08:00")];
 
         Assert.Equal(expected, PositionRows(await _h.Run()));
-        Assert.Equal(1, _h.PositionStore.Conflicts(Server));
+        Assert.Equal(1, _h.PositionStore.Conflicts(Scope));
         Assert.Equal(expected, PositionRows(await _h.Run()));
         Assert.Equal(expected, PositionRows(await _h.Run(apply: false)));
-        Assert.Equal(1, _h.PositionStore.Conflicts(Server));
+        Assert.Equal(1, _h.PositionStore.Conflicts(Scope));
         AssertNothingWritten();
 
         MoveShoko(1, 9);
         await _h.Run();
 
         Assert.Equal([("rk1", Ms(9))], Positions.PlexWrites);
-        Assert.Equal(0, _h.PositionStore.Conflicts(Server));
+        Assert.Equal(0, _h.PositionStore.Conflicts(Scope));
     }
 
     [Fact]
@@ -844,7 +847,7 @@ public sealed class PositionRunTests : IDisposable
         BeforeTheWrite(() => MovePlex(1, 12));
 
         Assert.Empty(PositionRows(await _h.Run()));
-        Assert.Empty(_h.PositionStore.All(Server));
+        Assert.Empty(_h.PositionStore.All(Scope));
         AssertNothingWritten();
 
         Assert.Equal("applied", Assert.Single(PositionRows(await _h.Run())).Status);
@@ -861,7 +864,7 @@ public sealed class PositionRunTests : IDisposable
     {
         Add(1, plex: 10, shoko: 8);
         if (stored)
-            _h.PositionStore.Seen("rk1", 1, Server, Ms(5), Ms(5));
+            _h.PositionStore.Seen("rk1", 1, Scope, Ms(5), Ms(5));
         BeforeTheWrite(() =>
         {
             if (inPlex)
@@ -889,7 +892,7 @@ public sealed class PositionRunTests : IDisposable
 
         Assert.Empty(PositionRows(await _h.Run()));
 
-        Assert.Empty(_h.PositionStore.All(Server));
+        Assert.Empty(_h.PositionStore.All(Scope));
         AssertNothingWritten();
     }
 
@@ -906,7 +909,7 @@ public sealed class PositionRunTests : IDisposable
 
         Assert.Equal("position_conflict", Assert.Single(PositionRows(await _h.Run())).Reason);
 
-        Assert.Empty(_h.PositionStore.All(Server));
+        Assert.Empty(_h.PositionStore.All(Scope));
     }
 
     // ---- a conflict that can no longer be settled (U-4) ----------------------------------------------------
@@ -916,7 +919,7 @@ public sealed class PositionRunTests : IDisposable
     {
         Add(1, plex: 10, shoko: 8);
         await _h.Run();
-        Assert.Equal(1, _h.PositionStore.Conflicts(Server));
+        Assert.Equal(1, _h.PositionStore.Conflicts(Scope));
     }
 
     [Theory]
@@ -944,7 +947,7 @@ public sealed class PositionRunTests : IDisposable
         var rows = PositionRows(await _h.Run());
 
         Assert.Empty(rows);
-        Assert.Equal(0, _h.PositionStore.Conflicts(Server));
+        Assert.Equal(0, _h.PositionStore.Conflicts(Scope));
         Assert.Equal(new StoredPosition(Ms(10), Ms(8)), Stored()); // the positions stay
     }
 
@@ -976,7 +979,7 @@ public sealed class PositionRunTests : IDisposable
 
         await _h.Run(apply: apply, scope: scope);
 
-        Assert.Equal(1, _h.PositionStore.Conflicts(Server));
+        Assert.Equal(1, _h.PositionStore.Conflicts(Scope));
     }
 
     // The film is still there and unplayed; only nothing is written for it until the library is confirmed.
@@ -989,12 +992,12 @@ public sealed class PositionRunTests : IDisposable
         Add(1, plex: 10, shoko: 8);
         Change(1, item => item with { IsFilm = true });
         await _h.Run();
-        Assert.Equal(1, _h.PositionStore.Conflicts(Server));
+        Assert.Equal(1, _h.PositionStore.Conflicts(Scope));
         _h.Rules.ConfirmedSections = [];
 
         await _h.Run();
 
-        Assert.Equal(1, _h.PositionStore.Conflicts(Server));
+        Assert.Equal(1, _h.PositionStore.Conflicts(Scope));
     }
 
     // ---- a winner that is not copied (W-5) -----------------------------------------------------------------
@@ -1086,7 +1089,7 @@ public sealed class PositionRunTests : IDisposable
 
         await _h.Run(limit: 0);
 
-        Assert.Equal(0, _h.PositionStore.Conflicts(Server));
+        Assert.Equal(0, _h.PositionStore.Conflicts(Scope));
         Assert.Equal(new StoredPosition(Ms(10), Ms(8)), Stored());
     }
 
@@ -1117,6 +1120,92 @@ public sealed class PositionRunTests : IDisposable
         AssertNothingWritten();
     }
 
+    // ---- another server or Shoko user (W-4) ----------------------------------------------------------------
+
+    /// <summary>A run that stored 10 minutes on both sides.</summary>
+    private async Task ASyncedItem()
+    {
+        Add(1, plex: 10, shoko: 0);
+        await _h.Run();
+        Assert.Equal(new StoredPosition(Ms(10), Ms(10)), Stored());
+        ClearCalls();
+    }
+
+    [Fact]
+    public async Task ThePositionOfANewOwnerUserIsNotTakenForAChange()
+    {
+        await ASyncedItem();
+        Positions.OwnerUser = 2;
+        Positions.Shoko[1] = new ShokoPosition(Ms(5), Now.AddDays(-300), false, false);
+        // Plex has no time, so nothing says which side is newer.
+        Change(1, item => item with { LastViewedAt = null });
+
+        Assert.Equal([("rk1", "reported", "position_conflict", "Plex 0:10:00, Shoko 0:05:00")], PositionRows(await _h.Run()));
+
+        AssertNothingWritten();
+        Assert.Null(Stored());
+        Assert.Equal(
+            new StoredPosition(Ms(10), Ms(5), InConflict: true), _h.PositionStore.Get("rk1", Scope with { ShokoUserId = 2 })!.StoredFor(1));
+    }
+
+    [Fact]
+    public async Task ANewOwnerUserGetsPlexsPositionWhenThatIsCertainlyNewer()
+    {
+        await ASyncedItem();
+        Positions.OwnerUser = 2;
+        Positions.Shoko[1] = new ShokoPosition(Ms(5), Now.AddDays(-300), false, false);
+        Change(1, item => item with { LastViewedAt = Now });
+
+        await _h.Run();
+
+        Assert.Empty(Positions.PlexWrites);
+        Assert.Equal([(1, Ms(10))], Positions.ShokoWrites);
+        Assert.Equal(Ms(10), Positions.Shoko[1].PositionMs);
+    }
+
+    [Fact]
+    public async Task ThePositionsOfANewServerAreNotTakenForAChange()
+    {
+        await ASyncedItem();
+        _h.Config.PlexUrl = "http://other:32400";
+        // The same key on the other server: an old position there, and no time that says which side is newer.
+        Change(1, item => item with { ViewOffsetMs = Ms(5), LastViewedAt = null });
+
+        Assert.Equal([("rk1", "reported", "position_conflict", "Plex 0:05:00, Shoko 0:10:00")], PositionRows(await _h.Run()));
+
+        AssertNothingWritten();
+        Assert.Null(Stored());
+    }
+
+    [Theory]
+    [InlineData(10, 0)]
+    [InlineData(0, 10)]
+    public async Task AUserChangedDuringTheRunWaitsForTheNextOne(double plex, double shoko)
+    {
+        Add(1, plex, shoko);
+        Add(2, plex, shoko);
+        BeforeTheWrite(() => Positions.OwnerUser = 2);
+
+        Assert.All(PositionRows(await _h.Run()), row => Assert.Equal("applied", row.Status));
+
+        Assert.Empty(Positions.Shoko); // the new user's
+        Assert.Equal([Ms(10), Ms(10)], Positions.ShokoOf(1).Values.Select(position => position.PositionMs));
+        Assert.Equal(["rk1", "rk2"], _h.PositionStore.All(Scope).Keys.Order());
+        Assert.Empty(_h.PositionStore.All(Scope with { ShokoUserId = 2 }));
+    }
+
+    [Fact]
+    public async Task ARunWithoutAnOwnerUserCopiesNothing()
+    {
+        Add(1, plex: 10, shoko: 0);
+        Positions.ThrowOnForOwner = new ShokoException("no Shoko user");
+
+        Assert.Equal([("", "reported", "positions_unreadable", "no Shoko user")], PositionRows(await _h.Run()));
+
+        Assert.Empty(Positions.Calls);
+        Assert.Empty(_h.PositionStore.All(Scope));
+    }
+
     // ---- failures of the run itself ------------------------------------------------------------------------
 
     [Fact]
@@ -1132,7 +1221,7 @@ public sealed class PositionRunTests : IDisposable
         Assert.Equal(SnapshotState.Ok, result.Snapshot);
         Assert.Equal(
             [("", "reported", "positions_unreadable", "reading the positions failed (IOException)")], PositionRows(result));
-        Assert.Empty(_h.PositionStore.All(Server));
+        Assert.Empty(_h.PositionStore.All(Scope));
     }
 
     private async Task<List<(string Key, string Status, string Reason, string Detail)>> RowsOfAFailedRun()
@@ -1180,7 +1269,7 @@ public sealed class PositionRunTests : IDisposable
         Assert.Equal(["applied", "skipped"], PositionRows(result).Select(r => r.Status));
         Assert.StartsWith("shutdown; ", PositionRows(result)[1].Detail, StringComparison.Ordinal);
         Assert.Equal(new StoredPosition(Ms(10), Ms(10)), Stored());
-        Assert.Equal(PositionRow.Applied, _h.PositionStore.Get("rk1", Server)!.Result);
+        Assert.Equal(PositionRow.Applied, _h.PositionStore.Get("rk1", Scope)!.Result);
         Assert.Equal(1, Positions.PlexWrites.Count + Positions.ShokoWrites.Count);
     }
 

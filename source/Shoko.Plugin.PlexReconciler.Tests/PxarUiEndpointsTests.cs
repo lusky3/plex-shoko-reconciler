@@ -268,13 +268,15 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
     private void StorePositions()
     {
         var positions = new PositionStore(_ledger, _time);
-        positions.Copied("101", 7, _config.PlexUrl, 600_000, 600_000, PositionRow.ToShoko, 0, 600_000, applied: true);
-        positions.Conflict("102", 8, _config.PlexUrl, 600_000, 480_000);
-        positions.Copied("909", 9, "http://another:32400", 600_000, 600_000, PositionRow.ToPlex, 0, 600_000, applied: true);
+        var scope = new PositionScope(_config.PlexUrl!, _h.Shoko.OwnerId);
+        positions.Copied("101", 7, scope, 600_000, 600_000, PositionRow.ToShoko, 0, 600_000, applied: true);
+        positions.Conflict("102", 8, scope, 600_000, 480_000);
+        positions.Copied("909", 9, scope with { Server = "http://another:32400" }, 600_000, 600_000, PositionRow.ToPlex, 0, 600_000, applied: true);
+        positions.Conflict("808", 9, scope with { ShokoUserId = _h.Shoko.OwnerId + 1 }, 600_000, 480_000);
     }
 
     [Fact]
-    public async Task TheStatusPageShowsThePositionsOfTheChosenServerAfterTheRules()
+    public async Task TheStatusPageShowsThePositionsOfTheChosenServerAndUserAfterTheRules()
     {
         _config.SyncResumePositions = true;
         StorePositions();
@@ -288,6 +290,7 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
         Assert.Contains("<td>101</td>", page);
         Assert.Contains("<td>102</td>", page);
         Assert.DoesNotContain("<td>909</td>", page);
+        Assert.DoesNotContain("<td>808</td>", page);
     }
 
     [Fact]
@@ -311,6 +314,20 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
 
         Assert.Contains($"<p class=\"problem\">The ledger file could not be opened ({LedgerUnavailableException.Corrupt}).", page);
         Assert.Contains(">Rules</h2>", page);
+        Assert.Contains(">Runs</h2>", page);
+    }
+
+    [Fact]
+    public async Task ShokoUsersThatCannotBeListedDoNotBreakTheStatusPage()
+    {
+        _config.SyncResumePositions = true;
+        StorePositions();
+        _h.Shoko.ThrowOnListUsers = new ShokoException("Shoko's users could not be listed (IOException)");
+
+        var page = await Get("/pxar");
+
+        Assert.Contains("<p class=\"problem\">Shoko's users could not be read, so it is not known whose positions to show.</p>", page.Replace("&#39;", "'"));
+        Assert.DoesNotContain("<td>101</td>", page);
         Assert.Contains(">Runs</h2>", page);
     }
 

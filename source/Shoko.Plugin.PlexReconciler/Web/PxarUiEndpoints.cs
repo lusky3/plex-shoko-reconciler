@@ -12,6 +12,7 @@ using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
+using Shoko.Plugin.PlexReconciler.Shoko;
 using Shoko.Plugin.PlexReconciler.Storage;
 
 namespace Shoko.Plugin.PlexReconciler.Web;
@@ -242,11 +243,17 @@ public static class PxarUiEndpoints
         if (!config.SyncResumePositions)
             return PositionsView.Off;
         var store = request.HttpContext.RequestServices.GetRequiredService<PositionStore>();
-        // What is stored belongs to one Plex server: the configured one, as for a run.
-        var server = config.PlexUrl ?? "";
         try
         {
-            return new PositionsView(true, store.Latest(server, PositionsPanel.Rows), store.Conflicts(server), null);
+            // What is stored belongs to the configured server and the owner's user, as for a run. Without a user there is none.
+            if (request.HttpContext.RequestServices.GetRequiredService<IShokoUserReader>().ListUsers().OwnerId is not { } owner)
+                return new PositionsView(true, [], 0, null);
+            var scope = new PositionScope(config.PlexUrl ?? "", owner);
+            return new PositionsView(true, store.Latest(scope, PositionsPanel.Rows), store.Conflicts(scope), null);
+        }
+        catch (ShokoException)
+        {
+            return new PositionsView(true, [], 0, "Shoko's users could not be read, so it is not known whose positions to show.");
         }
         catch (LedgerUnavailableException ex)
         {

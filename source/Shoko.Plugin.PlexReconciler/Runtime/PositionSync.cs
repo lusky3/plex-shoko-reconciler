@@ -56,14 +56,40 @@ public sealed class PositionSync(
     IPlexPositions plex, IShokoPositions shoko, PositionStore store, TimeProvider time, ILogger<PositionSync> logger)
 {
     /// <summary>Adds each outcome to <paramref name="outcomes"/> as it is decided, so a failure keeps the earlier ones.</summary>
-    public Task RunAsync(PositionRun run, List<Outcome> outcomes, CancellationToken stop) =>
-        new Pass(plex, shoko, store, time, logger, run, outcomes, stop).RunAsync();
+    public async Task RunAsync(PositionRun run, List<Outcome> outcomes, CancellationToken stop)
+    {
+        if (stop.IsCancellationRequested)
+            return;
+        // Looked up once: what this run reads, writes and stores is this user's, whatever the settings say later.
+        if (AskShoko(shoko.ForOwner, logger, outcomes, stop) is { } owner)
+            await new Pass(plex, owner, store, time, logger, run, outcomes, stop).RunAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>What Shoko answers; <c>null</c> when it fails, which is listed, or when the run is stopped.</summary>
+    private static T? AskShoko<T>(Func<T> read, ILogger logger, List<Outcome> outcomes, CancellationToken stop)
+        where T : class
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex)
+        {
+            if (PositionErrors.IsStop(ex, stop))
+                return null;
+            var error = PositionErrors.TextOf(ex);
+            logger.LogWarning("Shoko's resume positions could not be read ({Error}); none is copied in this run", error);
+            outcomes.Add(PositionRows.Unreadable(error));
+            return null;
+        }
+    }
 
     /// <summary>One run, with everything it remembers from item to item.</summary>
     private sealed class Pass
     {
-        private readonly IShokoPositions _shoko;
+        private readonly IOwnerPositions _shoko;
         private readonly PositionStore _store;
+        private readonly PositionScope _scope;
         private readonly ILogger _logger;
         private readonly PositionRun _run;
         private readonly List<Outcome> _outcomes;
@@ -74,7 +100,7 @@ public sealed class PositionSync(
 
         public Pass(
             IPlexPositions plex,
-            IShokoPositions shoko,
+            IOwnerPositions shoko,
             PositionStore store,
             TimeProvider time,
             ILogger logger,
@@ -83,34 +109,21 @@ public sealed class PositionSync(
             CancellationToken stop)
         {
             (_shoko, _store, _logger, _run, _outcomes, _stop) = (shoko, store, logger, run, outcomes, stop);
+            _scope = new PositionScope(run.Server, shoko.UserId);
             _decider = new PositionDecider(plex, logger, run, stop);
             _writer = new PositionWriter(plex, shoko, time, logger, run, _decider, stop);
-            _memory = new PositionMemory(store, run, _decider);
+            _memory = new PositionMemory(store, _scope, run, _decider);
         }
 
         public async Task RunAsync()
         {
-            if (_stop.IsCancellationRequested)
-                return;
             var candidates = PositionCandidates.Of(_run);
-            var rows = _store.All(_run.Server);
+            var rows = _store.All(_scope);
             var conflicts = _run.Apply ? rows.Values.Where(row => row.Result == PositionRow.Conflict).ToList() : [];
             if (conflicts.Count == 0 && candidates.TrueForAll(candidate => _run.HeldKeys.Contains(candidate.Item.RatingKey)))
                 return;
-            IReadOnlyDictionary<int, ShokoPosition> positions;
-            try
-            {
-                positions = _shoko.ReadAll();
-            }
-            catch (Exception ex)
-            {
-                if (PositionErrors.IsStop(ex, _stop))
-                    return;
-                var error = PositionErrors.TextOf(ex);
-                _logger.LogWarning("Shoko's resume positions could not be read ({Error}); none is copied in this run", error);
-                _outcomes.Add(PositionRows.Unreadable(error));
+            if (AskShoko(_shoko.ReadAll, _logger, _outcomes, _stop) is not { } positions)
                 return;
-            }
 
             var eligible = candidates
                 .Select(candidate => new PositionPair(

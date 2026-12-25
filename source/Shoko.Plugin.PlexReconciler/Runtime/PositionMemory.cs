@@ -7,10 +7,10 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// What one run stores for the next decision (<c>specs/resume-position.md</c>, W-1, W-3 and W-5). Nothing else writes to
 /// <see cref="PositionStore"/>.
 /// </summary>
-internal sealed class PositionMemory(PositionStore store, PositionRun run, PositionDecider decider)
+internal sealed class PositionMemory(PositionStore store, PositionScope scope, PositionRun run, PositionDecider decider)
 {
     /// <summary>Removes the mark of a conflict and keeps the positions stored with it.</summary>
-    public void Close(PositionRow conflict) => store.CloseConflict(conflict.RatingKey, run.Server);
+    public void Close(PositionRow conflict) => store.CloseConflict(conflict.RatingKey, scope);
 
     /// <summary>Whether this run stores anything for a verdict that copies nothing.</summary>
     public bool Stores(PositionPair pair, PositionVerdict verdict) =>
@@ -34,13 +34,13 @@ internal sealed class PositionMemory(PositionStore store, PositionRun run, Posit
         if (result.Status == Status.Applied)
         {
             var (plexMs, shokoMs) = toPlex ? (result.TargetMs, to) : (to, result.TargetMs);
-            store.Copied(pair.Key, pair.FileId, run.Server, plexMs, shokoMs, direction, from, to, applied: true);
+            store.Copied(pair.Key, pair.FileId, scope, plexMs, shokoMs, direction, from, to, applied: true);
             return;
         }
         if (result.Status == Status.Failed)
         {
             var kept = NotCopied(pair, verdict);
-            store.Copied(pair.Key, pair.FileId, run.Server, kept.PlexMs, kept.ShokoMs, direction, from, to, applied: false);
+            store.Copied(pair.Key, pair.FileId, scope, kept.PlexMs, kept.ShokoMs, direction, from, to, applied: false);
             return;
         }
         var stored = Keep(pair, verdict);
@@ -58,14 +58,14 @@ internal sealed class PositionMemory(PositionStore store, PositionRun run, Posit
             return pair.Stored;
         if (verdict == PositionVerdict.Conflict)
         {
-            store.Conflict(pair.Key, pair.FileId, run.Server, pair.PlexMs, pair.ShokoMs);
+            store.Conflict(pair.Key, pair.FileId, scope, pair.PlexMs, pair.ShokoMs);
             return new StoredPosition(pair.PlexMs, pair.ShokoMs, InConflict: true);
         }
         var kept = verdict == PositionVerdict.Store ? new StoredPosition(pair.PlexMs, pair.ShokoMs) : NotCopied(pair, verdict);
         // An item that only one side started has nothing to store yet.
         if (IsStored(pair, kept))
             return pair.Stored;
-        store.Seen(pair.Key, pair.FileId, run.Server, kept.PlexMs, kept.ShokoMs);
+        store.Seen(pair.Key, pair.FileId, scope, kept.PlexMs, kept.ShokoMs);
         return kept;
     }
 

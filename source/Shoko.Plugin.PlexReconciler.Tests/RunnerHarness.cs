@@ -349,8 +349,21 @@ internal sealed class FakePositions(FakePlex plex, TimeProvider clock) : IPlexPo
     /// <summary>Every request, in order, by the name of its method.</summary>
     public List<string> Calls { get; } = [];
 
-    /// <summary>The owner's positions, by Shoko file id.</summary>
-    public Dictionary<int, ShokoPosition> Shoko { get; } = [];
+    /// <summary>The Shoko user the settings name for the owner.</summary>
+    public int OwnerUser { get; set; } = 1;
+
+    /// <summary>The positions of <see cref="OwnerUser"/>, by Shoko file id.</summary>
+    public Dictionary<int, ShokoPosition> Shoko => ShokoOf(OwnerUser);
+
+    private readonly Dictionary<int, Dictionary<int, ShokoPosition>> _shoko = [];
+
+    public Dictionary<int, ShokoPosition> ShokoOf(int user)
+    {
+        if (!_shoko.TryGetValue(user, out var positions))
+            _shoko[user] = positions = [];
+        return positions;
+    }
+
     public List<(string Key, long Ms)> PlexWrites { get; } = [];
     public List<(int FileId, long Ms)> ShokoWrites { get; } = [];
     public int? Threshold { get; set; } = 90;
@@ -358,6 +371,7 @@ internal sealed class FakePositions(FakePlex plex, TimeProvider clock) : IPlexPo
 
     public Exception? ThrowOnThreshold { get; set; }
     public Exception? ThrowOnSessions { get; set; }
+    public Exception? ThrowOnForOwner { get; set; }
     public Exception? ThrowOnReadAll { get; set; }
     public Exception? ThrowOnGetItem { get; set; }
     public Exception? ThrowOnShokoRead { get; set; }
@@ -432,29 +446,44 @@ internal sealed class FakePositions(FakePlex plex, TimeProvider clock) : IPlexPo
         }
     }
 
-    public IReadOnlyDictionary<int, ShokoPosition> ReadAll()
+    public IOwnerPositions ForOwner() => ThrowOnForOwner is { } failure ? throw failure : new Owner(this, OwnerUser);
+
+    public ShokoPosition Read(int videoId, int shokoUserId) => throw new NotSupportedException("a run copies the owner's only");
+
+    public Task<ShokoPosition> SaveAsync(int videoId, long positionMs, int shokoUserId) =>
+        throw new NotSupportedException("a run copies the owner's only");
+
+    /// <summary>One user's positions, whoever <see cref="OwnerUser"/> is later.</summary>
+    private sealed class Owner(FakePositions all, int user) : IOwnerPositions
     {
-        Calls.Add(nameof(ReadAll));
-        return ThrowOnReadAll is { } failure ? throw failure : new Dictionary<int, ShokoPosition>(Shoko);
+        public int UserId => user;
+
+        public IReadOnlyDictionary<int, ShokoPosition> ReadAll()
+        {
+            all.Calls.Add(nameof(ReadAll));
+            return all.ThrowOnReadAll is { } failure ? throw failure : new Dictionary<int, ShokoPosition>(all.ShokoOf(user));
+        }
+
+        public ShokoPosition Read(int videoId)
+        {
+            all.Calls.Add(nameof(Read));
+            if (all.ThrowOnShokoRead is { } failure)
+                throw failure;
+            return all.ShokoOf(user).GetValueOrDefault(videoId) ?? new ShokoPosition(0, null, false, false);
+        }
+
+        public Task<ShokoPosition> SaveAsync(int videoId, long positionMs)
+        {
+            all.Calls.Add(nameof(SaveAsync));
+            all.ShokoWrites.Add((videoId, positionMs));
+            if (all.ThrowOnShokoSave is null || all.SavesBeforeItThrows)
+                all.ShokoOf(user)[videoId] = new ShokoPosition(positionMs, all.Now, false, false);
+            all.OnSaved?.Invoke();
+            return all.ThrowOnShokoSave is { } failure ? throw failure : Task.FromResult(all.ShokoOf(user)[videoId]);
+        }
     }
 
-    public ShokoPosition Read(int videoId, int? shokoUserId = null)
-    {
-        Calls.Add(nameof(Read));
-        if (ThrowOnShokoRead is { } failure)
-            throw failure;
-        return Shoko.GetValueOrDefault(videoId) ?? new ShokoPosition(0, null, false, false);
-    }
-
-    public Task<ShokoPosition> SaveAsync(int videoId, long positionMs, int? shokoUserId = null)
-    {
-        Calls.Add(nameof(SaveAsync));
-        ShokoWrites.Add((videoId, positionMs));
-        if (ThrowOnShokoSave is null || SavesBeforeItThrows)
-            Shoko[videoId] = new ShokoPosition(positionMs, clock.GetUtcNow(), false, false);
-        OnSaved?.Invoke();
-        return ThrowOnShokoSave is { } failure ? throw failure : Task.FromResult(Shoko[videoId]);
-    }
+    private DateTimeOffset Now => clock.GetUtcNow();
 
     public int? FileAtPath(string shokoPath) => throw new NotSupportedException("a run matches through PathMatcher");
 }
