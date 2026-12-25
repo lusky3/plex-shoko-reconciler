@@ -57,16 +57,16 @@ public sealed class PositionQueueTests
         await AssertEmpty();
     }
 
-    // Plex needs that time after its latest webhook (T-2), and one that is held must stay so.
+    // Plex needs that time after its latest webhook (T-2). The earlier one is of a clock that was set back.
     [Theory]
     [InlineData(10, 30)]
     [InlineData(30, 10)]
-    public void AnItemKeepsTheLaterDueTime(int first, int second)
+    public void AnItemGetsTheDueTimeOfTheLast(int first, int second)
     {
         _queue.Add(Item("rk1", first));
         _queue.Add(Item("rk1", second));
 
-        Assert.Equal(Start.AddSeconds(30), _queue.NextDueAt);
+        Assert.Equal(Start.AddSeconds(second), _queue.NextDueAt);
     }
 
     // A player saves its position in Shoko every few seconds, which must not put the copy off (T-3).
@@ -218,6 +218,44 @@ public sealed class PositionQueueTests
     }
 
     [Fact]
+    public async Task AHeldRequestIsPutOffAndTheNextOneTaken()
+    {
+        _queue.Add(Item("held", -3));
+        _queue.Add(Item("first", -2));
+        _queue.Add(Item("second", -1));
+        _queue.Add(Item("not due", 60));
+        var until = Start.AddSeconds(30);
+        DateTimeOffset? Held(PositionRequest request, DateTimeOffset now)
+        {
+            Assert.Equal(Start, now);
+            return request.RatingKey == "held" ? until : null;
+        }
+
+        Assert.Equal("first", _queue.TakeDue(Held)?.RatingKey);
+        Assert.Equal("second", _queue.TakeDue(Held)?.RatingKey);
+        Assert.Null(_queue.TakeDue(Held));
+
+        Assert.Equal(until, _queue.NextDueAt);
+        var wait = _queue.WaitAsync(Ct);
+        Assert.False(wait.IsCompleted);
+        _time.Advance(TimeSpan.FromSeconds(30));
+        await wait.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.Equal(Item("held", 30), await Next());
+    }
+
+    [Fact]
+    public async Task WhatIsDueStaysUntilItIsTakenAndCanBeReplaced()
+    {
+        _queue.Add(Item("rk1", 0, Ann, 600_000));
+        await _queue.WaitAsync(Ct);
+
+        _queue.Add(Item("rk1", 0, Ann, 900_000));
+
+        Assert.Equal(900_000, (await Next()).PositionMs);
+        await AssertEmpty();
+    }
+
+    [Fact]
     public async Task CancellationEndsTheWaitAndLosesNothing()
     {
         _queue.Add(Item("rk1", 10));
@@ -231,5 +269,15 @@ public sealed class PositionQueueTests
         // A stopped consumer takes nothing, even what is due.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(_queue.NextAsync(stop.Token)));
         Assert.Equal("rk1", (await Next()).RatingKey);
+    }
+}
+
+internal static class PositionQueueExtensions
+{
+    /// <summary>Waits for the request that is due first and takes it, with none held.</summary>
+    public static async Task<PositionRequest> NextAsync(this PositionQueue queue, CancellationToken ct)
+    {
+        await queue.WaitAsync(ct);
+        return queue.TakeDue((_, _) => null)!;
     }
 }

@@ -1450,7 +1450,7 @@ public sealed class PositionLoopTests : IDisposable
 
         Save(1, 10);
         var next = Next();
-        Assert.Null(_queue.NextDueAt); // it was taken, and waits for its turn
+        Assert.Equal(Now, _queue.NextDueAt); // it stays there until the loop has the turn
         Assert.False(next.IsCompleted);
         Assert.Empty(_h.Positions.Calls);
 
@@ -1480,14 +1480,143 @@ public sealed class PositionLoopTests : IDisposable
         Assert.Equal([("rk1", Ms(15))], _h.Positions.PlexWrites);
 
         Save(1, 16);
-        await Next();
-
-        Assert.Single(_h.Positions.PlexWrites);
         Assert.Equal(began.AddMinutes(1), _queue.NextDueAt);
 
         await Next();
         Assert.Equal([("rk1", Ms(15)), ("rk1", Ms(16))], _h.Positions.PlexWrites);
         Assert.Null(_queue.NextDueAt);
+    }
+
+    /// <summary>Other work that has the run turn until the source is completed.</summary>
+    private (TaskCompletionSource Release, Task Run) HoldTheTurn()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return (release, _worker.RunExclusiveAsync(_ => release.Task, Ct));
+    }
+
+    // Plex may not have saved the stop yet when the run ends (T-2).
+    [Fact]
+    public async Task AStopBehindARunIsHandledInPlaceOfThePause()
+    {
+        Add(1);
+        var (release, run) = HoldTheTurn();
+        OwnerStops(1);
+        var next = Next();
+        Assert.Equal(Now.AddSeconds(10), _h.Clock.Now);
+        OwnerStops(1);
+
+        release.SetResult();
+        await run;
+        await next;
+
+        Assert.Empty(_h.Positions.Calls);
+        Assert.Equal(Now.AddSeconds(20), _queue.NextDueAt);
+        Change(1, item => item with { ViewOffsetMs = Ms(10) });
+        await Next();
+        Assert.Equal([(1, Ms(10))], _ownSaves);
+        Assert.Null(_queue.NextDueAt);
+    }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(0.5)] // counts as none, so nothing is copied
+    public async Task APairedUsersStopBehindARunReplacesThePause(double stop)
+    {
+        Add(1);
+        PairPartner();
+        var (release, run) = HoldTheTurn();
+        PartnerStops(10);
+        var next = Next();
+        PartnerStops(stop);
+
+        release.SetResult();
+        await run;
+        await next;
+
+        Assert.Equal(stop >= 1 ? [(1, Ms(stop))] : Array.Empty<(int, long)>(), _partnerSaves);
+        Assert.Null(_queue.NextDueAt);
+    }
+
+    [Theory]
+    [InlineData(null, 1, PositionQueue.MaxPending)]
+    [InlineData("rk1", null, PositionQueue.MaxPendingItems)]
+    public async Task AHeldRequestKeepsItsPlaceInAFullQueue(string? key, int? file, int places)
+    {
+        Add(1);
+        Save(1, 10);
+        await Next();
+        Assert.Single(_h.Positions.PlexWrites);
+        var now = _h.Clock.Now;
+        // As if it had been queued before the write.
+        _queue.Add(new PositionRequest(key, file, null, null, now, now));
+        var (release, run) = HoldTheTurn();
+        var next = Next();
+        for (var i = 0; i < places; i++)
+            _queue.Add(new PositionRequest(key is null ? null : $"other{i}", key is null ? 1000 + i : null, null, null, now, now.AddDays(1)));
+
+        release.SetResult();
+        await run;
+        await next;
+
+        Assert.Equal(Now.AddMinutes(1), _queue.NextDueAt);
+        await Next();
+        Assert.Equal(nameof(IPlexPositions.HasPlayOfAsync), _h.Positions.Calls[^1]);
+        Assert.DoesNotContain(_log.Entries, entry => entry.Message.Contains("not queued", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ARunThatWaitsGetsTheTurnBetweenTwoRequests()
+    {
+        Add(1);
+        Add(2);
+        var order = new List<string>();
+        _h.Positions.HasPlay = (key, _) =>
+        {
+            order.Add(key);
+            return true;
+        };
+        var (release, holder) = HoldTheTurn();
+        Save(1, 10);
+        Save(2, 10);
+        var requests = Both();
+        var run = _worker.RunExclusiveAsync(
+            _ =>
+            {
+                order.Add("run");
+                return Task.CompletedTask;
+            },
+            Ct);
+
+        release.SetResult();
+        await Task.WhenAll(holder, requests, run);
+
+        Assert.Equal(["rk1", "run", "rk2"], order);
+
+        async Task Both()
+        {
+            await Next();
+            await Next();
+        }
+    }
+
+    [Fact]
+    public async Task AStopEndsTheWaitForTheRunTurn()
+    {
+        Add(1);
+        var (release, run) = HoldTheTurn();
+        _loop.Enqueue(1);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var next = _loop.RunNextAsync(stop.Token);
+        Assert.False(next.IsCompleted);
+
+        await stop.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => next.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        Assert.Equal(Now, _queue.NextDueAt);
+        release.SetResult();
+        await run;
+        Assert.Empty(_h.Positions.Calls);
+        Assert.Empty(_log.Entries);
     }
 
     [Fact]
@@ -1542,25 +1671,6 @@ public sealed class PositionLoopTests : IDisposable
     }
 
     [Fact]
-    public async Task AFullQueueIsLoggedForARequestThatComesTooEarly()
-    {
-        Add(1);
-        _loop.Enqueue(1);
-        await Next();
-        _queue.Add(new PositionRequest(null, 1, null, null, _h.Clock.Now, _h.Clock.Now));
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var run = _worker.RunExclusiveAsync(_ => release.Task, Ct);
-        var next = Next();
-        FillQueue();
-
-        release.SetResult();
-        await run;
-        await next;
-
-        Assert.Equal([(LogLevel.Debug, Refused)], _log.Entries);
-    }
-
-    [Fact]
     public async Task WhatBecameOfARequestIsLogged()
     {
         Add(1);
@@ -1571,27 +1681,6 @@ public sealed class PositionLoopTests : IDisposable
 
         Assert.Equal(
             [(LogLevel.Debug, "Shoko file 1: position_shoko_newer, skipped (position_playing; Plex none, Shoko 0:10:00)")], _log.Entries);
-    }
-
-    [Fact]
-    public async Task AStopEndsTheWaitForTheRunTurn()
-    {
-        Add(1);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var run = _worker.RunExclusiveAsync(_ => release.Task, Ct);
-        var queue = new PositionQueue(new FakeTimeProvider(Now));
-        using var loop = Loop(_worker, queue);
-        loop.Enqueue(1);
-        await loop.StartAsync(Ct);
-        Assert.True(SpinWait.SpinUntil(() => queue.NextDueAt is null, TimeSpan.FromSeconds(30)));
-
-        await loop.StopAsync(Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
-
-        Assert.True(loop.ExecuteTask!.IsCompletedSuccessfully);
-        release.SetResult();
-        await run;
-        Assert.Empty(_h.Positions.Calls);
-        Assert.Empty(_log.Entries);
     }
 
     [Fact]
@@ -1634,6 +1723,26 @@ public sealed class PositionLoopTests : IDisposable
         await loop.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(30), Ct);
 
         Assert.Empty(_log.Entries);
+        Assert.Empty(_h.Positions.Calls);
+    }
+
+    // The request stays in the queue then, so a loop that went on would never rest.
+    [Fact]
+    public async Task AFailedWaitForShokosStartEndsTheLoop()
+    {
+        Add(1);
+        var system = new Mock<ISystemService>();
+        system.SetupGet(s => s.IsStarted).Returns(false);
+        system.Setup(s => s.WaitForStartupAsync()).Returns(Task.FromException(new InvalidOperationException("boom at /secret/path")));
+        using var worker = Worker(system.Object);
+        using var loop = Loop(worker, _queue);
+        loop.Enqueue(1);
+
+        await loop.StartAsync(Ct);
+        await loop.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.Equal(
+            [(LogLevel.Error, "Resume positions are no longer copied without a run (InvalidOperationException)")], _log.Entries);
         Assert.Empty(_h.Positions.Calls);
     }
 }

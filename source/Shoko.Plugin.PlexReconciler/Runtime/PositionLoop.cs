@@ -7,8 +7,8 @@ using Shoko.Plugin.PlexReconciler.Domain;
 namespace Shoko.Plugin.PlexReconciler.Runtime;
 
 /// <summary>
-/// Copies single positions soon after they changed (<c>specs/resume-position.md</c>, T-2 to T-4): takes the requests of
-/// <see cref="PositionQueue"/> one at a time and runs each with the worker's run turn, so that none overlaps a run.
+/// Copies single positions soon after they changed (<c>specs/resume-position.md</c>, T-2 to T-4): handles the requests
+/// of <see cref="PositionQueue"/> with the worker's run turn, so that none overlaps a run.
 /// </summary>
 public sealed class PositionLoop(
     PositionQueue queue, ReconcileWorker worker, PositionSync positions, TimeProvider time, ILogger<PositionLoop> logger)
@@ -38,7 +38,7 @@ public sealed class PositionLoop(
     public void Enqueue(int fileId)
     {
         var now = time.GetUtcNow();
-        Add(new PositionRequest(null, fileId, null, null, now, HeldUntil(_attempts, fileId, now) ?? now));
+        Add(new PositionRequest(null, fileId, null, null, now, now));
     }
 
     /// <summary>
@@ -50,15 +50,14 @@ public sealed class PositionLoop(
     public bool Enqueue(string ratingKey, SyncUser? user, long? positionMs)
     {
         var now = time.GetUtcNow();
-        if (user is not null)
-            return Add(new PositionRequest(ratingKey, null, user, positionMs, now, now));
-        var due = now + AfterWebhook;
-        return Add(new PositionRequest(
-            ratingKey, null, null, positionMs, now, HeldUntil(_plexWrites, ratingKey, now) is { } held && held > due ? held : due));
+        return Add(new PositionRequest(ratingKey, null, user, positionMs, now, user is null ? now + AfterWebhook : now));
     }
 
     private bool Add(PositionRequest request)
     {
+        // Asked here too, so that a player that saves every few seconds does not make the loop take the run turn each time.
+        if (HeldUntil(request, request.ArrivedAt) is { } held && held > request.DueAt)
+            request = request with { DueAt = held };
         var queued = queue.Add(request);
         if (!queued)
             logger.LogDebug("The resume position of {Item} was not queued: too many others wait", NameOf(request));
@@ -83,43 +82,41 @@ public sealed class PositionLoop(
         {
             // The worker has logged it, and nothing can run any more.
         }
-    }
-
-    /// <summary>Waits for the next request and runs it (test seam). A failure is logged and the request dropped.</summary>
-    internal async Task RunNextAsync(CancellationToken stop)
-    {
-        var request = await queue.NextAsync(stop).ConfigureAwait(false);
-        try
+        catch (Exception ex)
         {
-            await worker.RunExclusiveAsync(ct => HandleAsync(request, ct), stop).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not StartupFailedException && !PositionErrors.IsStop(ex, stop))
-        {
-            logger.LogWarning("The resume position of {Item} was not copied ({Error})", NameOf(request), PositionErrors.TextOf(ex));
+            // Not of a request: Shoko's own wait for its start threw. The host could stop with a loop that faults.
+            logger.LogError("Resume positions are no longer copied without a run ({Error})", PositionErrors.TextOf(ex));
         }
     }
 
     /// <summary>
-    /// Runs with the run turn. What the request has to wait for can have happened while it waited itself, so when its time
-    /// has not come yet it goes back into the queue. A paired user's request waits for nothing: it writes to Shoko only.
+    /// Waits until a request is due and handles one with the run turn (test seam). It is taken only then: while it waits
+    /// for the turn a newer one can replace it, or a write can hold it. One per turn, so that a waiting run gets in between.
     /// </summary>
+    internal async Task RunNextAsync(CancellationToken stop)
+    {
+        await queue.WaitAsync(stop).ConfigureAwait(false);
+        await worker.RunExclusiveAsync(
+            ct => queue.TakeDue(HeldUntil) is { } request ? HandleAsync(request, ct) : Task.CompletedTask, stop).ConfigureAwait(false);
+    }
+
+    /// <summary>A failure is logged and the request dropped.</summary>
     private async Task HandleAsync(PositionRequest request, CancellationToken stop)
     {
         var now = time.GetUtcNow();
-        var held = request.FileId is { } file ? HeldUntil(_attempts, file, now)
-            : request is { User: null, RatingKey: { } key } ? HeldUntil(_plexWrites, key, now)
-            : null;
-        if (held is { } due)
-        {
-            Add(request with { DueAt = due });
-            return;
-        }
         RemoveExpired(_attempts, now);
         RemoveExpired(_plexWrites, now);
         if (request.FileId is { } fileId)
             _attempts[fileId] = now;
-        if (await positions.SyncOneAsync(request, stop, WritingToPlex).ConfigureAwait(false) is { } outcome)
-            logger.LogDebug("{Item}: {Reason}, {Status} ({Detail})", NameOf(request), outcome.Action.Reason, outcome.Status.Value(), outcome.Detail);
+        try
+        {
+            if (await positions.SyncOneAsync(request, stop, WritingToPlex).ConfigureAwait(false) is { } outcome)
+                logger.LogDebug("{Item}: {Reason}, {Status} ({Detail})", NameOf(request), outcome.Action.Reason, outcome.Status.Value(), outcome.Detail);
+        }
+        catch (Exception ex) when (!PositionErrors.IsStop(ex, stop))
+        {
+            logger.LogWarning("The resume position of {Item} was not copied ({Error})", NameOf(request), PositionErrors.TextOf(ex));
+        }
     }
 
     /// <summary>The write counts for the file too, so that a save in Shoko does not make the next one come sooner.</summary>
@@ -131,6 +128,16 @@ public sealed class PositionLoop(
         foreach (var (key, _) in times.Where(entry => !Holds(entry.Value, now)))
             times.TryRemove(key, out _);
     }
+
+    /// <summary>
+    /// Until when the request is held; <c>null</c> when it is not. A paired user's never is: it writes to Shoko only.
+    /// </summary>
+    private DateTimeOffset? HeldUntil(PositionRequest request, DateTimeOffset now) => request switch
+    {
+        { FileId: { } file } => HeldUntil(_attempts, file, now),
+        { User: null, RatingKey: { } key } => HeldUntil(_plexWrites, key, now),
+        _ => null,
+    };
 
     /// <summary>Until when what began last for the key holds the next request back; <c>null</c> when it does not.</summary>
     private static DateTimeOffset? HeldUntil<TKey>(ConcurrentDictionary<TKey, DateTimeOffset> times, TKey key, DateTimeOffset now)

@@ -44,9 +44,9 @@ public sealed class PositionQueue(TimeProvider clock)
     /// <summary>
     /// Queues a request. It takes the place of a waiting one for the same item or file and account, whatever the times
     /// say, because the clock can be set back. For a file it gets the earlier due time of both, so that a player that saves
-    /// every few seconds can't put it off (T-3). For an item it gets the later one, because Plex needs time after its latest
-    /// webhook and a held request must stay held (T-2). False when <see cref="MaxPending"/> others already wait, or
-    /// <see cref="MaxPendingItems"/> for a new item: nothing was queued.
+    /// every few seconds can't put it off (T-3). For an item its own counts, because Plex needs time after its latest
+    /// webhook (T-2). False when <see cref="MaxPending"/> others already wait, or <see cref="MaxPendingItems"/> for a new
+    /// item: nothing was queued.
     /// </summary>
     public bool Add(PositionRequest request)
     {
@@ -57,8 +57,8 @@ public sealed class PositionQueue(TimeProvider clock)
                 && p.User?.PlexAccountId == request.User?.PlexAccountId);
             if (i >= 0)
             {
-                DateTimeOffset[] due = [_pending[i].DueAt, request.DueAt];
-                _pending[i] = request with { DueAt = request.FileId is null ? due.Max() : due.Min() };
+                var waiting = _pending[i].DueAt;
+                _pending[i] = request.FileId is not null && waiting < request.DueAt ? request with { DueAt = waiting } : request;
             }
             else if (_pending.Count < MaxPending
                 && (request.RatingKey is null || _pending.Count(p => p.RatingKey is not null) < MaxPendingItems))
@@ -75,8 +75,8 @@ public sealed class PositionQueue(TimeProvider clock)
         }
     }
 
-    /// <summary>Waits for the request that is due first, and removes it.</summary>
-    public async Task<PositionRequest> NextAsync(CancellationToken ct)
+    /// <summary>Waits until a request is due. It stays in the queue, so that a newer one can still take its place.</summary>
+    public async Task WaitAsync(CancellationToken ct)
     {
         while (true)
         {
@@ -89,10 +89,7 @@ public sealed class PositionQueue(TimeProvider clock)
                 {
                     wait = first.DueAt - clock.GetUtcNow();
                     if (wait <= TimeSpan.Zero)
-                    {
-                        _pending.Remove(first);
-                        return first;
-                    }
+                        return;
                     // A delay counts whole milliseconds, so what is left below one would be no delay and the loop would spin.
                     wait = TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds));
                 }
@@ -103,6 +100,30 @@ public sealed class PositionQueue(TimeProvider clock)
             await Task.WhenAny(added, Task.Delay(wait, clock, stop.Token)).ConfigureAwait(false);
             // The delay's timer must not outlive the wait.
             await stop.CancelAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Removes the first request that is due and not held; <c>null</c> when there is none. A held one keeps its place in
+    /// the queue and gets a new due time.
+    /// </summary>
+    /// <param name="heldUntil">Until when a request is held at the given time, which is later than that; <c>null</c> when it is not.</param>
+    public PositionRequest? TakeDue(Func<PositionRequest, DateTimeOffset, DateTimeOffset?> heldUntil)
+    {
+        ArgumentNullException.ThrowIfNull(heldUntil);
+        lock (_gate)
+        {
+            var now = clock.GetUtcNow();
+            foreach (var request in _pending.Where(p => p.DueAt <= now).OrderBy(p => p.DueAt).ToList())
+            {
+                if (heldUntil(request, now) is not { } until)
+                {
+                    _pending.Remove(request);
+                    return request;
+                }
+                _pending[_pending.IndexOf(request)] = request with { DueAt = until };
+            }
+            return null;
         }
     }
 }
