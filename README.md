@@ -174,7 +174,7 @@ Other rows are copies. The detail shows both positions. A copy that was only pla
 - `position_not_saved`: Plex accepted the write but still showed the old position. After two writes in a row that Plex didn't save, the run writes no more positions to Plex.
 - `position_plex_unknown`: Plex didn't say what was playing, or stopped answering. A single failed read shows its error instead.
 
-A later run tries these copies again.
+A later run tries these copies again. A `position_in_credits` row comes back in every full apply run until you play the item on or finish it.
 
 ## Other Plex users
 
