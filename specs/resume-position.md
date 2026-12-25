@@ -74,7 +74,9 @@ server is listed under "To check on a live server".
 - **I-4** Positions under 60 seconds count as none. Two positions less than 5 seconds apart count as the same.
 - **I-5** A position at or past Plex's played threshold is not copied, in either direction. The threshold is read from
   the server. When it can't be read, 90% counts towards Shoko, and nothing is written to Plex in that run. Shoko's own
-  threshold is a server setting that plugins can't read, and A-3 keeps it from being applied.
+  threshold is a server setting that plugins can't read, and A-3 keeps it from being applied. By default Plex also counts
+  an item as played from its first credits marker, if that comes earlier. So a position at or past the first credits
+  marker is never written to Plex, whatever the server's setting is, and is listed as `position_in_credits`.
 - **I-6** Not for a film of a movie library that is not confirmed (`specs/movie-libraries.md`). A dry run lists it, as
   it does for watch dates.
 
@@ -108,7 +110,8 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
   from what is stored is the one that changed, and the table applies as usual. Anything else that is stored removes the
   mark. If one side has gone back to none by the second reading and the other still has its position, W-1 applies and
   both are stored. Any other change found there waits for the next run.
-- **W-4** What is stored belongs to one Plex server. After a change of server it is ignored.
+- **W-4** What is stored belongs to one Plex server and one Shoko user. After a change of either it is ignored. A run
+  finds out once who the owner's Shoko user is and reads and writes positions for that user only.
 - **W-5** When one side wins but its position is not copied, whatever the reason (I-5, A-1, A-2, the write cap or a failed
   write), the position the other side had when that was decided, not one read later, is stored for that side, and the winner stays as it was stored (none, if
   nothing was). So the copy is tried again, and the other side's old position never counts as a new one, even when the
@@ -121,7 +124,12 @@ back:
 - a side ends within 5 seconds of the position stored for it, so it looks unchanged (I-4);
 - a side moves and goes back to none between two looks, or both sides move between two looks and one goes back to none;
 - a conflict is seen but can't be stored, because the run is stopped, the Plex server changes, a side can't be read
-  again or moved again at that moment, and one side goes back to none before the next run.
+  again or moved again at that moment, and one side goes back to none before the next run;
+- the clocks of the Plex and the Shoko machine differ by more than 2 minutes, so W-2 compares wrong times;
+- the Plex address in the settings is written differently, which counts as another server (W-4), and one side had gone
+  back to none before that.
+
+A file that a second Plex item uses in a library that could not be read is not recognised as shared (I-1) in that run.
 
 ### Paired users (B)
 
@@ -175,7 +183,7 @@ back:
 - **U-3** Positions have their own ledger table with one row per item, which also holds the time and result of the last copy. They are not added to the list of writes, which
   would grow with every pause. An older version ignores the table.
 - **U-4** Status shows the latest copies and open conflicts, including those of the light path. A conflict is no longer open
-  once a full apply run finds the item watched or played, left out by I-1 or I-3, or gone from Plex. An item that is only
+  once a full apply run finds the item watched or played, left out by I-1 or I-3, or gone from the selected libraries. An item that is only
   held back in that run, or whose library could not be read, keeps it. It also says when paired users exist but no webhook token is set, because their positions then don't sync.
 
 ### Documentation (D)
@@ -203,3 +211,5 @@ Before release:
 4. The pause and stop webhooks carry `viewOffset` and the account id, also for a paired user, and the history of one
    item can be asked for with `metadataItemID`.
 5. A position goes from Plex to Shoko and back without a further write in the next run.
+6. An item with credits markers gives them with `includeMarkers=1`, as `Marker` entries of type `credits` with
+   `startTimeOffset` in milliseconds.
