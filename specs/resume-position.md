@@ -103,8 +103,10 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
     Shoko's position if the plugin saw it. "Last updated" can be too late, which is safe. It is too early only when
     a position is saved with an older date of its own, as an import can do, and then only a change the plugin saw can
     tell.
-  - Shoko is newer only when the plugin itself saw the position change, through Shoko's save event, and that was later
-    than Plex's `lastViewedAt`. "Last updated" is not enough, because a new subtitle choice moves it too.
+  - Shoko is newer only when the plugin itself saw the position change, through Shoko's save event, and both that and
+    Shoko's "last updated" are later than Plex's `lastViewedAt`. "Last updated" alone is not enough, because a new
+    subtitle choice moves it too. The change the plugin saw is not enough either, because an import can save an old
+    position now, with its own old date.
   - The difference must be at least 2 minutes. A missing time means a conflict.
 - **W-3** What is stored changes after a successful write, when both sides agree, for W-1, for W-5 and for a conflict.
   For a conflict both sides are read again and decided on again, and if it is still a conflict, both positions are
@@ -175,8 +177,10 @@ A file that a second Plex item uses in a library that could not be read is not r
   one Shoko file, needs no MyList, publishes no report, and can only copy a position. It never writes a watch date or
   marks anything played. It never overlaps a run: requests wait, and for one item and user the newest replaces an older one.
 - **T-5** To find the Plex item of a Shoko file, the light path uses the item list of the latest read of the libraries.
-  When a file isn't in it, the libraries are listed again, at most once an hour.
-- **T-6** The write cap counts per run. The light path writes at most one position per request.
+  When a file isn't in it, or the Plex server, the selected libraries or the path map have changed since, the libraries
+  are listed again, at most once an hour. Until then nothing is copied for the item.
+- **T-6** The write cap counts per run. The light path writes at most one position per request, and none when "Max
+  writes per run" is 0.
 
 ### Settings, pages and storage (U)
 
