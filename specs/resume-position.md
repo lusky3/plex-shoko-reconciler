@@ -1,8 +1,7 @@
 # Resume position
 
-Status: approved on 2026-12-23. Full runs copy positions; the paired users (B) and the webhook and Shoko event
-triggers (T-2 to T-6) are not implemented yet. Changed on 2026-12-24 while
-planning, also approved: I-1, I-2, I-6, W-1, B-3, A-6, T-2 and T-4. Target: `0.1.0-rc.10`.
+Status: approved on 2026-12-23 and implemented. The live checks 4 to 6 at the end are still open. Changed on 2026-12-24
+while planning, also approved: I-1, I-2, I-6, W-1, B-3, A-6, T-2 and T-4. Target: `0.1.0-rc.10`.
 
 ## Intent
 
@@ -171,7 +170,8 @@ and by the light path until the libraries are listed again.
 - **T-1** Every full run copies the owner's positions and lists them in its report. When the MyList can't be read the run
   ends before that, as today.
 - **T-2** The webhook accepts `media.pause` and `media.stop` while the feature is on. One from the owner is handled 10
-  seconds later, because Plex can send a webhook before it has saved what the webhook is about.
+  seconds later, because Plex can send a webhook before it has saved what the webhook is about. A newer pause or stop of
+  the same item starts the 10 seconds again.
 - **T-3** A position saved in Shoko by something else is copied too, at most once per minute per file. The plugin's own
   saves don't count.
 - **T-4** T-2 and T-3 don't start a run. They use a light path that reads only the one Plex item with its history and the
@@ -190,7 +190,8 @@ and by the light path until the libraries are listed again.
 - **U-2** Report rows use rule `R5`, with the old and the new position. Run and Reported pages show them as times.
 - **U-3** Positions have their own ledger table with one row per item, which also holds the time and result of the last copy. They are not added to the list of writes, which
   would grow with every pause. An older version ignores the table.
-- **U-4** Status shows the latest copies and open conflicts, including those of the light path. A conflict is no longer open
+- **U-4** Status shows the latest copies and open conflicts, including those of the light path. The copies for paired
+  users come from memory, the last 10 since the start, because nothing is stored for them (B-1). A conflict is no longer open
   once a full apply run finds the item watched or played, left out by I-1 or I-3, or gone from the selected libraries. An item that is only
   held back in that run, or whose library could not be read, keeps it. It also says when paired users exist but no webhook token is set, because their positions then don't sync.
 
