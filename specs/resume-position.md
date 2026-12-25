@@ -72,6 +72,8 @@ server is listed under "To check on a live server".
 - **I-3** Not when Shoko's position carries its own duration. The plugin looks for that property at run time, so it
   keeps working on Shoko 6.0.0.
 - **I-4** Positions under 60 seconds count as none. Two positions less than 5 seconds apart count as the same.
+  A position that Plex sends and that can't be read is unknown, not none: the item is left out until it can be read, and
+  an open conflict of it stays open.
 - **I-5** A position at or past Plex's played threshold is not copied, in either direction. The threshold is read from
   the server. When it can't be read, 90% counts towards Shoko, and nothing is written to Plex in that run. Shoko's own
   threshold is a server setting that plugins can't read, and A-3 keeps it from being applied. By default Plex also counts
