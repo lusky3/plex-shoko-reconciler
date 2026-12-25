@@ -158,7 +158,7 @@ What is copied:
 
 - Items in the libraries you selected that neither side counts as watched and that have no play in Plex's history. For a paired user, their own Shoko user and their own history count.
 - Positions of 60 seconds or more, and below Plex's played threshold. Two positions less than 5 seconds apart count as the same.
-- Items with exactly one Shoko file that no other Plex item uses. A file with two episodes is left out, for example.
+- Items with exactly one Shoko file that no other Plex item uses. If Plex shows a file as two episodes, for example, both are left out: each has its own position in Plex, and Shoko has only one for the file. A file that Plex shows as one episode is copied, also when AniDB counts it as several.
 - A position that a player saved in Shoko with a duration of its own is left alone, because it belongs to another timeline.
 - To Plex, only a position before the first credits marker, because Plex can count an item as played from there on.
 
