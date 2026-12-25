@@ -19,18 +19,8 @@ public sealed class PositionLookup(IPlexClient plex, IPlexPositions items, IShok
     /// <summary>When this class last began to list the libraries, whatever came of it.</summary>
     private DateTimeOffset? _listedAt;
 
-    /// <summary>
-    /// Keeps a listing in place of an older one, but not an incomplete one in place of a complete one made with the same
-    /// settings: it can't say that an item of a library it leaves out shares a file.
-    /// </summary>
-    /// <returns>Whether it is kept.</returns>
-    public bool Keep(PlexListing listing)
-    {
-        if (!listing.Complete && _latest is { Complete: true } && _latest.Source == listing.Source)
-            return false;
-        _latest = listing;
-        return true;
-    }
+    /// <summary>Keeps the listing of a run in place of an older one.</summary>
+    public void Keep(PlexListing listing) => _latest = listing;
 
     /// <summary>
     /// The item that uses the file, as Plex has it now, and the file with its path; <c>null</c> when there is no such
@@ -82,8 +72,8 @@ public sealed class PositionLookup(IPlexClient plex, IPlexPositions items, IShok
         [.. file.AbsolutePaths.SelectMany(listing.Index.ItemsAt).DistinctBy(item => item.RatingKey, StringComparer.Ordinal)];
 
     /// <summary>
-    /// Lists the selected libraries without their history; <c>null</c> when that was tried within the last hour, when
-    /// what was read is not kept, or when the settings change meanwhile, because the client then reads from the new server.
+    /// Lists the selected libraries without their history; <c>null</c> when that was tried within the last hour, or
+    /// when the settings change meanwhile, because the client then reads from the new server.
     /// </summary>
     private async Task<PlexListing?> ListAsync(ListingSource source, Func<bool> changed, CancellationToken stop)
     {
@@ -94,24 +84,19 @@ public sealed class PositionLookup(IPlexClient plex, IPlexPositions items, IShok
         _listedAt = now;
         var sections = await plex.GetSectionsAsync(stop).ConfigureAwait(false);
         var found = new List<PlexItem>();
-        var complete = true;
         foreach (var id in source.Sections)
         {
             if (changed())
                 return null;
             // A library that is gone or of another type is left out, as in a run.
             if (sections.FirstOrDefault(section => section.Key == id) is not { } library || !PlexSectionTypes.CanBeSynced(library.Type))
-            {
-                complete = false;
                 continue;
-            }
             found.AddRange(library.Type == PlexSectionTypes.Movie
                 ? await plex.ListFilmsAsync(id, stop).ConfigureAwait(false)
                 : await plex.ListEpisodesAsync(id, stop).ConfigureAwait(false));
         }
         if (changed())
             return null;
-        var listing = new PlexListing(source, found, complete);
-        return Keep(listing) ? listing : null;
+        return _latest = new PlexListing(source, found);
     }
 }

@@ -497,7 +497,7 @@ public sealed class PositionLoopTests : IDisposable
     private static readonly PlexSection[] OnlyLibrary4 = [new(4, "Shows", PlexSectionTypes.Show)];
 
     [Fact]
-    public async Task ARunsIncompleteListingIsUsedWhenThereIsNoOther()
+    public async Task ARunsIncompleteListingIsUsed()
     {
         Add(1);
         Add(2);
@@ -512,47 +512,26 @@ public sealed class PositionLoopTests : IDisposable
         Assert.Equal([("rk1", Ms(10))], _h.Positions.PlexWrites);
     }
 
+    // Else an item scanned anew would not be found again for as long as a selected library is missing.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AnIncompleteListingDoesNotReplaceACompleteOne(bool ofARun)
+    public async Task AnItemScannedAnewIsFoundWhileALibraryIsMissing(bool aRunListsAgain)
     {
         Add(1);
         Add(2);
         InLibrary5(2);
         await _h.Run();
         _h.Plex.Sections = OnlyLibrary4;
-        if (ofARun)
+        Change(1, item => item with { RatingKey = "rk9" });
+        if (aRunListsAgain)
             await _h.Run();
-        else
-        {
-            _h.AddFile(3, 1003, 53, "/shoko/a/not-in-plex.mkv");
-            _loop.Enqueue(3);
-            await Next();
-        }
-
-        Save(2, 10);
-        await Next();
-
-        Assert.Equal(2, _listings);
-        Assert.Equal([("rk2", Ms(10))], _h.Positions.PlexWrites);
-    }
-
-    // The item of the unread library may share the file, which only the complete listing knows.
-    [Fact]
-    public async Task ASharedFileIsNotTakenForASingleOneByAnIncompleteListing()
-    {
-        Add(1);
-        _h.AddItem("rk2", "/plex/a/e1.mkv");
-        InLibrary5(2);
-        await _h.Run();
-        _h.Plex.Sections = OnlyLibrary4;
 
         Save(1, 10);
         await Next();
 
         Assert.Equal(2, _listings);
-        AssertNothingCopied();
+        Assert.Equal([("rk9", Ms(10))], _h.Positions.PlexWrites);
     }
 
     [Theory]

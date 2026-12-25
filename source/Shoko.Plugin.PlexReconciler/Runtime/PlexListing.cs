@@ -18,14 +18,8 @@ public sealed record ListingSource(string Server, EquatableArray<int> Sections, 
 }
 
 /// <summary>Every item of the selected Plex libraries that could be read, by the file it uses.</summary>
-/// <param name="complete">
-/// Whether every selected library was read, so that an item not among <paramref name="items"/> is gone from the selected
-/// libraries.
-/// </param>
-public sealed class PlexListing(ListingSource source, IEnumerable<PlexItem> items, bool complete = false)
+public sealed class PlexListing(ListingSource source, IEnumerable<PlexItem> items)
 {
-    public bool Complete { get; } = complete;
-
     public ListingSource Source { get; } = source;
 
     public PlexFileIndex Index { get; } = new(items, source.PathMap);

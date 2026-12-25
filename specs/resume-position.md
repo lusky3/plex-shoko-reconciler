@@ -133,7 +133,8 @@ back:
 - the Plex address in the settings is written differently, which counts as another server (W-4), and one side had gone
   back to none before that.
 
-A file that a second Plex item uses in a library that could not be read is not recognised as shared (I-1) in that run.
+A file that a second Plex item uses in a library that could not be read is not recognised as shared (I-1) in that run,
+and by the light path until the libraries are listed again.
 
 ### Paired users (B)
 

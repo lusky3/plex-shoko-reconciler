@@ -185,12 +185,13 @@ public sealed class ReconcileRunner(
             .SelectMany(a => a.RatingKey is { } key ? a.SourceRatingKeys.Append(key) : a.SourceRatingKeys)
             .ToHashSet(StringComparer.Ordinal),
         plan.Matcher,
-        // The other library note, of a movie library that is not confirmed, is about one that was read.
-        new PlexListing(source, plan.Reading.Items, plan.Reading.Notes.All(note => note.Reason == Reasons.LibraryNotConfirmed)),
+        new PlexListing(source, plan.Reading.Items),
         apply,
         budget,
         plexServerChanged,
-        plan.Hold.Holds);
+        plan.Hold.Holds,
+        // The other library note, of a movie library that is not confirmed, is about one that was read.
+        EveryLibraryRead: plan.Reading.Notes.All(note => note.Reason == Reasons.LibraryNotConfirmed));
 
     /// <summary>
     /// Why this run writes no watch date of the Plex owner to Shoko, or null when it may: an unreadable applied watch

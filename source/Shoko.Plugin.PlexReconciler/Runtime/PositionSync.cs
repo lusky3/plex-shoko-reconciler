@@ -19,6 +19,10 @@ namespace Shoko.Plugin.PlexReconciler.Runtime;
 /// For one item: whether other settings changed so that it must not be written any more. A run goes on with those it
 /// started with.
 /// </param>
+/// <param name="EveryLibraryRead">
+/// Whether every selected library was read, so that an item not among <paramref name="Items"/> is gone from
+/// the selected libraries.
+/// </param>
 public sealed record PositionRun(
     IReadOnlyList<PlexItem> Items,
     IReadOnlySet<string> Played,
@@ -29,7 +33,8 @@ public sealed record PositionRun(
     int Budget,
     Func<bool> PlexServerChanged,
     Func<ReconcileAction, bool> Unconfirmed,
-    Func<bool>? WriteForbidden = null);
+    Func<bool>? WriteForbidden = null,
+    bool EveryLibraryRead = false);
 
 /// <summary>
 /// Copies the owner's resume positions between Plex and Shoko (<c>specs/resume-position.md</c>).
@@ -244,7 +249,7 @@ public sealed class PositionSync(
             var read = _run.Items.Select(item => item.RatingKey).ToHashSet(StringComparer.Ordinal);
             foreach (var row in conflicts)
             {
-                if (!open.Contains((row.RatingKey, row.FileId)) && (_run.Listing.Complete || read.Contains(row.RatingKey)))
+                if (!open.Contains((row.RatingKey, row.FileId)) && (_run.EveryLibraryRead || read.Contains(row.RatingKey)))
                     _memory.Close(row);
             }
         }
