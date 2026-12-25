@@ -94,13 +94,15 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
   come back, and a later change on either side is again "only one changed". When the other side changed
   in the same time, W-2 decides: if the side without a position is the newer one, both are stored and nothing is copied.
 - **W-2** "Certainly newer" needs a time that can be trusted:
-  - Plex is newer when its `lastViewedAt` is later than Shoko's "last updated". That time can be too late but never too
-    early, so this is safe.
+  - Plex is newer when its `lastViewedAt` is later than Shoko's "last updated", and also later than the change of
+    Shoko's position if the plugin saw it. "Last updated" can be too late, which is safe. It is too early only when
+    another tool saves a position with an older date of its own, and then only a change the plugin saw can tell.
   - Shoko is newer only when the plugin itself saw the position change, through Shoko's save event, and that was later
     than Plex's `lastViewedAt`. "Last updated" is not enough, because a new subtitle choice moves it too.
   - The difference must be at least 2 minutes. A missing time means a conflict.
-- **W-3** What is stored changes after a successful write, when both sides agree, and for W-1. A conflict stays until
-  someone plays the item again on either side, which gives a clear time.
+- **W-3** What is stored changes after a write, when both sides agree, for W-1 and for a conflict. For a conflict both
+  positions are read again and stored with a mark. It stays a conflict until someone plays the item again on either
+  side: the side that then differs from what is stored is the one that changed, and the table applies as usual.
 - **W-4** What is stored belongs to one Plex server. After a change of server it is ignored.
 
 ### Paired users (B)
@@ -125,8 +127,10 @@ For each Plex item and Shoko file the plugin stores the last position it saw on 
 - **A-4** Positions are written after all watch dates and marks, and share "Max writes per run" with them.
 - **A-5** A dry run lists what it would copy and stores nothing.
 - **A-6** After a write to Plex the item is read again, at most twice, after 1 and after 4 more seconds. If Plex does not
-  show the new position, the write counts as failed with `position_not_saved` and nothing is stored. Otherwise the next
-  run would take Plex's old position for a new one and copy it over Shoko's. After two such failures in a row, a run
+  show the new position, the write counts as failed with `position_not_saved`. After any failed write to Plex, the
+  position Plex had before it is stored for Plex, and Shoko's side stays as it was stored (none, if nothing was). The
+  next run then tries again. Otherwise it could take Plex's old position for a new one and copy it over Shoko's,
+  because even a write that changes no position can move `lastViewedAt`. After two such failures in a row, a run
   writes no further position to Plex.
 
 ### Triggers (T)
