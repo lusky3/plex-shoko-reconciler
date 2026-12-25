@@ -35,15 +35,15 @@ Add the plugin's repository to Shoko, then install from there:
 3. Open Settings > Plugin Management > Browse, find "Plex AniDB Reconciler" and press "Install". Shoko shows the release notes first; confirm there.
 4. When the plugin is listed under Installed with a "Restart required" badge, restart Shoko. Plugins register their services when the server starts.
 
-Shoko shows a release candidate by its number: `v0.1.0-rc.9` is `0.1.0-dev.9` or `0.1.0.9`.
+Shoko shows a release candidate by its number: `v0.1.0-rc.10` is `0.1.0-dev.10` or `0.1.0.10`.
 
 ### Updating to a newer release candidate
 
-If you ticked a movie library in an earlier version, read [Movie libraries](#movie-libraries) when you update.
+If you come from rc.8 or older and ticked a movie library there, read [Movie libraries](#movie-libraries) when you update.
 
 Install the new version from Browse as above and restart Shoko. All releases so far are release candidates, which Shoko files under its Dev channel. A stable Shoko server doesn't list those under "Check For Updates" and doesn't install them by itself. On Shoko 6.0.1 you can change that for all plugins with the environment variable `SHOKO_PLUGIN_UPDATE_CHANNEL=Dev`.
 
-Update Shoko to 6.0.1 before you go from rc.7 or older to rc.8 or newer. Those candidates were all plain `0.1.0`, and Shoko 6.0.0 takes that for a newer version than `0.1.0.9`: it goes on loading the old one, and Browse lists the new one only under "Show older versions". If you stay on 6.0.0, uninstall the old version first, with "Remove plugin configuration" unticked, then install `0.1.0-dev.9` from "Show older versions". Uninstalling leaves the ledger and the reports in place.
+Update Shoko to 6.0.1 before you go from rc.7 or older to rc.8 or newer. Those candidates were all plain `0.1.0`, and Shoko 6.0.0 takes that for a newer version than `0.1.0.10`: it goes on loading the old one, and Browse lists the new one only under "Show older versions". If you stay on 6.0.0, uninstall the old version first, with "Remove plugin configuration" unticked, then install `0.1.0-dev.10` from "Show older versions". Uninstalling leaves the ledger and the reports in place.
 
 ### By hand
 
@@ -91,15 +91,15 @@ Movie libraries are synced like TV libraries, under the same [rules](#rules), fo
 
 Movie libraries have not been tried on a live Plex and Shoko server yet. The open checks are listed in [the specification](specs/movie-libraries.md#to-check-on-a-live-server).
 
-### A movie library you ticked before this version
+### A movie library you ticked in rc.8 or older
 
-Earlier versions read nothing from a movie library. So that years of plays are not written before you have seen them, the plugin writes nothing for such a library until you save the library picker again:
+rc.8 and older read nothing from a movie library. So that years of plays are not written before you have seen them, the plugin writes nothing for such a library until you save the library picker again:
 
 1. Do a dry run from the Status page.
 2. Read it on the Runs page. Rows with status `dry_run` are what would be written.
 3. On the Status page, follow "Choose libraries" and press "Save libraries".
 
-The Status page says that a movie library is not confirmed only after a run of the new version. Don't take a Status page without that note to mean there is nothing to confirm.
+The Status page says that a movie library is not confirmed only after a run of rc.9 or newer. Don't take a Status page without that note to mean there is nothing to confirm.
 
 Until you save, an apply run lists what it would write for these films as `skipped` with `library_not_confirmed`. An episode in a TV library also waits, with the same `library_not_confirmed`, in two cases: the movie library holds the same file, or the same person played a film of the same AniDB episode earlier and that play is still waiting. Written first, the later date would make the film's play impossible to write. If the waiting file holds more than one AniDB episode, later plays of its other episodes wait too. An earlier play is written right away. What waits is written after you save.
 
@@ -158,11 +158,11 @@ What is copied:
 
 - Items in the libraries you selected that neither side counts as watched and that have no play in Plex's history. For a paired user, their own Shoko user and their own history count.
 - Positions of 60 seconds or more, and below Plex's played threshold. Two positions less than 5 seconds apart count as the same.
-- Items with exactly one Shoko file that no other Plex item uses. A file with two episodes is left out, for example.
+- Items with exactly one Shoko file that no other Plex item uses. If Plex shows a file as two episodes, for example, both are left out: each has its own position in Plex, and Shoko has only one for the file. A file that Plex shows as one episode is copied, also when AniDB counts it as several.
 - A position that a player saved in Shoko with a duration of its own is left alone, because it belongs to another timeline.
 - To Plex, only a position before the first credits marker, because Plex can count an item as played from there on.
 
-Nothing is written for a film of a movie library that is [not confirmed](#a-movie-library-you-ticked-before-this-version), or to a Plex item while it is being played. Copying a position does not mark anything watched, change a watch date or send anything to AniDB.
+Nothing is written for a film of a movie library that is [not confirmed](#a-movie-library-you-ticked-in-rc8-or-older), or to a Plex item while it is being played. Copying a position does not mark anything watched, change a watch date or send anything to AniDB.
 
 ### Paired users
 
@@ -330,7 +330,7 @@ In the `reason` column of a reported row:
 - `library_unavailable`: Plex no longer lists a selected library, so the run left it out. Open "Choose libraries" and save. That also confirms the movie libraries that are ticked, so read [Movie libraries](#movie-libraries) first.
 - `library_unsupported`: a selected library is neither a TV nor a movie library, so the run left it out. Untick it under "Choose libraries" and save. That also confirms the movie libraries that are ticked, so read [Movie libraries](#movie-libraries) first.
 - `library_without_match`: a movie library has films and Shoko knows none of their paths. If it holds anime, check the path map.
-- `library_not_confirmed`: a movie library was ticked before this version, or the Plex URL has changed since you saved the libraries. Nothing is written for it yet. See [Movie libraries](#movie-libraries).
+- `library_not_confirmed`: a movie library was ticked in rc.8 or older, or the Plex URL has changed since you saved the libraries. Nothing is written for it yet. See [Movie libraries](#movie-libraries).
 - `fallback_match`: the file was only found by its folder name and file name, which could be another show's file of the same name. Add a path map entry so the full path matches.
 - `ambiguous_path`: more than one Shoko file fits the path. Fix the path map or remove the duplicate.
 - `unrecognised`: Shoko has no AniDB file id for the file and it isn't linked by hand.
