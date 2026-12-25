@@ -14,6 +14,25 @@
   "is_meta": false,
   "releases": [
     {
+      "version": "0.1.0.10",
+      "tag": "v0.1.0-rc.10",
+      "released_at": "2026-12-25T14:23:50.6827843Z",
+      "channel": "Dev",
+      "release_notes": "Tenth release candidate. It can carry the position of a half-watched episode or film between Plex and Shoko.\n\nThis is off by default, and nothing changes until you turn on \u0022Sync resume positions\u0022 in the plugin\u0027s settings.\n\n**To look before anything is written:**\n\n1. Set \u0022Max writes per run\u0022 to 0. This holds back all other writes of the plugin too.\n2. Turn on \u0022Sync resume positions\u0022.\n3. Do a dry run from the Status page and read it on the Runs page.\n4. When it looks right, set \u0022Max writes per run\u0022 back to what it was.\n\nWhat is new:\n\n- **Your own positions, both ways.** A full apply run compares Plex and Shoko and copies the newer position. If the plugin can\u0027t tell which one is right, it writes nothing and lists a \u0060position_conflict\u0060.\n- **Soon after you stop.** A position that a player saves in Shoko is also copied without a run. With a Plex webhook (Plex Pass), so is a pause or stop in Plex, after about 10 seconds.\n- **Paired users, from Plex to Shoko only.** Their pause or stop is copied to their Shoko user. This needs the Plex webhook, and a dry run can\u0027t show these copies. The Status page lists the last 10.\n- **Watched state is left alone.** Copying a position marks nothing as watched, changes no watch date and sends nothing to AniDB.\n\nKnown limits:\n\n- Outside full runs, an item\u0027s position is written to Plex at most once a minute.\n- An item that is new in Plex, or was scanned again, can take up to an hour before its position is copied without a run. A full run copies yours sooner. A paired user has to pause or stop again.\n- If Plex shows one file as several episodes, their positions are not copied: each has its own position in Plex, and Shoko has only one for the file. Their watched state is synced as before.\n\nComing from rc.8 or older with a movie library ticked, follow \u0022Movie libraries\u0022 in the README: films wait until you save the libraries again. Coming from rc.7 or older, update Shoko to 6.0.1 first. If you go back to rc.9, positions are no longer copied, and what was already written stays.\n\nThe changes have been tested with automated tests only, not on a live server. Two things would help most: whether a position arrives in Plex and stays there, and whether a paired user\u0027s pause reaches the right Shoko user. Please report anything odd.",
+      "is_meta": false,
+      "dependencies": [],
+      "archives": [
+        {
+          "runtime": "any",
+          "abstraction": "6.0.0",
+          "url": "https://github.com/lusky3/plex-shoko-reconciler/releases/download/v0.1.0-rc.10/PlexAniDBReconciler-v0.1.0-rc.10-any.zip",
+          "checksum": "sha256:45095711fcf4aedcc7de32c67a7399998830c112d9e9bbe7d70c06b9d88945ea",
+          "packed_size": 403005,
+          "unpacked_size": 1084925
+        }
+      ]
+    },
+    {
       "version": "0.1.0.9",
       "tag": "v0.1.0-rc.9",
       "released_at": "2026-12-24T11:03:32.9975835Z",
