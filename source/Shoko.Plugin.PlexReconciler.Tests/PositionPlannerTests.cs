@@ -9,25 +9,25 @@ public sealed class PositionPlannerTests
     private static readonly DateTimeOffset T = new(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
 
     /// <summary>Which side the three times make certainly newer.</summary>
-    public enum Newer { Plex, Shoko, Both, Neither }
+    public enum Newer { Plex, Shoko, ShokoOverStaleUpdate, Neither }
 
     private static DateTimeOffset? At(int? seconds) => seconds is { } s ? T.AddSeconds(s) : null;
 
     private static PositionVerdict Decide(
         int plex, int shoko, (int Plex, int Shoko)? stored,
-        int? viewed = null, int? updated = null, int? changed = null, int? threshold = 90) =>
+        int? viewed = null, int? updated = null, int? changed = null, int? threshold = 90, bool inConflict = false) =>
         PositionPlanner.Decide(
             new PlexSide(plex * 1000L, Duration, At(viewed)),
             new ShokoSide(shoko * 1000L, At(updated), At(changed)),
-            stored is { } last ? new StoredPosition(last.Plex * 1000L, last.Shoko * 1000L) : null,
+            stored is { } last ? new StoredPosition(last.Plex * 1000L, last.Shoko * 1000L, inConflict) : null,
             threshold);
 
     private static (int? Viewed, int? Updated, int? Changed) Times(Newer newer) => newer switch
     {
         Newer.Plex => (120, 0, null),
         Newer.Shoko => (0, 180, 120),
-        // Shoko's data is older than the view, the change the plugin saw is later than it
-        Newer.Both => (120, 0, 240),
+        // "last updated" is older than the view, the change the plugin saw is later than it
+        Newer.ShokoOverStaleUpdate => (120, 0, 240),
         _ => (60, 0, null),
     };
 
@@ -57,15 +57,15 @@ public sealed class PositionPlannerTests
     [Theory]
     [InlineData(600, 480, Newer.Plex, PositionVerdict.ToShoko)]
     [InlineData(600, 480, Newer.Shoko, PositionVerdict.ToPlex)]
-    [InlineData(600, 480, Newer.Both, PositionVerdict.Conflict)]
+    [InlineData(600, 480, Newer.ShokoOverStaleUpdate, PositionVerdict.ToPlex)]
     [InlineData(600, 480, Newer.Neither, PositionVerdict.Conflict)]
     [InlineData(0, 480, Newer.Plex, PositionVerdict.Store)] // W-1: the side without a position is the newer one
     [InlineData(0, 480, Newer.Shoko, PositionVerdict.ToPlex)]
-    [InlineData(0, 480, Newer.Both, PositionVerdict.Conflict)]
+    [InlineData(0, 480, Newer.ShokoOverStaleUpdate, PositionVerdict.ToPlex)]
     [InlineData(0, 480, Newer.Neither, PositionVerdict.Conflict)]
     [InlineData(600, 0, Newer.Plex, PositionVerdict.ToShoko)]
     [InlineData(600, 0, Newer.Shoko, PositionVerdict.Store)] // W-1
-    [InlineData(600, 0, Newer.Both, PositionVerdict.Conflict)]
+    [InlineData(600, 0, Newer.ShokoOverStaleUpdate, PositionVerdict.Store)]
     [InlineData(600, 0, Newer.Neither, PositionVerdict.Conflict)]
     public void When_both_changed_only_a_certainly_newer_side_wins(int plex, int shoko, Newer newer, PositionVerdict expected)
     {
@@ -77,7 +77,7 @@ public sealed class PositionPlannerTests
     [Theory]
     [InlineData(Newer.Plex, PositionVerdict.ToShoko)]
     [InlineData(Newer.Shoko, PositionVerdict.ToPlex)]
-    [InlineData(Newer.Both, PositionVerdict.Conflict)]
+    [InlineData(Newer.ShokoOverStaleUpdate, PositionVerdict.ToPlex)]
     [InlineData(Newer.Neither, PositionVerdict.Conflict)]
     public void Nothing_stored_and_two_positions_count_as_both_changed(Newer newer, PositionVerdict expected)
     {
@@ -95,9 +95,34 @@ public sealed class PositionPlannerTests
     [InlineData(null, 0, null, PositionVerdict.Conflict)]
     [InlineData(null, 0, 3600, PositionVerdict.Conflict)]
     [InlineData(3600, null, null, PositionVerdict.Conflict)]
+    [InlineData(120, 0, 121, PositionVerdict.Conflict)] // the change was seen 1 s after the view
+    [InlineData(120, 0, 239, PositionVerdict.Conflict)] // and 1:59 after it
+    [InlineData(120, 0, 1, PositionVerdict.Conflict)] // 1:59 before the view
+    [InlineData(120, 0, 0, PositionVerdict.ToShoko)] // 2:00 before it
     public void W2_a_side_is_newer_by_two_minutes_of_a_time_that_can_be_trusted(
         int? viewed, int? updated, int? changed, PositionVerdict expected) =>
         Assert.Equal(expected, Decide(600, 480, (300, 300), viewed, updated, changed));
+
+    [Theory]
+    [InlineData(600, 480, 600, 480, Newer.Plex, PositionVerdict.Conflict)] // neither side moved, whatever the times say
+    [InlineData(604, 484, 600, 480, Newer.Neither, PositionVerdict.Conflict)]
+    [InlineData(0, 480, 0, 480, Newer.Shoko, PositionVerdict.Conflict)]
+    [InlineData(0, 480, 600, 480, Newer.Shoko, PositionVerdict.Store)] // Plex went back to none
+    [InlineData(600, 0, 600, 480, Newer.Plex, PositionVerdict.Store)] // Shoko went back to none
+    [InlineData(300, 480, 600, 480, Newer.Shoko, PositionVerdict.ToShoko)] // only Plex moved, so no time is asked
+    [InlineData(600, 840, 600, 480, Newer.Plex, PositionVerdict.ToPlex)] // only Shoko moved
+    [InlineData(480, 480, 600, 480, Newer.Neither, PositionVerdict.Store)] // Plex moved to Shoko's position
+    [InlineData(604, 604, 600, 608, Newer.Neither, PositionVerdict.Store)] // the same now, neither moved by 5 s
+    [InlineData(300, 840, 600, 480, Newer.Plex, PositionVerdict.ToShoko)] // both moved: W-2
+    [InlineData(300, 840, 600, 480, Newer.Shoko, PositionVerdict.ToPlex)]
+    [InlineData(300, 840, 600, 480, Newer.Neither, PositionVerdict.Conflict)]
+    public void W3_a_conflict_stays_until_a_side_differs_from_what_is_stored(
+        int plex, int shoko, int storedPlex, int storedShoko, Newer newer, PositionVerdict expected)
+    {
+        var (viewed, updated, changed) = Times(newer);
+
+        Assert.Equal(expected, Decide(plex, shoko, (storedPlex, storedShoko), viewed, updated, changed, inConflict: true));
+    }
 
     [Fact]
     public void AfterTheLastWriteWasOursAndTheLedgerIsLostNothingOlderWins()

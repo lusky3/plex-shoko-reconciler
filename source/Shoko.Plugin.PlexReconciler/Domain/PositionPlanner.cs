@@ -9,7 +9,8 @@ public sealed record PlexSide(long PositionMs, long DurationMs, DateTimeOffset? 
 public sealed record ShokoSide(long PositionMs, DateTimeOffset? LastUpdatedAt, DateTimeOffset? PositionChangedAt);
 
 /// <summary>The position last seen on each side.</summary>
-public sealed record StoredPosition(long PlexMs, long ShokoMs);
+/// <param name="InConflict">Stored for a conflict, which stays until a side differs from these values (W-3).</param>
+public sealed record StoredPosition(long PlexMs, long ShokoMs, bool InConflict = false);
 
 public enum PositionVerdict
 {
@@ -54,19 +55,25 @@ public static class PositionPlanner
         var plexChanged = !Same(plexMs, lastPlexMs);
         var shokoChanged = !Same(shokoMs, lastShokoMs);
 
+        var inConflict = stored is { InConflict: true };
+
+        // Sides that agree end a conflict, so its mark has to be cleared even when neither moved far enough to count.
         if (Same(plexMs, shokoMs))
-            return plexChanged || shokoChanged ? PositionVerdict.Store : PositionVerdict.Nothing;
+            return inConflict || plexChanged || shokoChanged ? PositionVerdict.Store : PositionVerdict.Nothing;
         if (!plexChanged && !shokoChanged)
-            return PositionVerdict.Nothing;
+            return inConflict ? PositionVerdict.Conflict : PositionVerdict.Nothing;
 
         var fromPlex = plexChanged;
         if (plexChanged && shokoChanged)
         {
-            // A missing time makes its side not newer. Plex's view time is never older than the view, so a later one
-            // is enough. Shoko's "last updated" does not show that the position moved, so only a seen change counts.
-            var plexNewer = plex.LastViewedAt - shoko.LastUpdatedAt >= CertainlyNewer;
+            // A missing time makes its side not newer. Shoko's "last updated" can be later than the position's change,
+            // which only makes Plex lose more often. Another tool can save a position with an older date of its own, so
+            // Plex also has to be later than a change the plugin saw. For Shoko only such a change counts: "last
+            // updated" moves without one.
+            var plexNewer = plex.LastViewedAt - shoko.LastUpdatedAt >= CertainlyNewer
+                && (shoko.PositionChangedAt is null || plex.LastViewedAt - shoko.PositionChangedAt >= CertainlyNewer);
             var shokoNewer = shoko.PositionChangedAt - plex.LastViewedAt >= CertainlyNewer;
-            if (plexNewer == shokoNewer)
+            if (!plexNewer && !shokoNewer)
                 return PositionVerdict.Conflict;
             fromPlex = plexNewer;
         }
