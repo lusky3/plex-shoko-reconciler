@@ -7,7 +7,7 @@ using Shoko.Plugin.PlexReconciler.Domain;
 namespace Shoko.Plugin.PlexReconciler.Runtime;
 
 /// <summary>
-/// Copies single positions soon after they changed (<c>specs/resume-position.md</c>, T-3 and T-4): takes the requests of
+/// Copies single positions soon after they changed (<c>specs/resume-position.md</c>, T-2 to T-4): takes the requests of
 /// <see cref="PositionQueue"/> one at a time and runs each with the worker's run turn, so that none overlaps a run.
 /// </summary>
 public sealed class PositionLoop(
@@ -16,6 +16,11 @@ public sealed class PositionLoop(
 {
     /// <summary>How long after an attempt for a file the next one may begin.</summary>
     internal static readonly TimeSpan BetweenAttempts = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// How long the owner's request waits after Plex's webhook: Plex can send one before it has saved the position.
+    /// </summary>
+    internal static readonly TimeSpan AfterWebhook = TimeSpan.FromSeconds(10);
 
     /// <summary>When the last attempt for each file began. Those that hold nothing back any more are removed.</summary>
     private readonly ConcurrentDictionary<int, DateTimeOffset> _attempts = new();
@@ -27,10 +32,24 @@ public sealed class PositionLoop(
         Add(new PositionRequest(null, fileId, null, null, now, HeldUntil(fileId, now) ?? now));
     }
 
-    private void Add(PositionRequest request)
+    /// <summary>
+    /// Queues the position of an item that Plex sent a webhook about. False when too many others wait: nothing was
+    /// queued. Safe to call from any thread.
+    /// </summary>
+    /// <param name="user">The paired user who stopped there, or null for the owner.</param>
+    /// <param name="positionMs">Where a paired user stopped. The owner's position is read from Plex instead.</param>
+    public bool Enqueue(string ratingKey, SyncUser? user, long? positionMs)
     {
-        if (!queue.Add(request))
+        var now = time.GetUtcNow();
+        return Add(new PositionRequest(ratingKey, null, user, positionMs, now, user is null ? now + AfterWebhook : now));
+    }
+
+    private bool Add(PositionRequest request)
+    {
+        var queued = queue.Add(request);
+        if (!queued)
             logger.LogDebug("The resume position of {Item} was not queued: too many others wait", NameOf(request));
+        return queued;
     }
 
     private static string NameOf(PositionRequest request) =>

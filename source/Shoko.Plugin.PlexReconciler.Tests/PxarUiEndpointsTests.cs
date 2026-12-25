@@ -158,6 +158,9 @@ public sealed class PxarUiEndpointsTests : IAsyncDisposable
                 services.AddSingleton<IShokoUserReader>(_h.Shoko);
                 services.AddSingleton<PlexLinkService>();
                 services.AddSingleton(_worker);
+                services.AddSingleton(_h.PositionSync);
+                services.AddSingleton<PositionQueue>();
+                services.AddSingleton<PositionLoop>();
                 services.AddSingleton(_ledger);
                 services.AddSingleton(_reports);
                 services.AddSingleton<ReportReader>();

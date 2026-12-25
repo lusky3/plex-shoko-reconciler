@@ -179,7 +179,8 @@ public sealed class ShokoSnapshotReader(
     /// <summary>The path of each place Shoko has the video at.</summary>
     internal static EquatableArray<string> PathsOf(IVideo video) => new(video.Files.Select(TryGetPath).OfType<string>());
 
-    private static string? TryGetPath(IVideoFile file)
+    /// <summary>The path of one place; <c>null</c> when it has none.</summary>
+    internal static string? TryGetPath(IVideoFile file)
     {
         try
         {

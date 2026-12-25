@@ -10,7 +10,7 @@ public sealed record PositionRequest(
 
 /// <summary>
 /// The position requests that wait for their time, for one consumer. A newer request for the same item or file and Plex
-/// account takes the place of a waiting one. Held in memory only: after a restart a full run is the safety net. Safe to
+/// account takes the place of an older one. Held in memory only: after a restart a full run is the safety net. Safe to
 /// use from any thread.
 /// </summary>
 public sealed class PositionQueue(TimeProvider clock)
@@ -37,8 +37,10 @@ public sealed class PositionQueue(TimeProvider clock)
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
-    /// Queues a request. One that replaces a waiting one keeps the earlier due time, so that a stream of requests for
-    /// one item can't put it off. False when <see cref="MaxPending"/> others already wait: nothing was queued.
+    /// Queues a request. Of two for the same item or file and account the one that arrived later stays, whichever was added
+    /// last: a request that goes back into the queue is older than one that came meanwhile. It gets the earlier due time
+    /// of both, so that a stream of requests for one item can't put it off. False when <see cref="MaxPending"/> others
+    /// already wait: nothing was queued.
     /// </summary>
     public bool Add(PositionRequest request)
     {
@@ -48,7 +50,11 @@ public sealed class PositionQueue(TimeProvider clock)
             var i = _pending.FindIndex(p => p.RatingKey == request.RatingKey && p.FileId == request.FileId
                 && p.User?.PlexAccountId == request.User?.PlexAccountId);
             if (i >= 0)
-                _pending[i] = _pending[i].DueAt < request.DueAt ? request with { DueAt = _pending[i].DueAt } : request;
+            {
+                var waiting = _pending[i];
+                var newer = request.ArrivedAt >= waiting.ArrivedAt ? request : waiting;
+                _pending[i] = newer with { DueAt = waiting.DueAt < request.DueAt ? waiting.DueAt : request.DueAt };
+            }
             else if (_pending.Count < MaxPending)
                 _pending.Add(request);
             else

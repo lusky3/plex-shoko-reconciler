@@ -170,7 +170,11 @@ public static class PxarEndpoints
     // ---- Plex Pass webhook ---------------------------------------------------------------------------------
 
     private static async Task<IResult> WebhookAsync(
-        HttpContext ctx, IReconcileSettings settings, ReconcileWorker worker, [FromServices] ILoggerFactory loggers)
+        HttpContext ctx,
+        IReconcileSettings settings,
+        ReconcileWorker worker,
+        [FromServices] PositionLoop positions,
+        [FromServices] ILoggerFactory loggers)
     {
         if (Load(() => settings.Current, loggers) is not { } config)
             return SettingsUnavailable();
@@ -183,7 +187,7 @@ public static class PxarEndpoints
             return error;
         if (Load(() => settings.Rules, loggers) is not { } rules)
             return SettingsUnavailable();
-        switch (ParseWebhookPayload(payload!))
+        switch (ParseWebhookPayload(payload!, config.SyncResumePositions))
         {
             case WebhookEvent.Invalid invalid:
                 return BadRequest(invalid.Code, invalid.Message);
@@ -200,6 +204,18 @@ public static class PxarEndpoints
                     : Results.Json(
                         new { queued = outcome == EnqueueOutcome.Queued, coalesced = outcome == EnqueueOutcome.Coalesced },
                         statusCode: StatusCodes.Status202Accepted);
+            case WebhookEvent.Position when ReconcileWorker.MissingSettings(config, rules).Count > 0:
+                return Ignored("not_configured");
+            case WebhookEvent.Position position when !InConfiguredSections(rules, position.Section):
+                return Ignored("other_library");
+            case WebhookEvent.Position position:
+                var user = PairOf(rules, position.AccountId)?.ToUser();
+                // The owner's position is read from Plex later. A paired user's is known only here.
+                if (user is not null && position.ViewOffsetMs is null)
+                    return Ignored("no_position");
+                return positions.Enqueue(position.RatingKey, user, user is null ? null : position.ViewOffsetMs)
+                    ? Results.Json(new { queued = true }, statusCode: StatusCodes.Status202Accepted)
+                    : QueueFull(ctx);
             default:
                 return Ignored("not_a_scrobble");
         }
@@ -260,15 +276,22 @@ public static class PxarEndpoints
         /// <summary>Not a payload Plex sends.</summary>
         internal sealed record Invalid(string Code, string Message) : WebhookEvent;
 
-        /// <summary>A Plex event other than <c>media.scrobble</c>: accepted and ignored.</summary>
+        /// <summary>Any other Plex event, also a pause or stop while positions are not synced: accepted and ignored.</summary>
         internal sealed record Other : WebhookEvent;
 
         /// <param name="Section">The library section id as a plain decimal id; <c>null</c> when absent or not one.</param>
         /// <param name="AccountId">The payload's <c>Account.id</c>; <c>null</c> when absent or not a plain decimal id.</param>
         internal sealed record Scrobble(string RatingKey, string? Section, long? AccountId) : WebhookEvent;
+
+        /// <summary><c>media.pause</c> or <c>media.stop</c>.</summary>
+        /// <param name="Section">As for a scrobble.</param>
+        /// <param name="AccountId">As for a scrobble.</param>
+        /// <param name="ViewOffsetMs">Where it was paused or stopped; <c>null</c> when absent or not a position.</param>
+        internal sealed record Position(string RatingKey, string? Section, long? AccountId, long? ViewOffsetMs) : WebhookEvent;
     }
 
-    internal static WebhookEvent ParseWebhookPayload(string payload)
+    /// <param name="syncPositions">Whether a pause or stop is of interest.</param>
+    internal static WebhookEvent ParseWebhookPayload(string payload, bool syncPositions)
     {
         try
         {
@@ -277,13 +300,17 @@ public static class PxarEndpoints
             if (root.ValueKind != JsonValueKind.Object)
                 return new WebhookEvent.Invalid("payload_invalid", "payload must be an object");
             var ev = root.TryGetProperty("event", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-            if (ev != "media.scrobble")
+            var stopped = syncPositions && ev is "media.pause" or "media.stop";
+            if (ev != "media.scrobble" && !stopped)
                 return new WebhookEvent.Other();
             if (!root.TryGetProperty("Metadata", out var meta) || meta.ValueKind != JsonValueKind.Object)
                 return new WebhookEvent.Invalid("metadata_missing", "Metadata is missing");
-            return ScalarKey(meta, "ratingKey") is { } ratingKey
-                ? new WebhookEvent.Scrobble(ratingKey, ScalarKey(meta, "librarySectionID"), WebhookAccountId(root))
-                : new WebhookEvent.Invalid("rating_key_missing", "Metadata.ratingKey is missing");
+            if (ScalarKey(meta, "ratingKey") is not { } ratingKey)
+                return new WebhookEvent.Invalid("rating_key_missing", "Metadata.ratingKey is missing");
+            var section = ScalarKey(meta, "librarySectionID");
+            return stopped
+                ? new WebhookEvent.Position(ratingKey, section, WebhookAccountId(root), WebhookViewOffset(meta))
+                : new WebhookEvent.Scrobble(ratingKey, section, WebhookAccountId(root));
         }
         catch (Exception ex) when (IsBadJson(ex))
         {
@@ -298,7 +325,7 @@ public static class PxarEndpoints
         {
             return root.TryGetProperty("Account", out var account) && account.ValueKind == JsonValueKind.Object
                 && account.TryGetProperty("id", out var id)
-                    ? AccountId(ScalarText(id))
+                    ? PlainNumber(ScalarText(id))
                     : null;
         }
         catch (InvalidOperationException) // text that is not valid; see IsBadJson
@@ -307,7 +334,25 @@ public static class PxarEndpoints
         }
     }
 
-    /// <summary>Only a scrobble that names one of the selected libraries counts.</summary>
+    /// <summary>
+    /// The <c>viewOffset</c>; <c>null</c> when it is missing, not a plain number of milliseconds or longer than any video,
+    /// the limit <see cref="PlexClient"/> has too.
+    /// </summary>
+    private static long? WebhookViewOffset(JsonElement meta)
+    {
+        try
+        {
+            return meta.TryGetProperty("viewOffset", out var offset) && PlainNumber(ScalarText(offset)) is { } ms and <= int.MaxValue
+                ? ms
+                : null;
+        }
+        catch (InvalidOperationException) // text that is not valid; see IsBadJson
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Only an event that names one of the selected libraries counts.</summary>
     private static bool InConfiguredSections(ReconcileRules rules, string? section) =>
         section is not null
         && int.TryParse(section, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
@@ -475,7 +520,7 @@ public static class PxarEndpoints
         {
             if (string.IsNullOrWhiteSpace(raw))
                 return null;
-            if (AccountId(raw) is not { } id || (Id is { } other && other != id))
+            if (PlainNumber(raw) is not { } id || (Id is { } other && other != id))
                 return InvalidAccountId();
             Id = id;
             return null;
@@ -651,19 +696,20 @@ public static class PxarEndpoints
         }
     }
 
-    /// <summary>A Plex account id written as a plain decimal id, else <c>null</c>.</summary>
-    private static long? AccountId(string? value) =>
+    /// <summary>A number written in plain decimal digits, such as a Plex account id, else <c>null</c>.</summary>
+    private static long? PlainNumber(string? value) =>
         long.TryParse(Normalize(value), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : null;
 
     /// <summary>
     /// <paramref name="id"/> when a pair names it, else <c>null</c>, which is the owner. Only a paired id may reach
     /// <see cref="TriggerRequest.PlexAccountId"/>: the worker keeps a schedule for every account it is asked about.
     /// </summary>
-    private static long? MappedAccount(ReconcileRules rules, long? id) =>
+    private static long? MappedAccount(ReconcileRules rules, long? id) => PairOf(rules, id)?.PlexAccountId;
+
+    /// <summary>The pair that names the account, else <c>null</c>.</summary>
+    private static UserMapping? PairOf(ReconcileRules rules, long? id) =>
         // A file edited by hand can hold no list at all, or null entries.
-        id is { } asked && rules.UserMappings?.Exists(pair => pair is not null && pair.PlexAccountId == asked) == true
-            ? asked
-            : null;
+        id is { } asked ? rules.UserMappings?.Find(pair => pair is not null && pair.PlexAccountId == asked) : null;
 
     private static string? ScalarKey(JsonElement obj, string name) =>
         obj.TryGetProperty(name, out var v) ? Normalize(ScalarText(v)) : null;

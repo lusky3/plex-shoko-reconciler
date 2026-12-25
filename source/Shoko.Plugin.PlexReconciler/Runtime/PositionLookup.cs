@@ -23,17 +23,25 @@ public sealed class PositionLookup(IPlexClient plex, IPlexPositions items, IShok
     public void Keep(PlexListing listing) => _latest = listing;
 
     /// <summary>
-    /// The item that uses the file, as Plex has it now, and the file with its path; <c>null</c> when there is no such
-    /// pair or a run would leave it alone too.
+    /// The item and the file of the request, which names one of them, with the item as Plex has it now and the file's
+    /// path; <c>null</c> when there is no such pair or a run would leave it alone too.
     /// </summary>
     /// <param name="source">What the settings say now. A listing made with anything else is not used.</param>
     /// <param name="changed">Whether the settings have changed since <paramref name="source"/> was read.</param>
     /// <exception cref="PlexException">Plex could not be read.</exception>
     /// <exception cref="ShokoException">Shoko could not be read.</exception>
     internal async Task<(PlexItem Item, ShokoVideoEntry File, string Path)?> FindAsync(
-        int fileId, ListingSource source, ReconcileRules rules, Func<bool> changed, CancellationToken stop)
+        PositionRequest request, ListingSource source, ReconcileRules rules, Func<bool> changed, CancellationToken stop)
     {
-        if (shoko.GetFile(fileId) is not { AbsolutePaths.Count: > 0 } file)
+        PlexItem? named = null;
+        if (request.RatingKey is { } key)
+        {
+            named = await items.GetItemAsync(key, stop).ConfigureAwait(false);
+            // Asked here too, so that such an item does not make the libraries be listed.
+            if (named is null || !IsSynced(named, source, rules))
+                return null;
+        }
+        if ((request.FileId ?? FileAt(named, source)) is not { } fileId || shoko.GetFile(fileId) is not { AbsolutePaths.Count: > 0 } file)
             return null;
         var listing = _latest?.Source == source ? _latest : null;
         for (var listedAgain = false; ; listedAgain = true)
@@ -44,6 +52,8 @@ public sealed class PositionLookup(IPlexClient plex, IPlexPositions items, IShok
                 return null;
             if (listing is not null
                 && listedItems is [var listed]
+                && (named is null || named.RatingKey == listed.RatingKey)
+                // Read again when it was named, because listing the libraries can take minutes.
                 && await items.GetItemAsync(listed.RatingKey, stop).ConfigureAwait(false) is { } item
                 // Else the listing is older than the item, and can't say who shares a path the item has got since.
                 && item.Paths == listed.Paths)
@@ -61,7 +71,7 @@ public sealed class PositionLookup(IPlexClient plex, IPlexPositions items, IShok
     private (PlexItem Item, ShokoVideoEntry File, string Path)? Pair(
         PlexItem item, ShokoVideoEntry file, PlexListing listing, ListingSource source, ReconcileRules rules)
     {
-        if (!source.Sections.Contains(item.Section) || (item.IsFilm && !rules.Confirms(item.Section, source.Server)))
+        if (!IsSynced(item, source, rules))
             return null;
         var matcher = new PathMatcher([file], source.PathMap);
         return PositionCandidates.FileOf(item, Lookup, listing.Index) is var (_, path) ? (item, file, path) : null;
@@ -70,6 +80,18 @@ public sealed class PositionLookup(IPlexClient plex, IPlexPositions items, IShok
         PathLookup Lookup(string plexPath) =>
             matcher.Lookup(plexPath) is Match { Path: { } at } match && shoko.FileAtPath(at) == file.VideoId ? match : new NoMatch();
     }
+
+    private static bool IsSynced(PlexItem item, ListingSource source, ReconcileRules rules) =>
+        source.Sections.Contains(item.Section) && (!item.IsFilm || rules.Confirms(item.Section, source.Server));
+
+    /// <summary>
+    /// The Shoko file at the first path of the item; <c>null</c> when there is none. The other paths must be the same
+    /// file's (I-1), which <see cref="Pair"/> checks.
+    /// </summary>
+    private int? FileAt(PlexItem? item, ListingSource source) =>
+        item is { Paths.Count: > 0 }
+            ? shoko.FileAtPath(new PathMatcher([], source.PathMap).Rewrite(PathMatcher.Normalize(item.Paths[0])))
+            : null;
 
     /// <summary>The items at any path of the file, each once.</summary>
     private static List<PlexItem> ItemsOf(ShokoVideoEntry file, PlexListing listing) =>

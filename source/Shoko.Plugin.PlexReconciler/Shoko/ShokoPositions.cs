@@ -105,7 +105,11 @@ public sealed class ShokoPositions(
 
     public int? FileAtPath(string shokoPath) => Guard("looking up the file", () =>
     {
-        var ids = videos.GetVideoFilesByAbsolutePath(shokoPath).Select(file => file.VideoID).Distinct().ToList();
+        // Shoko's own search wants the path exactly as Shoko writes it, and this one can come from Plex.
+        var path = PathMatcher.Normalize(shokoPath);
+        var ids = videos.GetAllVideoFiles()
+            .Where(file => ShokoSnapshotReader.TryGetPath(file) is { } at && PathMatcher.Normalize(at) == path)
+            .Select(file => file.VideoID).Distinct().ToList();
         return ids.Count == 1 ? ids[0] : (int?)null;
     });
 

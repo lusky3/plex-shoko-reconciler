@@ -564,6 +564,7 @@ internal sealed class RunnerHarness : IDisposable
         PositionSync = new PositionSync(
             Positions,
             _shokoPositions,
+            Shoko,
             PositionStore,
             new PositionLookup(Plex, Positions, _shokoPositions, Clock),
             Seen,

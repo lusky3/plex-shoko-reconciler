@@ -91,8 +91,7 @@ public static class PositionPlanner
         // The other side's old position does not come back (W-1).
         if (winnerMs == 0)
             return PositionVerdict.Store;
-        // Without a duration the percentage is unknown, and it counts as reached.
-        if (plex.DurationMs <= 0 || (Int128)winnerMs * 100 >= (Int128)plex.DurationMs * (thresholdPercent ?? FallbackThreshold))
+        if (IsPastThreshold(winnerMs, plex.DurationMs, thresholdPercent))
             return fromPlex ? PositionVerdict.PlexPastThreshold : PositionVerdict.ShokoPastThreshold;
         if (fromPlex)
             return PositionVerdict.ToShoko;
@@ -102,6 +101,14 @@ public static class PositionPlanner
 
     /// <summary>Whether two positions count as the same. One that counts as none is the same only as another such.</summary>
     public static bool Same(long a, long b) => Math.Abs(OrNone(a) - OrNone(b)) < SameWithinMs;
+
+    /// <summary>
+    /// Whether Plex would count an item stopped there as played (I-5). Without a duration the percentage is unknown, and it
+    /// counts as reached.
+    /// </summary>
+    /// <param name="thresholdPercent">The server's played threshold, or null when it can't be read.</param>
+    public static bool IsPastThreshold(long positionMs, long durationMs, int? thresholdPercent) =>
+        durationMs <= 0 || (Int128)positionMs * 100 >= (Int128)durationMs * (thresholdPercent ?? FallbackThreshold);
 
     /// <summary>The position, or 0 when it counts as none.</summary>
     public static long OrNone(long positionMs) => positionMs < NoneBelowMs ? 0 : positionMs;

@@ -80,7 +80,10 @@ public interface IShokoPositions
     /// <summary>The file's id and paths; the other fields are left empty. <c>null</c> when Shoko does not have it.</summary>
     ShokoVideoEntry? GetFile(int videoId);
 
-    /// <summary>The id of the video at this path; <c>null</c> when there is none or more than one.</summary>
+    /// <summary>
+    /// The id of the video at this path, compared as <see cref="PathMatcher"/> does; <c>null</c> when there is none or
+    /// more than one.
+    /// </summary>
     int? FileAtPath(string shokoPath);
 }
 

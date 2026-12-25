@@ -332,7 +332,7 @@ public sealed class ShokoPositionTests
         var owner = _positions.ForOwner();
         _users.Setup(u => u.GetUsers()).Throws(failure);
         _users.Setup(u => u.GetUserByID(It.IsAny<int>())).Throws(failure);
-        _videos.Setup(v => v.GetVideoFilesByAbsolutePath("/a.mkv")).Throws(failure);
+        _videos.Setup(v => v.GetAllVideoFiles()).Throws(failure);
         _videos.Setup(v => v.GetVideoByID(8)).Throws(failure);
 
         ShokoException[] all =
@@ -394,13 +394,30 @@ public sealed class ShokoPositionTests
     [InlineData(new int[0], null)]
     public void TwoVideosAtOnePathGiveNoFile(int[] videoIds, int? expected)
     {
-        _videos.Setup(v => v.GetVideoFilesByAbsolutePath("/a.mkv")).Returns(videoIds.Select(id =>
-        {
-            var file = new Mock<IVideoFile>();
-            file.SetupGet(f => f.VideoID).Returns(id);
-            return file.Object;
-        }).ToList());
+        _videos.Setup(v => v.GetAllVideoFiles()).Returns([.. videoIds.Select(id => Place(id, "/a.mkv")), Place(9, "/b.mkv")]);
 
         Assert.Equal(expected, _positions.FileAtPath("/a.mkv"));
+    }
+
+    private static IVideoFile Place(int videoId, string path)
+    {
+        var file = new Mock<IVideoFile>();
+        file.SetupGet(f => f.VideoID).Returns(videoId);
+        file.SetupGet(f => f.Path).Returns(path);
+        return file.Object;
+    }
+
+    // The path is one that Plex named, so it is compared as a run does.
+    [Theory]
+    [InlineData("C:\\anime\\e1.mkv", "C:/anime/e1.mkv")]
+    [InlineData("/anime/Cafe\u0301.mkv", "/anime/Caf\u00e9.mkv")]
+    public void AFileIsFoundHoweverItsPathIsWritten(string shoko, string asked)
+    {
+        // Shoko throws for a place whose managed folder is gone.
+        var orphan = new Mock<IVideoFile>();
+        orphan.SetupGet(p => p.Path).Throws(new NullReferenceException());
+        _videos.Setup(v => v.GetAllVideoFiles()).Returns([orphan.Object, Place(7, shoko)]);
+
+        Assert.Equal(7, _positions.FileAtPath(asked));
     }
 }

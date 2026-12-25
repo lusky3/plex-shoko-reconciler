@@ -11,6 +11,7 @@ using Shoko.Abstractions.User.Services;
 using Shoko.Abstractions.User.Update;
 using Shoko.Abstractions.Video;
 using Shoko.Abstractions.Video.Services;
+using Shoko.Plugin.PlexReconciler.Config;
 using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
@@ -21,8 +22,8 @@ using static Shoko.Plugin.PlexReconciler.Tests.RunnerHarness;
 namespace Shoko.Plugin.PlexReconciler.Tests;
 
 /// <summary>
-/// A position saved in Shoko on its way to a copy without a run (specs/resume-position.md, T-3 to T-6): the plugin's
-/// event handler, the queue, the loop and the real position sync. Every item is 24 minutes long.
+/// A position on its way to a copy without a run (specs/resume-position.md, T-2 to T-6 and B): from the plugin's event
+/// handler or a webhook's request through the queue, the loop and the real position sync. Every item is 24 minutes long.
 /// </summary>
 public sealed class PositionLoopTests : IDisposable
 {
@@ -52,6 +53,10 @@ public sealed class PositionLoopTests : IDisposable
     private readonly RunnerHarness _h;
     private readonly Dictionary<int, Data> _data = [];
     private readonly List<(int FileId, long Ms)> _ownSaves = [];
+
+    /// <summary>What Shoko has for user 2, whom <see cref="PairPartner"/> pairs, and the plugin's saves for that user.</summary>
+    private readonly Dictionary<int, Data> _partnerData = [];
+    private readonly List<(int FileId, long Ms)> _partnerSaves = [];
     private readonly CapturingLogger<PositionLoop> _log = new();
     private readonly ShokoPositions _shoko;
     private readonly PositionQueue _queue;
@@ -98,8 +103,8 @@ public sealed class PositionLoopTests : IDisposable
     {
         var videos = new Mock<IVideoService>();
         videos.Setup(v => v.GetVideoByID(It.IsAny<int>())).Returns((int id) => _h.Shoko.Files.GetValueOrDefault(id) is { } file ? Video(file) : null);
-        videos.Setup(v => v.GetVideoFilesByAbsolutePath(It.IsAny<string>())).Returns((string path) =>
-            [.. _h.Shoko.Files.Values.Where(file => file.AbsolutePaths.Contains(path)).Select(file => Place(file.VideoId, path))]);
+        videos.Setup(v => v.GetAllVideoFiles()).Returns(() =>
+            [.. _h.Shoko.Files.Values.SelectMany(file => file.AbsolutePaths.Select(path => Place(file.VideoId, path)))]);
         return videos.Object;
     }
 
@@ -130,6 +135,7 @@ public sealed class PositionLoopTests : IDisposable
     {
         var users = new Mock<IUserService>();
         users.Setup(u => u.GetUserByID(1)).Returns(User(1));
+        users.Setup(u => u.GetUserByID(2)).Returns(User(2));
         return users.Object;
     }
 
@@ -137,19 +143,21 @@ public sealed class PositionLoopTests : IDisposable
     {
         var service = new Mock<IUserDataService>();
         service.Setup(s => s.GetVideoUserData(It.IsAny<IVideo>(), It.IsAny<IUser>()))
-            .Returns((IVideo video, IUser _) => _data.GetValueOrDefault(video.LocalID)!);
+            .Returns((IVideo video, IUser user) => DataOf(user.LocalID).GetValueOrDefault(video.LocalID)!);
         service.Setup(s => s.GetVideoUserDataForUser(It.IsAny<IUser>())).Returns(() => [.. _data.Values]);
         service.Setup(s => s.SaveVideoUserData(It.IsAny<IVideo>(), It.IsAny<IUser>(), It.IsAny<VideoUserDataUpdate>(), It.IsAny<VideoUserDataSaveReason>(), It.IsAny<bool>()))
-            .Returns((IVideo video, IUser _, VideoUserDataUpdate update, VideoUserDataSaveReason _, bool _) =>
+            .Returns((IVideo video, IUser user, VideoUserDataUpdate update, VideoUserDataSaveReason _, bool _) =>
             {
                 var ms = (long)update.ProgressPosition!.Value.TotalMilliseconds;
-                _ownSaves.Add((video.LocalID, ms));
-                var saved = SaveMs(video.LocalID, ms);
+                (user.LocalID == 1 ? _ownSaves : _partnerSaves).Add((video.LocalID, ms));
+                var saved = SaveMs(video.LocalID, ms, user: user.LocalID);
                 _duringOwnSave?.Invoke();
                 return Task.FromResult<IVideoUserData>(saved);
             });
         return service.Object;
     }
+
+    private Dictionary<int, Data> DataOf(int user) => user == 1 ? _data : _partnerData;
 
     /// <summary>Item <c>rk{n}</c> with Shoko file n. A position of 0 minutes is none; the times are hours before now.</summary>
     private void Add(int n, double plex = 0, double? viewed = null, double shoko = 0, double updated = 5)
@@ -174,13 +182,13 @@ public sealed class PositionLoopTests : IDisposable
     /// <summary>A save of a player: Shoko raises its event inside it, as for the plugin's own.</summary>
     private Data Save(int n, double minutes) => SaveMs(n, Ms(minutes));
 
-    private Data SaveMs(int n, long ms, TimeSpan? duration = null)
+    private Data SaveMs(int n, long ms, TimeSpan? duration = null, int user = 1)
     {
-        if (!_data.TryGetValue(n, out var saved))
-            saved = _data[n] = new Data(1, n, default, default);
+        if (!DataOf(user).TryGetValue(n, out var saved))
+            saved = DataOf(user)[n] = new Data(user, n, default, default);
         (saved.ProgressPosition, saved.LastUpdatedAt, saved.ProgressDuration) = (TimeSpan.FromMilliseconds(ms), _h.Clock.Now.UtcDateTime, duration);
         Plugin.OnPositionSaved(
-            new VideoUserDataSavedEventArgs(VideoUserDataSaveReason.PlaybackProgress, User(1), Video(_h.Shoko.Files[n]), saved, null!),
+            new VideoUserDataSavedEventArgs(VideoUserDataSaveReason.PlaybackProgress, User(user), Video(_h.Shoko.Files[n]), saved, null!),
             _h.Settings, _shoko, _h.Seen, _loop, _h.Clock, null);
         return saved;
     }
@@ -196,6 +204,7 @@ public sealed class PositionLoopTests : IDisposable
     {
         Assert.Empty(_h.Positions.PlexWrites);
         Assert.Empty(_ownSaves);
+        Assert.Empty(_partnerSaves);
     }
 
     // ---- copying -------------------------------------------------------------------------------------------
@@ -789,6 +798,421 @@ public sealed class PositionLoopTests : IDisposable
         Assert.Equal(0, _listings);
         Assert.Empty(_h.Positions.Calls);
         AssertNothingCopied();
+    }
+
+    // ---- a webhook of the owner (T-2) ------------------------------------------------------------------------
+
+    private void OwnerStops(int n) => Assert.True(_loop.Enqueue($"rk{n}", null, null));
+
+    [Fact]
+    public async Task AnOwnersStopReachesShokoTenSecondsLater()
+    {
+        Add(1, viewed: 1);
+        OwnerStops(1);
+        Assert.Equal(Now.AddSeconds(10), _queue.NextDueAt);
+        // Plex saves the position only after it has sent the webhook.
+        Change(1, item => item with { ViewOffsetMs = Ms(10) });
+
+        await Next();
+
+        Assert.Equal([(1, Ms(10))], _ownSaves);
+        Assert.Equal(new StoredPosition(Ms(10), Ms(10)), _h.PositionStore.Get("rk1", Scope)?.StoredFor(1));
+        Assert.Empty(_h.Plex.HistoryReads);
+        Assert.Null(_queue.NextDueAt);
+        Assert.DoesNotContain(_log.Entries, entry => entry.Level > LogLevel.Debug);
+    }
+
+    // Plex may send a stop for the plugin's own timeline write.
+    [Fact]
+    public async Task AStopThatOurOwnWriteRaisesEndsAfterOneComparison()
+    {
+        Add(1);
+        _h.Positions.OnSaved = () => OwnerStops(1);
+        Save(1, 10);
+        await Next();
+        Assert.Equal([("rk1", Ms(10))], _h.Positions.PlexWrites);
+        Assert.NotNull(_queue.NextDueAt);
+
+        await Next();
+
+        Assert.Null(_queue.NextDueAt);
+        Assert.Single(_h.Positions.PlexWrites);
+        Assert.Empty(_ownSaves);
+        Assert.Equal(new StoredPosition(Ms(10), Ms(10)), _h.PositionStore.Get("rk1", Scope)?.StoredFor(1));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnItemTheOwnerPlayedIsLeftAloneAfterAStop(bool viewCount)
+    {
+        Add(1, plex: 10, viewed: 1);
+        if (viewCount)
+            Change(1, item => item with { ViewCount = 1 });
+        else
+            _h.Positions.HasPlay = (key, account) => (key, account) == ("rk1", PlexClient.OwnerAccountId);
+
+        OwnerStops(1);
+        await Next();
+
+        AssertNothingCopied();
+        Assert.Empty(_h.PositionStore.All(Scope));
+    }
+
+    // ---- the item a webhook names (I-1, T-5) ----------------------------------------------------------------
+
+    [Theory]
+    [InlineData("unknown to Plex")]
+    [InlineData("library not selected")]
+    [InlineData("film of an unconfirmed library")]
+    [InlineData("unknown to Shoko")]
+    public async Task AnItemThatIsNotSyncedListsNothing(string item)
+    {
+        Add(1, plex: 10, viewed: 1);
+        switch (item)
+        {
+            case "unknown to Plex": _h.Plex.Items.Clear(); break;
+            case "library not selected": Change(1, i => i with { Section = 5 }); break;
+            case "unknown to Shoko": _h.Shoko.Files.Clear(); break;
+            default: MakeFilm(1, confirmed: false); break;
+        }
+
+        OwnerStops(1);
+        await Next();
+
+        Assert.Equal(0, _listings);
+        AssertNothingCopied();
+    }
+
+    [Fact]
+    public async Task AWebhooksItemOfASharedFileIsLeftAlone()
+    {
+        Add(1, plex: 10, viewed: 1);
+        _h.AddItem("rk2", "/plex/a/e1.mkv");
+
+        OwnerStops(1);
+        await Next();
+
+        Assert.Equal(1, _listings);
+        AssertNothingCopied();
+    }
+
+    // The item of the listing still uses the file, or the webhook's took its place.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AWebhooksItemThatIsNewerThanTheListingListsAgain(bool besideTheOldOne)
+    {
+        Add(1);
+        await _h.Run();
+        Change(1, item => item with { ViewOffsetMs = Ms(10), LastViewedAt = Now.AddHours(-1) });
+        if (besideTheOldOne)
+            _h.Plex.Items.Add(_h.Plex.Items[0] with { RatingKey = "rk9" });
+        else
+            Change(1, item => item with { RatingKey = "rk9" });
+
+        OwnerStops(9);
+        await Next();
+
+        Assert.Equal(2, _listings);
+        Assert.Equal(besideTheOldOne ? [] : [(1, Ms(10))], _ownSaves);
+    }
+
+    // Listing can take minutes, and the position may move meanwhile.
+    [Fact]
+    public async Task TheItemIsReadAgainAfterAListing()
+    {
+        Add(1, plex: 10, viewed: 1);
+        _h.Plex.OnList = () => Change(1, item => item with { ViewOffsetMs = Ms(12) });
+
+        OwnerStops(1);
+        await Next();
+
+        Assert.Equal([(1, Ms(12))], _ownSaves);
+    }
+
+    // ---- a paired user (B) ------------------------------------------------------------------------------------
+
+    private const long PartnerAccount = 20;
+
+    /// <summary>Pairs account 20 with Shoko's user 2, who has a position saved an hour ago unless it is 0.</summary>
+    private void PairPartner(double shoko = 0)
+    {
+        _h.Shoko.Users.AddRange([new ShokoUserInfo(1, "owner", false), new ShokoUserInfo(2, "partner", false)]);
+        _h.Rules.UserMappings = [null!, new UserMapping(PartnerAccount, "partner", 2)];
+        if (shoko > 0)
+            _partnerData[1] = new Data(2, 1, TimeSpan.FromMinutes(shoko), Now.AddHours(-1).UtcDateTime);
+    }
+
+    private void PartnerStops(double minutes) =>
+        Assert.True(_loop.Enqueue("rk1", new SyncUser(PartnerAccount, "partner", 2), Ms(minutes)));
+
+    [Fact]
+    public async Task TheirPositionGoesToTheirShokoUserOnly()
+    {
+        Add(1, plex: 5, viewed: 1, shoko: 8);
+        PairPartner();
+
+        PartnerStops(10);
+        Assert.Equal(Now, _queue.NextDueAt);
+        await Next();
+
+        Assert.Equal([(1, Ms(10))], _partnerSaves);
+        Assert.Empty(_ownSaves);
+        Assert.Empty(_h.Positions.PlexWrites);
+        Assert.Empty(_h.PositionStore.All(Scope));
+        Assert.Empty(_h.PositionStore.All(new PositionScope(Server, 2)));
+        Assert.Null(_queue.NextDueAt);
+        Assert.Equal([(LogLevel.Debug, "Plex item rk1: position_plex_newer, applied (Plex 0:10:00, Shoko none)")], _log.Entries);
+        Assert.Empty(_h.PositionLog.Entries);
+    }
+
+    [Fact]
+    public async Task TheOwnersStateSaysNothingAboutAPairedUser()
+    {
+        Add(1);
+        Change(1, item => item with { ViewCount = 3, ViewOffsetMs = null, LastViewedAt = Now });
+        _data[1] = new Data(1, 1, TimeSpan.FromMinutes(10), Now.UtcDateTime, IsWatched: true);
+        _h.Positions.HasPlay = (_, account) => account == PlexClient.OwnerAccountId;
+        PairPartner();
+
+        PartnerStops(10);
+        await Next();
+
+        Assert.Equal([(1, Ms(10))], _partnerSaves);
+    }
+
+    [Fact]
+    public async Task AnEarlierPositionIsWrittenToo()
+    {
+        Add(1);
+        PairPartner(shoko: 10);
+
+        PartnerStops(5);
+        await Next();
+
+        Assert.Equal([(1, Ms(5))], _partnerSaves);
+    }
+
+    [Theory]
+    [InlineData(0.9)]
+    [InlineData(10.05)]
+    public async Task NoPositionOrTheSameOneIsNotWritten(double minutes)
+    {
+        Add(1);
+        PairPartner(shoko: 10);
+
+        PartnerStops(minutes);
+        await Next();
+
+        AssertNothingCopied();
+    }
+
+    [Theory]
+    [InlineData("watched")]
+    [InlineData("own timeline")]
+    [InlineData("play")]
+    [InlineData("history unreadable")]
+    public async Task AWatchedFileOrAPlayInTheirHistoryIsLeftAlone(string state)
+    {
+        Add(1);
+        PairPartner(shoko: 5);
+        switch (state)
+        {
+            case "watched": _partnerData[1] = _partnerData[1] with { IsWatched = true }; break;
+            case "own timeline": _partnerData[1].ProgressDuration = TimeSpan.FromMinutes(48); break;
+            case "play": _h.Positions.HasPlay = (key, account) => (key, account) == ("rk1", PartnerAccount); break;
+            default: _h.Positions.HasPlay = (_, _) => throw new PlexException("history failed"); break;
+        }
+
+        PartnerStops(10);
+        await Next();
+
+        AssertNothingCopied();
+    }
+
+    [Theory]
+    [InlineData(5, false)]
+    [InlineData(-119, false)]
+    [InlineData(-120, true)]
+    public async Task ANewerSaveInShokoWins(int secondsAfterArrival, bool written)
+    {
+        Add(1);
+        PairPartner(shoko: 5);
+
+        PartnerStops(10);
+        _partnerData[1].LastUpdatedAt = Now.AddSeconds(secondsAfterArrival).UtcDateTime;
+        // It waited behind a run: what counts is when it arrived.
+        _h.Clock.Now = Now.AddMinutes(30);
+        await Next();
+
+        Assert.Equal(written ? [(1, Ms(10))] : [], _partnerSaves);
+    }
+
+    // Nobody knows then which one is newer.
+    [Fact]
+    public async Task APositionWithoutATimeIsNotReplaced()
+    {
+        Add(1);
+        PairPartner(shoko: 5);
+        _partnerData[1].LastUpdatedAt = default;
+
+        PartnerStops(10);
+        await Next();
+
+        AssertNothingCopied();
+    }
+
+    [Fact]
+    public async Task APauseAndAStopAreBothCopied()
+    {
+        Add(1);
+        PairPartner();
+
+        PartnerStops(10);
+        await Next();
+        _h.Clock.Now = Now.AddSeconds(30);
+        PartnerStops(10.5);
+        await Next();
+
+        Assert.Equal([(1, Ms(10)), (1, Ms(10.5))], _partnerSaves);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASubtitleChangeAfterOurSaveCountsAsShokos(bool anotherPositionDuringOurs)
+    {
+        Add(1);
+        PairPartner();
+        if (anotherPositionDuringOurs)
+        {
+            // Shoko's object changes before the plugin gets to read its time.
+            _duringOwnSave = () => _partnerData[1].ProgressPosition = TimeSpan.FromMinutes(3);
+        }
+        PartnerStops(10);
+        await Next();
+        if (!anotherPositionDuringOurs)
+            _partnerData[1].LastUpdatedAt = Now.AddSeconds(5).UtcDateTime;
+
+        _h.Clock.Now = Now.AddSeconds(30);
+        PartnerStops(10.5);
+        await Next();
+
+        Assert.Equal([(1, Ms(10))], _partnerSaves);
+    }
+
+    [Theory]
+    [InlineData(80, 19.1, true)]
+    [InlineData(80, 19.2, false)]
+    [InlineData(null, 21.5, true)]
+    [InlineData(null, 21.6, false)]
+    [InlineData(-1, 21.5, true)] // can't be read
+    [InlineData(-1, 21.6, false)]
+    public async Task APositionPastTheThresholdIsDropped(int? threshold, double minutes, bool written)
+    {
+        Add(1);
+        PairPartner();
+        _h.Positions.Threshold = threshold;
+        if (threshold < 0)
+            _h.Positions.ThrowOnThreshold = new PlexException("settings failed");
+
+        PartnerStops(minutes);
+        await Next();
+
+        Assert.Equal(written ? 1 : 0, _partnerSaves.Count);
+    }
+
+    [Theory]
+    [InlineData("removed")]
+    [InlineData("other Shoko user")]
+    [InlineData("list not valid")]
+    [InlineData("Shoko user gone")]
+    [InlineData("AniDB user")]
+    [InlineData("the owner's user")]
+    public async Task ARemovedPairIsLeftAlone(string change)
+    {
+        Add(1);
+        PairPartner();
+        PartnerStops(10);
+        switch (change)
+        {
+            case "removed": _h.Rules.UserMappings.Clear(); break;
+            case "other Shoko user":
+                _h.Shoko.Users.Add(new ShokoUserInfo(3, "sam", false));
+                _h.Rules.UserMappings = [new UserMapping(PartnerAccount, "partner", 3)];
+                break;
+            case "list not valid": _h.Rules.UserMappings.Add(new UserMapping(21, "sam", 2)); break;
+            case "Shoko user gone": _h.Shoko.Users.RemoveAt(1); break;
+            case "AniDB user": _h.Shoko.Users[1] = _h.Shoko.Users[1] with { IsAnidbUser = true }; break;
+            default: _h.Shoko.OwnerId = 2; break;
+        }
+
+        await Next();
+
+        AssertNothingCopied();
+        Assert.Empty(_h.Positions.Calls);
+    }
+
+    [Theory]
+    [InlineData("pair")]
+    [InlineData("server")]
+    [InlineData("off")]
+    [InlineData("no writes")]
+    public async Task SettingsThatChangeWhileTheirHistoryIsReadStopTheSave(string changed)
+    {
+        Add(1);
+        PairPartner();
+        _h.Positions.HasPlay = (_, _) =>
+        {
+            if (changed == "pair")
+                _h.Rules.UserMappings.Clear();
+            else
+                ChangeSettings(changed);
+            return false;
+        };
+
+        PartnerStops(10);
+        await Next();
+
+        AssertNothingCopied();
+    }
+
+    [Fact]
+    public async Task NoSaveForAPairedUserWhenMaxWritesIsZero()
+    {
+        Add(1);
+        PairPartner();
+        _h.Config.MaxWrites = 0;
+
+        PartnerStops(10);
+        await Next();
+
+        AssertNothingCopied();
+    }
+
+    // Shoko can save and then fail in what it does next.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFailedSaveCountsWhenShokoHasThePosition(bool kept)
+    {
+        Add(1);
+        PairPartner();
+        _duringOwnSave = () =>
+        {
+            if (!kept)
+                _partnerData.Clear();
+            throw new InvalidOperationException("boom at /secret/path");
+        };
+
+        PartnerStops(10);
+        await Next();
+
+        Assert.Contains(kept ? ", applied (" : ", failed (", Assert.Single(_log.Entries).Message);
+        Assert.Equal(
+            kept ? [] : ["The resume position of Plex item rk1 and Shoko file 1 was not copied (saving the position failed (InvalidOperationException))"],
+            _h.PositionLog.Entries.Select(entry => entry.Message));
     }
 
     // ---- the loop ------------------------------------------------------------------------------------------

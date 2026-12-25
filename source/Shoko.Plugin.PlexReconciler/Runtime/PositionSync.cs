@@ -37,11 +37,12 @@ public sealed record PositionRun(
     bool EveryLibraryRead = false);
 
 /// <summary>
-/// Copies the owner's resume positions between Plex and Shoko (<c>specs/resume-position.md</c>).
+/// Copies the owner's resume positions between Plex and Shoko, and those of paired users from Plex's webhooks to Shoko
+/// (<c>specs/resume-position.md</c>).
 /// For each of the <see cref="PositionCandidates"/>, <see cref="PositionDecider"/> says which side wins,
 /// <see cref="PositionWriter"/> copies it, and <see cref="PositionMemory"/> stores what the next decision needs.
 /// An apply run also closes the conflicts of items that are no candidates any more (U-4). A request for one item takes the
-/// same steps for that item alone.
+/// same steps for that item alone. A paired user's request takes a way of its own.
 /// <para>
 /// A position that wins and is not copied, for whatever reason, must not lose to the other side's old one later. So the
 /// losing side's position is stored and the winner's stays as it was stored (W-5): the winner is then the side that
@@ -58,6 +59,7 @@ public sealed record PositionRun(
 public sealed class PositionSync(
     IPlexPositions plex,
     IShokoPositions shoko,
+    IShokoUserReader users,
     PositionStore store,
     PositionLookup lookup,
     SeenShokoPositions seen,
@@ -65,6 +67,12 @@ public sealed class PositionSync(
     TimeProvider time,
     ILogger<PositionSync> logger)
 {
+    /// <summary>
+    /// Shoko's time of the plugin's last save for each paired user and file, so that it is not taken for a player's (B-3).
+    /// The owner's saves don't need it. Used by one request at a time.
+    /// </summary>
+    private readonly Dictionary<(int FileId, int ShokoUserId), DateTimeOffset?> _ownSaves = [];
+
     /// <summary>Adds each outcome to <paramref name="outcomes"/> as it is decided, so a failure keeps the earlier ones.</summary>
     public async Task RunAsync(PositionRun run, List<Outcome> outcomes, CancellationToken stop)
     {
@@ -77,31 +85,45 @@ public sealed class PositionSync(
     }
 
     /// <summary>
-    /// Compares and copies the owner's position in the one Shoko file the request names, without a run (T-4). The rules
-    /// are a run's, except that what a run would mark or write for the item is not known here.
+    /// Handles one request without a run (T-4). The owner's position in the item or file it names is compared and copied by
+    /// a run's rules, except that what a run would mark or write for the item is not known here. A paired user's position
+    /// comes with the request and goes to Shoko (B): Plex is read with the owner's token, so the item says nothing about
+    /// them.
     /// </summary>
     /// <returns>What a run would list for it; <c>null</c> when there is nothing to list or the item is left alone.</returns>
     /// <exception cref="PlexException">Plex could not be read; nothing was copied.</exception>
     /// <exception cref="ShokoException">Shoko could not be read; nothing was copied.</exception>
     public async Task<Outcome?> SyncOneAsync(PositionRequest request, CancellationToken stop)
     {
-        if (request is not { User: null, FileId: { } fileId })
+        // None is never written (I-4), so nothing has to be asked for it.
+        if (request.User is not null && PositionPlanner.OrNone(request.PositionMs ?? 0) == 0)
             return null;
         var config = settings.Current;
         var rules = settings.Rules;
         if (!config.SyncResumePositions || ReconcileWorker.MissingSettings(config, rules).Count > 0)
             return null;
+        if (request.User is { } named
+            && (PairOf(named, rules) is not { } pair || UserMappingCheck.ProblemWithShokoUser(pair, users.ListUsers()) is not null))
+        {
+            return null;
+        }
         // Taken now: the settings objects may be the live ones, which a save changes in place.
         var token = config.PlexToken;
         var source = ListingSource.Of(config.PlexUrl, rules);
         var budget = Math.Min(config.MaxWrites, 1);
         int? film = null; // the library of the item, once it is known to be a film
 
-        if (await lookup.FindAsync(fileId, source, rules, SettingsChanged, stop).ConfigureAwait(false) is not var (item, file, path))
+        if (await lookup.FindAsync(request, source, rules, SettingsChanged, stop).ConfigureAwait(false) is not var (item, file, path))
             return null;
-        if (item.ViewCount > 0 || await plex.HasPlayOfAsync(item.RatingKey, PlexClient.OwnerAccountId, stop).ConfigureAwait(false))
+        // The view count is the owner's, as is everything else the item says about a view.
+        if ((request.User is null && item.ViewCount > 0)
+            || await plex.HasPlayOfAsync(item.RatingKey, request.User?.PlexAccountId ?? PlexClient.OwnerAccountId, stop).ConfigureAwait(false))
+        {
             return null;
+        }
         film = item.IsFilm ? item.Section : null;
+        if (request is { User: { } user, PositionMs: { } positionMs })
+            return await SaveForPairedAsync().ConfigureAwait(false);
         // Else the item may be another server's, or not the file's under the new path map.
         if (SettingsChanged())
             return null;
@@ -114,6 +136,23 @@ public sealed class PositionSync(
         await new Pass(plex, shoko.ForOwner(), store, seen, time, logger, run, outcomes, stop).RunOneAsync(item, file, path).ConfigureAwait(false);
         return outcomes.SingleOrDefault();
 
+        // The position of the webhook, to their Shoko user only and whatever Shoko's is (B-1, B-2). Nothing is stored.
+        async Task<Outcome?> SaveForPairedAsync()
+        {
+            if (PositionPlanner.IsPastThreshold(positionMs, item.DurationMs, await ThresholdAsync(stop).ConfigureAwait(false)))
+                return null;
+            if (SettingsChanged() || stop.IsCancellationRequested)
+                return null;
+            // Read only now, with nothing to wait for between this and the save (A-1).
+            var held = shoko.Read(file.VideoId, user.ShokoUserId);
+            if (held.Watched || held.OwnTimeline || PositionPlanner.Same(held.PositionMs, positionMs) || IsNewer(held, file.VideoId, user, request.ArrivedAt))
+                return null;
+            var pair = new PositionPair(item with { ViewOffsetMs = positionMs }, file, path, held, null);
+            var action = PositionRows.Row(pair, ActionKind.CopyPosition, Reasons.PositionPlexNewer) with { User = user };
+            var result = budget > 0 ? await SaveAsync(pair, user).ConfigureAwait(false) : new CopyResult(Status.Capped);
+            return PositionRows.Listed(action, pair, result.Status, result.Detail);
+        }
+
         bool ServerChanged() => Changed(() =>
             settings.Current is var now
             && !(string.Equals(now.PlexUrl, source.Server, StringComparison.Ordinal) && string.Equals(now.PlexToken, token, StringComparison.Ordinal)));
@@ -124,7 +163,8 @@ public sealed class PositionSync(
             && (!now.SyncResumePositions
                 || now.MaxWrites < budget
                 || ListingSource.Of(now.PlexUrl, nowRules) != source
-                || (film is { } section && !nowRules.Confirms(section, source.Server))));
+                || (film is { } section && !nowRules.Confirms(section, source.Server))
+                || (request.User is { } paired && PairOf(paired, nowRules) is null)));
 
         // Settings that can't be read count as changed, as in a run.
         bool Changed(Func<bool> compare)
@@ -137,6 +177,71 @@ public sealed class PositionSync(
             {
                 logger.LogWarning("The plugin settings could not be read again ({Error}); they count as changed", PositionErrors.TextOf(ex));
                 return true;
+            }
+        }
+    }
+
+    /// <summary>The pair of the settings that still syncs the account with the same Shoko user, if there is one.</summary>
+    private static UserMapping? PairOf(SyncUser user, ReconcileRules rules) =>
+        // A file edited by hand can hold no list at all, or null entries.
+        rules.UserMappings is { } pairs && UserMappingCheck.ProblemWithList(pairs) is null
+            ? pairs.Find(pair => pair is not null && pair.PlexAccountId == user.PlexAccountId && pair.ShokoUserId == user.ShokoUserId)
+            : null;
+
+    /// <summary>
+    /// Whether someone else saved the user's data for the file later than 2 minutes before the webhook arrived (B-3). A
+    /// position without a time counts as saved then.
+    /// </summary>
+    private bool IsNewer(ShokoPosition held, int fileId, SyncUser user, DateTimeOffset arrivedAt) =>
+        held.LastUpdatedAt is { } savedAt
+            ? arrivedAt - savedAt < PositionPlanner.CertainlyNewer
+                && !(_ownSaves.TryGetValue((fileId, user.ShokoUserId), out var own) && own == savedAt)
+            : held.PositionMs > 0;
+
+    /// <summary>Plex's played threshold; <c>null</c>, and with it the usual one, when it can't be read (I-5).</summary>
+    private async Task<int?> ThresholdAsync(CancellationToken stop)
+    {
+        try
+        {
+            return await plex.GetPlayedThresholdAsync(stop).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!PositionErrors.IsStop(ex, stop))
+        {
+            logger.LogWarning("Plex's played threshold could not be read ({Error}); {Percent}% is used", PositionErrors.TextOf(ex), PositionPlanner.FallbackThreshold);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Saves the pair's Plex position for a paired user. A save that throws counts when Shoko has the position all the
+    /// same (A-6).
+    /// </summary>
+    private async Task<CopyResult> SaveAsync(PositionPair pair, SyncUser user)
+    {
+        try
+        {
+            var saved = await shoko.SaveAsync(pair.FileId, pair.PlexMs, user.ShokoUserId).ConfigureAwait(false);
+            _ownSaves[(pair.FileId, user.ShokoUserId)] = saved.LastUpdatedAt;
+            return new CopyResult(Status.Applied);
+        }
+        catch (Exception ex)
+        {
+            if (ShokoHolds())
+                return new CopyResult(Status.Applied);
+            var error = PositionErrors.TextOf(ex);
+            logger.LogWarning("The resume position of Plex item {RatingKey} and Shoko file {FileId} was not copied ({Error})", pair.Key, pair.FileId, error);
+            return new CopyResult(Status.Failed, error);
+        }
+
+        bool ShokoHolds()
+        {
+            try
+            {
+                return PositionPlanner.Same(shoko.Read(pair.FileId, user.ShokoUserId).PositionMs, pair.PlexMs);
+            }
+            catch (Exception)
+            {
+                return false; // the failure of the save is the one to report
             }
         }
     }

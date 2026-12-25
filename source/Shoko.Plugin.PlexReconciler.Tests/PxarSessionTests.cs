@@ -46,6 +46,9 @@ public sealed class PxarSessionTests : IAsyncDisposable
                 services.AddSingleton(Mock.Of<IPlexServerProbe>());
                 services.AddSingleton<PlexLinkService>();
                 services.AddSingleton(_worker);
+                services.AddSingleton(_h.PositionSync);
+                services.AddSingleton<PositionQueue>();
+                services.AddSingleton<PositionLoop>();
                 services.AddSingleton(_ledger);
                 services.AddSingleton(reports);
                 services.AddSingleton<ReportReader>();

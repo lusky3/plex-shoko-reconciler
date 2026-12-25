@@ -46,6 +46,21 @@ public sealed class PositionQueueTests
         await AssertEmpty();
     }
 
+    // A paired user's request carries its position, and one that goes back into the queue is older than what came meanwhile.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARequeuedRequestDoesNotReplaceANewerOne(bool requeuedLast)
+    {
+        var older = Item("rk1", 0, Ann, 600_000);
+        var newer = Item("rk1", 5, Ann, 900_000) with { ArrivedAt = Start.AddSeconds(3) };
+        Assert.True(_queue.Add(requeuedLast ? newer : older));
+        Assert.True(_queue.Add(requeuedLast ? older : newer));
+
+        Assert.Equal(newer with { DueAt = Start }, await Next());
+        await AssertEmpty();
+    }
+
     [Theory]
     [InlineData(10, 30)]
     [InlineData(30, 10)]
