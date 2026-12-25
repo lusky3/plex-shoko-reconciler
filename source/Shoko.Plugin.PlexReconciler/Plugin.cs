@@ -97,6 +97,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         services.AddSingleton<IShokoGenericSync>(sp => sp.GetRequiredService<ShokoGenericSync>());
         services.AddSingleton<SeenShokoPositions>();
         services.AddSingleton<PairedCopies>();
+        services.AddSingleton<PairedPositions>();
         services.AddSingleton<PositionLookup>();
         services.AddSingleton<PositionSync>();
         services.AddSingleton<PositionQueue>();

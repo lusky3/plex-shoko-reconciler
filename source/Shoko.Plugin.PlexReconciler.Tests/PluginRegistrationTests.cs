@@ -95,6 +95,7 @@ public sealed class PluginRegistrationTests : IDisposable
         typeof(PositionLookup),
         typeof(SeenShokoPositions),
         typeof(PairedCopies),
+        typeof(PairedPositions),
         typeof(PositionSync),
         typeof(PositionQueue),
         typeof(PositionLoop),

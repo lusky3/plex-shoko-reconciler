@@ -572,7 +572,7 @@ internal sealed class RunnerHarness : IDisposable
             PositionStore,
             new PositionLookup(Plex, Positions, _shokoPositions, Clock),
             Seen,
-            PairedCopies,
+            new PairedPositions(Positions, _shokoPositions, PairedCopies, Clock, PositionLog),
             Settings,
             Clock,
             PositionLog);
