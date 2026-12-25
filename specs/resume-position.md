@@ -1,7 +1,8 @@
 # Resume position
 
 Status: approved on 2026-12-23 and implemented. The live checks 4 to 6 at the end are still open. Changed on 2026-12-24
-while planning, also approved: I-1, I-2, I-6, W-1, B-3, A-6, T-2 and T-4. Target: `0.1.0-rc.10`.
+while planning, also approved: I-1, I-2, I-6, W-1, B-3, A-6, T-2 and T-4. T-2 and T-3 got the limit
+after a write to Plex on 2026-12-25, after a review. Target: `0.1.0-rc.10`.
 
 ## Intent
 
@@ -128,6 +129,8 @@ back:
 - a side moves and goes back to none between two looks, or both sides move between two looks and one goes back to none;
 - a conflict is seen but can't be stored, because the run is stopped, the Plex server changes, a side can't be read
   again or moved again at that moment, and one side goes back to none before the next run;
+- someone stops in Plex within about a second of a copy from Shoko, and Plex has not saved that stop yet when both sides
+  are read again, so the copy overwrites it;
 - the clocks of the Plex and the Shoko machine differ by more than 2 minutes, so W-2 compares wrong times;
 - the Plex address in the settings is written differently, which counts as another server (W-4), and one side had gone
   back to none before that.
@@ -172,8 +175,12 @@ and by the light path until the libraries are listed again.
 - **T-2** The webhook accepts `media.pause` and `media.stop` while the feature is on. One from the owner is handled 10
   seconds later, because Plex can send a webhook before it has saved what the webhook is about. A newer pause or stop of
   the same item starts the 10 seconds again.
+  Outside runs the plugin writes to one Plex item at most once a minute. Plex may answer the plugin's own write with
+  a stop, and while someone plays in a Shoko player each copy would then cause the next one 10 seconds later. So after
+  such a write the owner's next pause or stop of that item is handled a minute after the write began at the earliest.
+  It is held and not dropped, because it can be a real one.
 - **T-3** A position saved in Shoko by something else is copied too, at most once per minute per file. The plugin's own
-  saves don't count.
+  saves don't count. The limit of T-2 applies here too.
 - **T-4** T-2 and T-3 don't start a run. They use a light path that reads only the one Plex item with its history and the
   one Shoko file, needs no MyList, publishes no report, and can only copy a position. It never writes a watch date or
   marks anything played. It never overlaps a run: requests wait, and for one item and user the newest replaces an older one.

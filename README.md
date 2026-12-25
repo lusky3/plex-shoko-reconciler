@@ -119,7 +119,7 @@ Saving the picker confirms the movie libraries you ticked, so the next apply run
 4. Do a dry run and read it on the Runs page. If it doesn't look right, untick the library and save before you go on.
 5. When it looks right, turn on again what you turned off, and restart Shoko so that polling starts. With polling on, the first apply run starts right after that restart; with polling off, press "Apply changes" on the Status page first.
 
-With "Sync resume positions" on, the positions of its films can be copied without a run as soon as you save the library. Turn that setting off as well if you want to look first.
+With "Sync resume positions" on, the positions of its films can be copied without a run as soon as you save the library. Turning that setting off as well holds them back, but then a dry run does not list them either. To look at them first, set "Max writes per run" to 0 as described in [Resume positions](#resume-positions).
 
 ### Going back to rc.8
 
@@ -143,14 +143,14 @@ What starts a copy:
 | --- | --- | --- | --- |
 | An apply run over your whole library, such as "Apply changes", the poll or the scheduled action | the Plex owner's | both | after the run's watch dates and marks |
 | A player saves a new position in Shoko | the Plex owner's | both | right away, then at most once a minute for each file |
-| The owner pauses or stops in Plex | the Plex owner's | both | 10 seconds after the last pause or stop |
+| The owner pauses or stops in Plex | the Plex owner's | both | 10 seconds after the last pause or stop, but not within a minute after such a copy wrote the item's position to Plex |
 | A paired user pauses or stops in Plex | theirs | Plex to Shoko only | right away |
 
 The last two need a [Plex webhook](#post-pxarwebhookplex), and so Plex Pass. For the owner everything works without one, but a position from Plex then waits for the next full run or a save in Shoko.
 
-A copy waits while a run is active. It also takes longer when the plugin has to list your libraries first, for example after a restart of Shoko or for an item that is new in Plex. It does that at most once an hour, so such an item can wait for that long or for the next full run.
+A copy waits while a run is active. It also takes longer when the plugin has to list your libraries first, for example after a restart of Shoko or for an item that is new in Plex. It does that at most once an hour. Until the libraries are listed again, a pause, stop or save for such an item is not copied, and it is not tried again later. The owner's position is copied with a later pause, stop or save, or by the next full run. A paired user's is copied only when they pause or stop again.
 
-A dry run lists what it would copy for the owner. A run for single items, such as a quick action, leaves positions alone. Positions count towards "Max writes per run", and with 0 there none is copied, with or without a run. So if you want to look first, set it to 0, turn on "Sync resume positions" and do a dry run.
+A dry run lists what it would copy for the owner. A run for single items, such as a quick action, leaves positions alone. The positions a run copies count towards its "Max writes per run". A copy without a run is one write for each pause, stop or save, and these are not counted together. With 0 there none is copied, with or without a run. So if you want to look first, set it to 0, turn on "Sync resume positions" and do a dry run.
 
 With the setting on, the first run can take a while. Each position written to Plex takes at least a second, because the plugin reads the item back to check that Plex saved it.
 
@@ -224,7 +224,7 @@ Syncing paired users has not been tried on a live Plex and Shoko server yet. The
 
 1. Make sure the person has a Shoko user of their own.
 2. On the Status page, follow "Pair users". The link is there once Plex is linked and a server is chosen.
-3. If you want to look before anything is written, first turn off what starts apply runs by itself: polling, "Run when Shoko marks a file watched", and the webhook in Plex or Tautulli. Then restart Shoko: the polling change only applies after a restart, and re-checks that are already waiting can still start an apply run until then. Otherwise an apply run can start before your dry run. With "Sync resume positions" on, a pause or stop is copied without a run as soon as the pair is saved, so turn that off too.
+3. If you want to look before anything is written, first turn off what starts apply runs by itself: polling, "Run when Shoko marks a file watched", and the webhook in Plex or Tautulli. Then restart Shoko: the polling change only applies after a restart, and re-checks that are already waiting can still start an apply run until then. Otherwise an apply run can start before your dry run. With "Sync resume positions" on, a pause or stop is copied without a run as soon as the pair is saved, so turn that off too. That only holds these positions back: no dry run lists a paired user's position. For your own positions, see how to look first in [Resume positions](#resume-positions).
 4. Choose a Shoko user for each Plex account you want to sync and press "Save users". "not synced" removes a pair.
 5. Do a dry run and read the rows with the person's name in the User column. The name has the account id with it, for example `sam (id 20)`, when two paired accounts share it or it is "owner". The first apply run after pairing also writes the person's past plays, not only new ones.
 
@@ -298,7 +298,7 @@ Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI
 | Re-watch of a newer release | `R2bPolicy` | `Record` | Not in Shoko's settings form: set in the Rules panel on the Status page. `Record`: a re-watch of a different release gets its own watch date (R3). `Ignore`: such re-watches are only listed in the report. Applies to paired users too. |
 | User pairs | `UserMappings` | none | Not in Shoko's settings form: set on the Users page. Pairs of a Plex account and the Shoko user its plays are saved for. The Plex owner needs no pair. See [Other Plex users](#other-plex-users). |
 | Snapshot max age (hours) | `SnapshotMaxAgeHours` | 26 | Currently has no effect. Shoko doesn't expose when it fetched the MyList, so the plugin can't measure its age. What holds back the Plex owner's R2 and R3 writes is an empty MyList. Accepts 1 or more. |
-| Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko, all users and copied resume positions together. The rest are reported as `capped` and wait for the next run. 0 allows none, and also stops the resume positions copied without a run. |
+| Max writes per run | `MaxWrites` | 500 | Most changes one apply run makes, Plex and Shoko, all users and copied resume positions together. The rest are reported as `capped` and wait for the next run. Resume positions copied without a run don't count here, but 0 stops them too. |
 | Poll interval (minutes) | `PollMinutes` | 0 (off) | Minutes between automatic full apply runs. 0 turns polling off. Values above 10080 (7 days) are treated as 7 days. When on, a run also starts once Shoko has finished starting, and waits until then. A change needs a Shoko restart. |
 | Run when Shoko marks a file watched | `EnableR1EventTrigger` | off | Queues a full apply run whenever a file is saved as watched in Shoko. The plugin's own writes don't trigger it. |
 | Sync resume positions | `SyncResumePositions` | off | Copies the position of a half-watched episode or film between Plex and Shoko, in full runs and soon after a pause, stop or save. For paired users from Plex to Shoko only, through the Plex webhook. See [Resume positions](#resume-positions). |
