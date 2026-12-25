@@ -148,7 +148,7 @@ What starts a copy:
 
 The last two need a [Plex webhook](#post-pxarwebhookplex), and so Plex Pass. For the owner everything works without one, but a position from Plex then waits for the next full run or a save in Shoko.
 
-A copy waits while a run is active. It also takes longer when the plugin has to list your libraries first, for example after a restart of Shoko or for an item that is new in Plex. It does that at most once an hour. Until the libraries are listed again, a pause, stop or save for such an item is not copied, and it is not tried again later. The owner's position is copied with a later pause, stop or save, or by the next full run. A paired user's is copied only when they pause or stop again.
+A copy waits while a run is active. It also takes longer when the plugin has to list your libraries first, for example after a restart of Shoko or for an item that is new in Plex. It does that at most once an hour. Until the libraries are listed again, a pause, stop or save for such an item is not copied, and it is not tried again later. The owner's position is copied by the next full run, with a later pause or stop in Plex, or when a player saves a new position in Shoko, at least 5 seconds away from the last one. Saving the same position again starts nothing. A paired user's is copied only when they pause or stop again.
 
 A dry run lists what it would copy for the owner. A run for single items, such as a quick action, leaves positions alone. The positions a run copies count towards its "Max writes per run". A copy without a run is one write for each pause, stop or save, and these are not counted together. With 0 there none is copied, with or without a run. So if you want to look first, set it to 0, turn on "Sync resume positions" and do a dry run.
 
@@ -214,7 +214,7 @@ Other rows are copies. The detail shows both positions. A copy that was only pla
 - `position_not_saved`: Plex accepted the write but still showed the old position. After two writes in a row that Plex didn't save, the run writes no more positions to Plex.
 - `position_plex_unknown`: Plex didn't say what was playing, or stopped answering. A single failed read shows its error instead.
 
-A later run tries these copies again, and so does the next pause, stop or save of the item. A `position_in_credits` row comes back in every full apply run until you play the item on or finish it.
+The next full apply run tries these copies again, and so does the next pause or stop of the item in Plex. A save in Shoko does so only with a new position, at least 5 seconds away from the last one. A `position_in_credits` row comes back in every full apply run until you play the item on or finish it.
 
 ## Other Plex users
 
