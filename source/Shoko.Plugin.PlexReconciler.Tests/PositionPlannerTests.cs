@@ -168,15 +168,15 @@ public sealed class PositionPlannerTests
         Assert.Equal(expected, Decide(plex, shoko, (storedPlex, storedShoko)));
 
     [Theory]
-    [InlineData(1320, 300, 90, PositionVerdict.PastThreshold)]
-    [InlineData(300, 1320, 90, PositionVerdict.PastThreshold)]
+    [InlineData(1320, 300, 90, PositionVerdict.PlexPastThreshold)]
+    [InlineData(300, 1320, 90, PositionVerdict.ShokoPastThreshold)]
     [InlineData(1295, 300, 90, PositionVerdict.ToShoko)]
-    [InlineData(1296, 300, 90, PositionVerdict.PastThreshold)]
-    [InlineData(300, 1296, 90, PositionVerdict.PastThreshold)]
-    [InlineData(720, 300, 50, PositionVerdict.PastThreshold)]
-    [InlineData(300, 600, null, PositionVerdict.PastThreshold)] // nothing is written to Plex
+    [InlineData(1296, 300, 90, PositionVerdict.PlexPastThreshold)]
+    [InlineData(300, 1296, 90, PositionVerdict.ShokoPastThreshold)]
+    [InlineData(720, 300, 50, PositionVerdict.PlexPastThreshold)]
+    [InlineData(300, 600, null, PositionVerdict.ShokoPastThreshold)] // nothing is written to Plex
     [InlineData(600, 300, null, PositionVerdict.ToShoko)] // 90% counts towards Shoko
-    [InlineData(1296, 300, null, PositionVerdict.PastThreshold)]
+    [InlineData(1296, 300, null, PositionVerdict.PlexPastThreshold)]
     [InlineData(0, 300, null, PositionVerdict.Store)] // nothing to copy, so no threshold
     [InlineData(1320, 1320, 90, PositionVerdict.Store)]
     public void I5_a_position_at_or_past_the_played_threshold_is_not_copied(
@@ -186,10 +186,34 @@ public sealed class PositionPlannerTests
     [Fact]
     public void I5_without_a_duration_nothing_is_copied()
     {
-        Assert.Equal(PositionVerdict.PastThreshold, PositionPlanner.Decide(
+        Assert.Equal(PositionVerdict.PlexPastThreshold, PositionPlanner.Decide(
             new PlexSide(600_000, 0, null), new ShokoSide(0, null, null), null, 90));
-        Assert.Equal(PositionVerdict.PastThreshold, PositionPlanner.Decide(
+        Assert.Equal(PositionVerdict.ShokoPastThreshold, PositionPlanner.Decide(
             new PlexSide(0, 0, null), new ShokoSide(600_000, null, null), null, 90));
+    }
+
+    // W-5: after a winner that was not copied, the caller stores the other side's position and leaves the winner's
+    // as it was, here none.
+    [Fact]
+    public void W5_a_Shoko_position_that_was_not_copied_does_not_bring_back_the_one_in_Plex()
+    {
+        var (viewed, updated, changed) = Times(Newer.Shoko);
+        Assert.Equal(PositionVerdict.ShokoPastThreshold, Decide(600, 1320, null, viewed, updated, changed));
+
+        Assert.Equal(PositionVerdict.Nothing, Decide(600, 0, (600, 0))); // Shoko went back to none
+        Assert.Equal(PositionVerdict.ToPlex, Decide(600, 840, (600, 0)));
+        Assert.Equal(PositionVerdict.ToShoko, Decide(720, 0, (600, 0)));
+    }
+
+    [Fact]
+    public void W5_a_Plex_position_that_was_not_copied_does_not_bring_back_the_one_in_Shoko()
+    {
+        var (viewed, updated, changed) = Times(Newer.Plex);
+        Assert.Equal(PositionVerdict.PlexPastThreshold, Decide(1320, 600, null, viewed, updated, changed));
+
+        Assert.Equal(PositionVerdict.Nothing, Decide(0, 600, (0, 600))); // Plex went back to none
+        Assert.Equal(PositionVerdict.ToShoko, Decide(840, 600, (0, 600)));
+        Assert.Equal(PositionVerdict.ToPlex, Decide(0, 720, (0, 600)));
     }
 
     [Fact]

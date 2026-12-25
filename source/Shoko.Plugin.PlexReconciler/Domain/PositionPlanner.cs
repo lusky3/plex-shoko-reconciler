@@ -22,8 +22,16 @@ public enum PositionVerdict
     ToPlex,
     Conflict,
 
-    /// <summary>The newer position is not copied because of the played threshold.</summary>
-    PastThreshold,
+    /// <summary>
+    /// Plex's position wins but is not copied because of the played threshold. The caller stores Shoko's (W-5).
+    /// </summary>
+    PlexPastThreshold,
+
+    /// <summary>
+    /// Shoko's position wins but is not copied because of the played threshold, or because the threshold is unknown.
+    /// The caller stores Plex's (W-5).
+    /// </summary>
+    ShokoPastThreshold,
 }
 
 /// <summary>
@@ -84,11 +92,11 @@ public static class PositionPlanner
             return PositionVerdict.Store;
         // Without a duration the percentage is unknown, and it counts as reached.
         if (plex.DurationMs <= 0 || winnerMs * 100 >= plex.DurationMs * (thresholdPercent ?? FallbackThreshold))
-            return PositionVerdict.PastThreshold;
+            return fromPlex ? PositionVerdict.PlexPastThreshold : PositionVerdict.ShokoPastThreshold;
         if (fromPlex)
             return PositionVerdict.ToShoko;
         // Nothing is written to Plex by a guessed threshold (I-5).
-        return thresholdPercent is null ? PositionVerdict.PastThreshold : PositionVerdict.ToPlex;
+        return thresholdPercent is null ? PositionVerdict.ShokoPastThreshold : PositionVerdict.ToPlex;
     }
 
     /// <summary>Whether two positions count as the same.</summary>
