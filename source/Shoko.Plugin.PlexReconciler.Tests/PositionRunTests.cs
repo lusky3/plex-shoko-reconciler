@@ -1264,6 +1264,46 @@ public sealed class PositionRunTests : IDisposable
         Assert.Empty(_h.PositionStore.All(Scope));
     }
 
+    // As a real answer gives it: both sides have a position and nothing says which is newer, so a row would show both.
+    [Fact]
+    public async Task AnAbsurdPlexPositionDoesNotEndTheRun()
+    {
+        Add(1, plex: 0, shoko: 10);
+        Add(2, plex: 10, shoko: 0);
+        var listed = await ListedByPlex("""{"ratingKey": "1", "viewOffset": 9223372036854775807, "duration": 1440000}""");
+        Change(1, item => item with { ViewOffsetMs = listed.ViewOffsetMs, DurationMs = listed.DurationMs });
+
+        Assert.Equal([("rk2", "applied", "position_plex_newer", "Plex 0:10:00, Shoko none")], PositionRows(await _h.Run()));
+
+        Assert.Null(Stored());
+    }
+
+    private static async Task<PlexItem> ListedByPlex(string entry)
+    {
+        using var http = new HttpClient(new Answer($$$"""{"MediaContainer": {"totalSize": 1, "Metadata": [{{{entry}}}]}}"""));
+        var client = new PlexClient(
+            http, () => new PlexConnection(Server, "token"), null, null, PlexClient.DefaultPageSize, PlexClient.DefaultMaxPages);
+        return Assert.Single(await client.ListEpisodesAsync(4, TestContext.Current.CancellationToken));
+    }
+
+    private sealed class Answer(string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage { Content = new StringContent(body) });
+    }
+
+    // The longest position Shoko can hand out: its type is a TimeSpan, so it can always be shown.
+    [Fact]
+    public async Task TheLongestShokoPositionCanBeListed()
+    {
+        Add(1, plex: 10, shoko: 0);
+        Positions.Shoko[1] = new ShokoPosition((long)Math.Round(TimeSpan.MaxValue.TotalMilliseconds), null, false, false);
+
+        var row = Assert.Single(PositionRows(await _h.Run()));
+
+        Assert.Equal(("position_conflict", "Plex 0:10:00, Shoko 256204778:48:05"), (row.Reason, row.Detail));
+    }
+
     [Fact]
     public async Task AnUnreadablePlexPositionDoesNotKeepTheItemFromTheWatchSync()
     {

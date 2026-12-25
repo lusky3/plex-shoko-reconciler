@@ -41,6 +41,9 @@ public sealed class PlexPositionTests
     [InlineData(""", "viewOffset": 1.5, "duration": {}""", null, 0)]
     [InlineData(""", "viewOffset": null, "duration": "\ud800" """, 0, 0)]
     [InlineData(""", "viewOffset": "\ud800" """, null, 0)]
+    [InlineData(""", "viewOffset": 2147483647, "duration": 2147483647""", 2147483647, 2147483647)]
+    [InlineData(""", "viewOffset": 2147483648, "duration": 2147483648""", null, 0)]
+    [InlineData(""", "viewOffset": 9223372036854775807, "duration": "9223372036854775807" """, null, 0)]
     [InlineData("", 0, 0)]
     public async Task AListingReadsPositionAndLength(string members, int? offset, long duration)
     {

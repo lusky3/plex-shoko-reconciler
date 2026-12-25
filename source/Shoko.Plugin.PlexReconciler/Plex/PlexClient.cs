@@ -600,8 +600,8 @@ public sealed partial class PlexClient : IPlexClient
     }
 
     /// <summary>
-    /// A position or a length: 0 when it is missing, <c>null</c> when it can't be read or is negative. Only position sync
-    /// uses them, so nothing in them fails the item.
+    /// A position or a length: 0 when it is missing, <c>null</c> when it can't be read, is negative or is longer than any
+    /// video (almost 25 days). Only position sync uses them, so nothing in them fails the item.
     /// </summary>
     private static long? OptionalMilliseconds(JsonElement entry, string name)
     {
@@ -609,7 +609,7 @@ public sealed partial class PlexClient : IPlexClient
         {
             if (!entry.TryGetProperty(name, out var el) || el.ValueKind == JsonValueKind.Null)
                 return 0;
-            return ParseInt64(el) is >= 0 and var value ? value : null;
+            return ParseInt64(el) is >= 0 and <= int.MaxValue and var value ? value : null;
         }
         catch (Exception ex) when (IsMalformedBody(ex))
         {
