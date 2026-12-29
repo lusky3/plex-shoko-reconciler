@@ -18,10 +18,10 @@
     "check:all": "pnpm run check && pnpm run check:dotnet"
   },
   "devDependencies": {
-    "@types/node": "24.19.4",
+    "@types/node": "24.19.5",
     "@vitest/coverage-v8": "5.1.2",
-    "oxlint": "1.95.0",
-    "typescript": "7.0.2",
+    "oxlint": "1.99.0",
+    "typescript": "7.1.2",
     "vitest": "5.1.2"
   }
 }
