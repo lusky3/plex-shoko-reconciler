@@ -132,9 +132,9 @@ public sealed class PluginRegistrationTests : IDisposable
     }
 
     [Fact]
-    public void TheHostedServicesAreTheWorkerTheRoutesUseAndThePositionLoop() =>
+    public void TheHostedServicesAreTheWorkerTheRoutesUseThePositionLoopAndTheWatchTriggerLoop() =>
         Assert.Equal(
-            [_provider.GetRequiredService<ReconcileWorker>(), _provider.GetRequiredService<PositionLoop>()],
+            [_provider.GetRequiredService<ReconcileWorker>(), _provider.GetRequiredService<PositionLoop>(), _provider.GetServices<IHostedService>().OfType<ShokoWatchTriggerLoop>().Single()],
             _provider.GetServices<IHostedService>());
 
     [Fact]
@@ -187,10 +187,13 @@ public sealed class PluginRegistrationTests : IDisposable
     {
         var data = new Mock<IVideoUserData>();
         data.SetupGet(d => d.IsWatched).Returns(watched);
+        data.SetupGet(d => d.LastPlayedAt).Returns(DateTime.Now);
+        data.SetupGet(d => d.PlaybackCount).Returns(1);
         data.SetupGet(d => d.ProgressPosition).Returns(TimeSpan.FromMinutes(10));
         change?.Invoke(data);
         var owner = new Mock<IUser>();
         owner.SetupGet(u => u.LocalID).Returns(user);
+        owner.SetupGet(u => u.IsAnidbUser).Returns(true);
         var video = new Mock<IVideo>();
         video.SetupGet(v => v.LocalID).Returns(7);
         _userData.Raise(
@@ -264,7 +267,9 @@ public sealed class PluginRegistrationTests : IDisposable
         Raise(watched: true);
 
         Assert.False(PositionQueued);
-        Assert.True(RunQueued);
+        // The run waits for the MyList to show the watch (specs/shoko-watch-trigger.md), so none is queued yet.
+        Assert.False(RunQueued);
+        Assert.Equal(1, _provider.GetRequiredService<ShokoWatchTrigger>().Waiting);
     }
 
     [Fact]
@@ -300,7 +305,8 @@ public sealed class PluginRegistrationTests : IDisposable
         Raise(watched: true, change: data => data.SetupGet(d => d.ProgressPosition).Throws(new InvalidOperationException("boom")));
 
         Assert.False(PositionQueued);
-        Assert.True(RunQueued);
+        Assert.False(RunQueued);
+        Assert.Equal(1, _provider.GetRequiredService<ShokoWatchTrigger>().Waiting);
     }
 
     [Fact]

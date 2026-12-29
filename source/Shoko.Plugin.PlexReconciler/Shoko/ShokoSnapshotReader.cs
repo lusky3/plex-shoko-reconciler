@@ -22,8 +22,18 @@ public sealed class ShokoSnapshotReader(
     IVideoService videos,
     IMylistService mylist,
     IReconcileSettings settings,
-    TimeProvider time) : IShokoSnapshotReader
+    TimeProvider time) : IShokoSnapshotReader, IMyListCache
 {
+    /// <summary>
+    /// Only <c>Cache</c>: <c>MylistService.ResolveFetchMode</c> keeps a mode that has any transport flag as it is, so the
+    /// setting's <c>Http</c> is not added, and <c>GetEntriesAsync</c> skips its HTTP branch (Shoko 6.0.0 and 6.0.1). With
+    /// <c>IgnoreTimeCheck</c> a cache that is not empty is returned however old it is; an empty one is returned as it is.
+    /// </summary>
+    internal const MylistFetchMode CacheOnly = MylistFetchMode.Cache | MylistFetchMode.IgnoreTimeCheck;
+
+    public async Task<MyListIndex> ReadCachedAsync(CancellationToken ct) =>
+        new((await mylist.GetEntriesAsync(CacheOnly, ct).ConfigureAwait(false)).Select(ToSnapshotEntry));
+
     public async Task<ShokoSnapshot> ReadAsync(CancellationToken ct)
     {
         IReadOnlyList<MylistEntry> entries;

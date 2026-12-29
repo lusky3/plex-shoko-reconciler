@@ -88,6 +88,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         services.AddSingleton<ReportReader>();
         services.AddSingleton<ShokoSnapshotReader>();
         services.AddSingleton<IShokoSnapshotReader>(sp => sp.GetRequiredService<ShokoSnapshotReader>());
+        services.AddSingleton<IMyListCache>(sp => sp.GetRequiredService<ShokoSnapshotReader>());
         services.AddSingleton<ShokoWatchWriter>();
         services.AddSingleton<IShokoWatchWriter>(sp => sp.GetRequiredService<ShokoWatchWriter>());
         services.AddSingleton<IShokoUserReader, ShokoUserReader>();
@@ -104,10 +105,18 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         services.AddSingleton<ReconcileRunner>();
         services.AddSingleton<ReconcileWorker>();
         services.AddSingleton<PositionLoop>();
+        services.AddSingleton(sp => new ShokoWatchTrigger(
+            sp.GetRequiredService<IReconcileSettings>(),
+            sp.GetRequiredService<IShokoSnapshotReader>(),
+            sp.GetRequiredService<IMyListCache>(),
+            () => sp.GetRequiredService<ReconcileWorker>().Enqueue(new TriggerRequest(null, true, Domain.RunSources.ShokoEvent)),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetService<ILogger<ShokoWatchTrigger>>()));
         services.AddSingleton<PlexLinkService>();
         services.AddSingleton<IPlexServerProbe, PlexServerProbe>();
         services.AddHostedService(sp => sp.GetRequiredService<ReconcileWorker>());
         services.AddHostedService(sp => sp.GetRequiredService<PositionLoop>());
+        services.AddHostedService<ShokoWatchTriggerLoop>();
     }
 
     public static void RegisterServices(IApplicationBuilder application, IApplicationPaths applicationPaths) =>
@@ -122,7 +131,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         LoadRules(settings, logger);
         // Before the hosted services start, so the first run already sees PXAR's writes.
         serviceProvider.GetService<PxarLedgerDropIn>()?.Run();
-        var worker = serviceProvider.GetRequiredService<ReconcileWorker>();
+        var trigger = serviceProvider.GetRequiredService<ShokoWatchTrigger>();
         var writer = serviceProvider.GetRequiredService<ShokoWatchWriter>();
         var positions = serviceProvider.GetRequiredService<ShokoPositions>();
         var seen = serviceProvider.GetRequiredService<SeenShokoPositions>();
@@ -132,7 +141,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         {
             // First, because it never throws: an error in either one leaves the other alone.
             OnPositionSaved(e, settings, positions, seen, loop, time, logger);
-            OnVideoUserDataSaved(e, worker, settings, writer.IsWriting);
+            trigger.OnSaved(e, writer.IsWriting);
         };
     }
 
@@ -154,21 +163,6 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         {
             logger?.LogError(ex, "The library, path map and re-watch settings could not be loaded");
         }
-    }
-
-    /// <summary>
-    /// A video saved as watched in Shoko may be an R1 (AniDB to Plex) source: queue a full run. The reconciler's own
-    /// writes (<paramref name="isOwnWrite"/>) are ignored, so a run never triggers itself.
-    /// </summary>
-    internal static void OnVideoUserDataSaved(
-        VideoUserDataSavedEventArgs e,
-        ReconcileWorker worker,
-        IReconcileSettings settings,
-        Func<int, bool> isOwnWrite)
-    {
-        if (!e.UserData.IsWatched || isOwnWrite(e.Video.LocalID) || !TriggerEnabled(settings))
-            return;
-        worker.Enqueue(new TriggerRequest(null, true, Domain.RunSources.ShokoEvent));
     }
 
     /// <summary>
@@ -198,19 +192,6 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         catch (Exception ex)
         {
             logger?.LogWarning("A position saved in Shoko could not be taken in ({Error})", PositionErrors.TextOf(ex));
-        }
-    }
-
-    /// <summary>This runs inside Shoko's own save, which must not fail because the plugin settings cannot be loaded.</summary>
-    private static bool TriggerEnabled(IReconcileSettings settings)
-    {
-        try
-        {
-            return settings.Current.EnableR1EventTrigger;
-        }
-        catch (Exception)
-        {
-            return false;
         }
     }
 }

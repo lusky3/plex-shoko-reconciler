@@ -34,6 +34,13 @@ public interface IShokoSnapshotReader
     ShokoVideoEntry? GetVideo(int videoId);
 }
 
+/// <summary>Shoko's MyList as it is in Shoko's own cache, read without ever asking AniDB.</summary>
+public interface IMyListCache
+{
+    /// <summary>The cached MyList; empty when Shoko has none yet. Never starts an HTTP or UDP request.</summary>
+    Task<MyListIndex> ReadCachedAsync(CancellationToken ct);
+}
+
 /// <summary>Shoko's users and their watch data, for the pairs of Plex accounts and Shoko users.</summary>
 public interface IShokoUserReader
 {
