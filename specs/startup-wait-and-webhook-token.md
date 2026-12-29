@@ -61,7 +61,7 @@ With polling on, the worker queues a run as soon as its hosted service starts. S
 9. The confirm GET changes nothing; a cross-origin POST is refused with 403 and an anonymous one is refused; neither changes the token.
 10. The token appears in no captured log line, no report file, no `/pxar/healthz` or runs API body, and no `Location` header.
 11. With an empty token the panel says the webhook is disabled.
-12. README and SPEC.md describe the waiting state and the token panel, and README "Triggers and API" has the Tautulli test-dialog note.
+12. README and SPEC.md describe the waiting state and the token panel, and [Triggers and API](../docs/triggers-and-api.md) has the Tautulli test-dialog note.
 13. The token answer has a hidden "Copy" button for the new token and one inline script; its `Content-Security-Policy` is the usual `/pxar` policy plus `script-src` with that script's SHA-256 hash, and the script contains no token. Every other `/pxar` page has no script and the usual policy.
 14. After a `StartupFailedException`, `/pxar/healthz` answers 503 with that reason although only one run failed.
 15. When the start-up wait ends, it clears only its own `waiting`: if a run (such as a scheduled action) found Shoko not ready while start-up finished, the status stays `waiting`.
