@@ -35,7 +35,7 @@ Add the plugin's repository to Shoko, then install from there:
 3. Open Settings > Plugin Management > Browse, find "Plex AniDB Reconciler" and press "Install". Shoko shows the release notes first; confirm there.
 4. When the plugin is listed under Installed with a "Restart required" badge, restart Shoko. Plugins register their services when the server starts.
 
-Shoko shows a release candidate by its number: `v0.1.0-rc.10` is `0.1.0-dev.10` or `0.1.0.10`.
+Shoko shows a release candidate by its number: `v0.1.0-rc.11` is `0.1.0-dev.11` or `0.1.0.11`.
 
 ### Updating to a newer release candidate
 
@@ -43,7 +43,7 @@ If you come from rc.8 or older and ticked a movie library there, read [Movie lib
 
 Install the new version from Browse as above and restart Shoko. All releases so far are release candidates, which Shoko files under its Dev channel. A stable Shoko server doesn't list those under "Check For Updates" and doesn't install them by itself. On Shoko 6.0.1 you can change that for all plugins with the environment variable `SHOKO_PLUGIN_UPDATE_CHANNEL=Dev`.
 
-Update Shoko to 6.0.1 before you go from rc.7 or older to rc.8 or newer. Those candidates were all plain `0.1.0`, and Shoko 6.0.0 takes that for a newer version than `0.1.0.10`: it goes on loading the old one, and Browse lists the new one only under "Show older versions". If you stay on 6.0.0, uninstall the old version first, with "Remove plugin configuration" unticked, then install `0.1.0-dev.10` from "Show older versions". Uninstalling leaves the ledger and the reports in place.
+Update Shoko to 6.0.1 before you go from rc.7 or older to rc.8 or newer. Those candidates were all plain `0.1.0`, and Shoko 6.0.0 takes that for a newer version than `0.1.0.11`: it goes on loading the old one, and Browse lists the new one only under "Show older versions". If you stay on 6.0.0, uninstall the old version first, with "Remove plugin configuration" unticked, then install `0.1.0-dev.11` from "Show older versions". Uninstalling leaves the ledger and the reports in place.
 
 ### By hand
 
@@ -304,7 +304,7 @@ Most settings are on the plugin's entry in Shoko's settings page. Shoko's Web UI
 | Webhook token | `WebhookToken` | random, 32 hex characters | Shared secret for the Plex webhook and `/pxar/trigger`. Empty or only spaces: the webhook is disabled and `/pxar/trigger` accepts only a Shoko admin API key. Masked in the settings page, so you can't read it there. The "Webhook token" panel on the Status page generates a new one and shows it once, with a Copy button and the Tautulli and Plex settings to paste it into. |
 | Shoko user id | `ShokoUserId` | empty | The Shoko user the Plex owner syncs with: its watch data is read and written. Empty uses the first admin user. |
 
-The release after `0.1.0-rc.10` no longer has "Snapshot max age (hours)" (`SnapshotMaxAgeHours`). It never had an effect, because Shoko doesn't say when it fetched the MyList. A stored configuration that still has the key loads, Shoko ignores it and drops it the next time the file is saved, and going back to `0.1.0-rc.10` works.
+`0.1.0-rc.11` no longer has "Snapshot max age (hours)" (`SnapshotMaxAgeHours`). It never had an effect, because Shoko doesn't say when it fetched the MyList. A stored configuration that still has the key loads, Shoko ignores it and drops it the next time the file is saved, and going back to `0.1.0-rc.10` works.
 
 ## Rules
 
