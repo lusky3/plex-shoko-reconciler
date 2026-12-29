@@ -66,6 +66,19 @@ public sealed class ShokoAdapterTests
     }
 
     [Fact]
+    public async Task TheWatchTriggerReadsOnlyShokosCacheAndNothingElseOfTheMyListApi()
+    {
+        var mylist = Mylist(new MylistEntry { FileID = 123, EpisodeID = 50, AnimeID = 7, IsViewed = true });
+
+        var index = await Reader(mylist, new Mock<IVideoService>()).ReadCachedAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(index.FidWatched(123));
+        // No Http, no Udp, no Auto (which takes the setting's Http), and no other call.
+        mylist.Verify(m => m.GetEntriesAsync(MylistFetchMode.Cache | MylistFetchMode.IgnoreTimeCheck, It.IsAny<CancellationToken>()), Times.Once());
+        mylist.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task ReadsFilesAndMyListIntoTheDomainModel()
     {
         var videos = new Mock<IVideoService>();

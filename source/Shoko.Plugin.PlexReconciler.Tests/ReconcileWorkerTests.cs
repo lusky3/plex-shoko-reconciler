@@ -1025,16 +1025,6 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Fact]
-    public void AWatchedEventWithUnloadableSettingsQueuesNothingAndDoesNotThrow()
-    {
-        var worker = Worker();
-        _h.Config.EnableR1EventTrigger = true;
-        _settings.Throw = new ConfigurationValidationFailure();
-        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.PlaybackEnd, true), worker, _settings, _ => false);
-        Assert.False(worker.TryDequeue(out _));
-    }
-
-    [Fact]
     public async Task AHugeStoredSnapshotAgeAndBlankPathMapRowsDoNotStopARun()
     {
         _h.Config.SnapshotMaxAgeHours = int.MaxValue;
@@ -1320,55 +1310,6 @@ public sealed class ReconcileWorkerTests : IDisposable
         Assert.Equal(
             ["Plex token", "Plex URL", "Plex libraries"],
             ReconcileWorker.MissingSettings(new PlexReconcilerConfig(), new ReconcileRules()));
-
-    // Shoko event hook ------------------------------------------------------------------------------------------
-    private static VideoUserDataSavedEventArgs Saved(VideoUserDataSaveReason reason, bool watched, int videoId = 1)
-    {
-        var data = new Mock<IVideoUserData>();
-        data.SetupGet(d => d.IsWatched).Returns(watched);
-        var video = new Mock<IVideo>();
-        video.SetupGet(v => v.LocalID).Returns(videoId);
-        return new VideoUserDataSavedEventArgs(reason, new Mock<IUser>().Object, video.Object, data.Object, null!);
-    }
-
-    [Fact]
-    public void AWatchedEventQueuesNothingWhileTheTriggerIsOff()
-    {
-        var worker = Worker();
-        _h.Config.EnableR1EventTrigger = false;
-        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.PlaybackEnd, true), worker, _settings, _ => false);
-        Assert.False(worker.TryDequeue(out _));
-    }
-
-    [Fact]
-    public void AnUnwatchedEventQueuesNothing()
-    {
-        var worker = Worker();
-        _h.Config.EnableR1EventTrigger = true;
-        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.PlaybackEnd, false), worker, _settings, _ => false);
-        Assert.False(worker.TryDequeue(out _));
-    }
-
-    [Fact]
-    public void AWatchedEventQueuesOneFullApplyRun()
-    {
-        var worker = Worker();
-        _h.Config.EnableR1EventTrigger = true;
-        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.UserInteraction, true), worker, _settings, _ => false);
-        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.UserInteraction, true, videoId: 2), worker, _settings, _ => false);
-
-        Assert.Equal(new TriggerRequest(null, true, "shoko_event"), Dequeue(worker));
-        Assert.False(worker.TryDequeue(out _));
-    }
-
-    [Fact]
-    public void TheReconcilersOwnWritesDoNotRetrigger()
-    {
-        var worker = Worker();
-        _h.Config.EnableR1EventTrigger = true;
-        Plugin.OnVideoUserDataSaved(Saved(VideoUserDataSaveReason.None, true, videoId: 5), worker, _settings, id => id == 5);
-        Assert.False(worker.TryDequeue(out _));
-    }
 
     // ---- re-check of an item Plex has not played yet (D-3 to D-6) ------------------------------------------------
 
