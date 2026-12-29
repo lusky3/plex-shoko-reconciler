@@ -22,7 +22,7 @@ public sealed class ShokoAdapterTests
     private readonly PlexReconcilerConfig _config = new();
 
     private ShokoSnapshotReader Reader(Mock<IMylistService> mylist, Mock<IVideoService> videos, DateTimeOffset? now = null) =>
-        new(videos.Object, mylist.Object, new FakeSettings(_config), new FixedTime(now ?? Now));
+        new(videos.Object, mylist.Object, new FixedTime(now ?? Now));
 
     private static Mock<IVideo> Video(int id, string path, int? fid = 123, bool manual = false)
     {
@@ -107,14 +107,10 @@ public sealed class ShokoAdapterTests
         Assert.False(snapshot.Fresh);
     }
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(26)]
-    [InlineData(int.MaxValue)]
-    public async Task NonEmptyMyListIsFreshWhateverTheMaxAge(int maxAgeHours)
+    [Fact]
+    public async Task NonEmptyMyListIsFresh()
     {
-        // Shoko exposes no fetch time, so the age is unknown; an absurd setting must not overflow and fail the run
-        _config.SnapshotMaxAgeHours = maxAgeHours;
+        // Shoko exposes no fetch time, so the age is unknown and a non-empty MyList counts as fetched now
         var mylist = Mylist(new MylistEntry { FileID = 123, EpisodeID = 50, AnimeID = 7 });
         var snapshot = await Reader(mylist, new Mock<IVideoService>()).ReadAsync(TestContext.Current.CancellationToken);
         Assert.True(snapshot.Fresh);

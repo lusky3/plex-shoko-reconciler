@@ -1025,9 +1025,8 @@ public sealed class ReconcileWorkerTests : IDisposable
     }
 
     [Fact]
-    public async Task AHugeStoredSnapshotAgeAndBlankPathMapRowsDoNotStopARun()
+    public async Task BlankPathMapRowsDoNotStopARun()
     {
-        _h.Config.SnapshotMaxAgeHours = int.MaxValue;
         _h.Rules.PathMap = [new PathMapEntry("", ""), null!, new PathMapEntry("/plex", "/shoko"), new PathMapEntry(" ", "/x")];
         _h.NewWatch();
         var worker = Worker();

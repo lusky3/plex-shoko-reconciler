@@ -42,6 +42,7 @@ public class Plugin : IPlugin<PlexReconcilerConfig>, IPluginServiceRegistration,
         Page("Runs", "runs"),
         Page("Reported", "reported"),
         Page("Ledger", "ledger"),
+        Page("Users", "users"),
     ];
 
     private static PluginPage Page(string name, string to) => new()

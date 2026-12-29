@@ -99,13 +99,4 @@ public class MyListIndexTests
         Assert.Null(index.FileState(9));
         Assert.Null(index.FileState(null));
     }
-
-    [Theory]
-    [InlineData(0, true)]
-    [InlineData(25 * 60, true)]
-    [InlineData(26 * 60, false)]
-    [InlineData(-4, true)]
-    [InlineData(-6, false)]
-    public void SnapshotIsFreshRejectsFarFutureButAllowsSmallSkew(int ageMinutes, bool fresh) =>
-        Assert.Equal(fresh, SnapshotFreshness.IsFresh(TimeSpan.FromMinutes(ageMinutes), TimeSpan.FromHours(26)));
 }

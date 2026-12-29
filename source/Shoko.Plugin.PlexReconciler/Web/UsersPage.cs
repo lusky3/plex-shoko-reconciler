@@ -59,8 +59,8 @@ public static class UsersPage
         [FromServices] IReconcileSettings settings, [FromServices] IPlexClient plex, [FromServices] IShokoUserReader users,
         [FromServices] ILogger<ReconcileWorker> logger, CancellationToken ct)
     {
-        if (!PxarUiEndpoints.CanAskPlexServer(settings.Current))
-            return PxarUiEndpoints.SeeOther("/pxar");
+        if (NotReady(settings.Current) is { } next)
+            return PxarUiEndpoints.Page(next);
         var pairs = Stored(settings.Rules);
         ShokoUserList shoko;
         try
@@ -81,6 +81,21 @@ public static class UsersPage
         {
             return PxarUiEndpoints.Page(Render(SavedOnly(pairs, shoko, "Plex could not be reached, so the saved pairs cannot be changed now.")));
         }
+    }
+
+    /// <summary>
+    /// The page for someone who opens Users from the sidebar before Plex is set up, or <c>null</c> when it can be
+    /// shown. It says what to do first: the sidebar leads here at any time, so a redirect would hide the reason.
+    /// </summary>
+    private static string? NotReady(PlexReconcilerConfig config)
+    {
+        if (string.IsNullOrEmpty(config.PlexToken))
+            return PxarHtmlRenderer.Message(
+                "Users", "Plex is not linked yet. Link with Plex on the Status page, then come back here to pair users.", NavPage.Users);
+        if (string.IsNullOrEmpty(config.PlexUrl))
+            return PxarHtmlRenderer.Message(
+                "Users", "No Plex server is chosen yet. Choose one on the Status page, then come back here to pair users.", NavPage.Users);
+        return null;
     }
 
     internal static async Task<IResult> SaveAsync(
@@ -300,7 +315,7 @@ public static class UsersPage
             : table + notes + (v.Problem is null
                 ? PxarHtmlRenderer.Actions(PxarHtmlRenderer.BackToStatus)
                 : PxarHtmlRenderer.Actions(PxarHtmlRenderer.Link(PagePath, "Try again"), PxarHtmlRenderer.BackToStatus)));
-        return PxarHtmlRenderer.Layout("Users", body.ToString(), NavPage.Status);
+        return PxarHtmlRenderer.Layout("Users", body.ToString(), NavPage.Users);
     }
 
     /// <summary>Which accounts are missing from the table, and why. Not known when Plex was not read.</summary>

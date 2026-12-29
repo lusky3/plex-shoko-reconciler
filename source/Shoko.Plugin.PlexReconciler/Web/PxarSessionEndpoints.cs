@@ -32,6 +32,7 @@ public static class PxarSessionEndpoints
         ["runs"] = "/pxar/runs",
         ["reported"] = "/pxar/reported",
         ["ledger"] = "/pxar/ledger",
+        ["users"] = "/pxar/users",
     };
 
     /// <summary>Where <c>to</c> leads: an allow-list lookup, so nothing the caller sent ever reaches a redirect or the page.</summary>

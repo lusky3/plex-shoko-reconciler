@@ -38,11 +38,6 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
     [Display(Name = "Plex client identifier", Description = "Persistent X-Plex-Client-Identifier sent to plex.tv and the Plex server.")]
     public string PlexClientIdentifier { get; set; } = Guid.NewGuid().ToString("D");
 
-    /// <summary>Oldest MyList snapshot (hours) that may still drive R2/R3 writes.</summary>
-    [Display(Name = "Snapshot max age (hours)", Description = "Currently has no effect: Shoko does not expose when the MyList was fetched. An empty MyList is what holds back writes from Plex to AniDB.")]
-    [Range(1, int.MaxValue)]
-    public int SnapshotMaxAgeHours { get; set; } = 26;
-
     /// <summary>Most writes (R1 + R2 + R3 + R5) one apply run performs.</summary>
     [Display(Name = "Max writes per run", Description = "Most changes one apply run makes, counting items marked played on Plex, files marked watched on AniDB and resume positions copied together. The rest wait for the next run. 0 allows none.")]
     [Range(0, int.MaxValue)]
@@ -86,8 +81,6 @@ public class PlexReconcilerConfig : IPluginConfiguration, IVisibleConfiguration,
         var errors = new Dictionary<string, IReadOnlyList<string>>();
         if (config.PollMinutes < 0)
             errors[nameof(PollMinutes)] = ["The poll interval cannot be negative."];
-        if (config.SnapshotMaxAgeHours < 1)
-            errors[nameof(SnapshotMaxAgeHours)] = ["The snapshot max age must be at least 1 hour."];
         if (config.MaxWrites < 0)
             errors[nameof(MaxWrites)] = ["Max writes per run cannot be negative."];
         return errors;
