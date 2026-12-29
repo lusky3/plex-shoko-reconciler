@@ -119,13 +119,13 @@ public sealed class PluginRegistrationTests : IDisposable
         Assert.Same(_provider.GetRequiredService<IPlexClient>(), _provider.GetRequiredService<IPlexPositions>());
 
     [Fact]
-    public void Pages_AreStatusRunsReportedLedger()
+    public void Pages_AreStatusRunsReportedLedgerUsers()
     {
         var pages = new Plugin().GetPages();
 
-        Assert.Equal(["Status", "Runs", "Reported", "Ledger"], pages.Select(p => p.Name));
+        Assert.Equal(["Status", "Runs", "Reported", "Ledger", "Users"], pages.Select(p => p.Name));
         Assert.Equal(
-            ["/pxar/session?to=status", "/pxar/session?to=runs", "/pxar/session?to=reported", "/pxar/session?to=ledger"],
+            ["/pxar/session?to=status", "/pxar/session?to=runs", "/pxar/session?to=reported", "/pxar/session?to=ledger", "/pxar/session?to=users"],
             pages.Select(p => p.Url));
         Assert.All(pages, p => Assert.True(p.CanEmbed));
         Assert.All(pages, p => Assert.Equal(PluginPageVisibility.Admin, p.Visibility));

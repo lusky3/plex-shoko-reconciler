@@ -21,7 +21,6 @@ namespace Shoko.Plugin.PlexReconciler.Shoko;
 public sealed class ShokoSnapshotReader(
     IVideoService videos,
     IMylistService mylist,
-    IReconcileSettings settings,
     TimeProvider time) : IShokoSnapshotReader, IMyListCache
 {
     /// <summary>
@@ -51,10 +50,10 @@ public sealed class ShokoSnapshotReader(
         }
 
         var now = time.GetUtcNow();
-        // The age below is always zero: Shoko does not say when it fetched the MyList, so a non-empty one is taken
-        // as fetched now. SnapshotMaxAgeHours (1 or more) therefore changes nothing until Shoko exposes that time.
+        // Shoko does not say when it fetched the MyList, so a non-empty one is taken as fetched now (fresh) and an
+        // empty one as never fetched (stale).
         DateTimeOffset? fetchedAt = entries.Count == 0 ? null : now;
-        var fresh = fetchedAt is { } at && SnapshotFreshness.IsFresh(now - at, MaxAge(settings.Current.SnapshotMaxAgeHours));
+        var fresh = fetchedAt is not null;
         List<ShokoVideoEntry> files;
         try
         {
@@ -72,11 +71,6 @@ public sealed class ShokoSnapshotReader(
         }
         return new ShokoSnapshot(files, new MyListIndex(entries.Select(ToSnapshotEntry)), fetchedAt, fresh);
     }
-
-    /// <summary>Capped at a century: <see cref="TimeSpan.FromHours(double)"/> overflows on a very large setting.</summary>
-    internal static TimeSpan MaxAge(int hours) => TimeSpan.FromHours(Math.Min(hours, MaxAgeCapHours));
-
-    private const int MaxAgeCapHours = 24 * 365 * 100;
 
     public ShokoVideoEntry? GetVideo(int videoId) => videos.GetVideoByID(videoId) is { } video ? ToEntry(video) : null;
 

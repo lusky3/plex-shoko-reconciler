@@ -696,15 +696,34 @@ public sealed class UsersPageTests : IAsyncDisposable
     // ---- access and escaping -------------------------------------------------------------------------------
 
     [Fact]
-    public async Task WithoutAPlexTokenThePageGoesBackToStatus()
+    public async Task WithoutAServerTheUsersPageSaysToChooseOneFirst()
+    {
+        _h.Config.PlexUrl = "";
+
+        var page = await Send(HttpMethod.Get, Url);
+        var body = await Body(page);
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Contains("No Plex server is chosen yet. Choose one on the Status page, then come back here to pair users.", body);
+        Assert.DoesNotContain("<form", body);
+        _plex.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task WithoutAPlexTokenThePageSaysToLinkPlexFirstAndASaveGoesBackToStatus()
     {
         _h.Config.PlexToken = "";
 
-        foreach (var response in new[] { await Send(HttpMethod.Get, Url), await Save(("user_20", "3")) })
-        {
-            Assert.Equal(HttpStatusCode.SeeOther, response.StatusCode);
-            Assert.Equal("/pxar", response.Headers.Location!.OriginalString);
-        }
+        var page = await Send(HttpMethod.Get, Url);
+        var body = await Body(page);
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Contains("<h1>Users</h1>", body);
+        Assert.Contains("Plex is not linked yet. Link with Plex on the Status page, then come back here to pair users.", body);
+        Assert.Contains("<a href=\"/pxar\">Back to status</a>", body);
+        Assert.DoesNotContain("<form", body);
+
+        var save = await Save(("user_20", "3"));
+        Assert.Equal(HttpStatusCode.SeeOther, save.StatusCode);
+        Assert.Equal("/pxar", save.Headers.Location!.OriginalString);
         Assert.Empty(_rules.UserMappings);
         Assert.DoesNotContain("href=\"/pxar/users\"", await Get("/pxar"));
     }

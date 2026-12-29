@@ -31,7 +31,7 @@ public sealed class PxarExpiredSessionTests : IAsyncDisposable
     private const string WebhookSecret = "WEBHOOK-SECRET-456";
 
     private static readonly string[] SignInAddresses =
-        ["/pxar/session?to=status", "/pxar/session?to=runs", "/pxar/session?to=reported", "/pxar/session?to=ledger"];
+        ["/pxar/session?to=status", "/pxar/session?to=runs", "/pxar/session?to=reported", "/pxar/session?to=ledger", "/pxar/session?to=users"];
 
     /// <summary>Every form route of the admin pages, with the form a browser would send.</summary>
     private static readonly string[] PagePosts =
@@ -219,6 +219,8 @@ public sealed class PxarExpiredSessionTests : IAsyncDisposable
     [InlineData("/pxar/reported", "reported")]
     [InlineData("/pxar/ledger", "ledger")]
     [InlineData("/pxar/ledger?page=2&pageSize=50", "ledger")]
+    [InlineData("/pxar/users", "users")]
+    [InlineData("/pxar/users?x=1", "users")]
     [InlineData("/pxar/run/apply", "status")]
     [InlineData("/pxar/webhook-token", "status")]
     [InlineData("/pxar/link/pending", "status")]

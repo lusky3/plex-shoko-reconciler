@@ -144,6 +144,7 @@ public sealed class PxarSessionTests : IAsyncDisposable
     [InlineData("runs", "/pxar/runs")]
     [InlineData("reported", "/pxar/reported")]
     [InlineData("ledger", "/pxar/ledger")]
+    [InlineData("users", "/pxar/users")]
     public async Task Session_RedirectsToTheNamedPage(string to, string target)
     {
         var cookie = await SignIn();

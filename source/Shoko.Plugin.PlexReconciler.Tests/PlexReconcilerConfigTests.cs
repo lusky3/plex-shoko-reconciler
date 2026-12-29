@@ -39,7 +39,6 @@ public sealed class PlexReconcilerConfigTests
     [Theory]
     [InlineData(nameof(PlexReconcilerConfig.MaxWrites), 0)]
     [InlineData(nameof(PlexReconcilerConfig.PollMinutes), 0)]
-    [InlineData(nameof(PlexReconcilerConfig.SnapshotMaxAgeHours), 1)]
     public void NumbersHaveRanges(string name, int minimum)
     {
         var range = Prop(name).GetCustomAttribute<RangeAttribute>()!;
@@ -51,7 +50,6 @@ public sealed class PlexReconcilerConfigTests
     // A stored value above the effective limit must still load after an upgrade: the runtime clamps it.
     [Theory]
     [InlineData(nameof(PlexReconcilerConfig.PollMinutes))]
-    [InlineData(nameof(PlexReconcilerConfig.SnapshotMaxAgeHours))]
     [InlineData(nameof(PlexReconcilerConfig.MaxWrites))]
     public void NumbersHaveNoUpperBoundInTheSchema(string name)
     {
@@ -78,7 +76,6 @@ public sealed class PlexReconcilerConfigTests
         Assert.Equal("", c.PlexUrl);
         Assert.Equal("", c.PlexToken);
         Assert.True(Guid.TryParse(c.PlexClientIdentifier, out _));
-        Assert.Equal(26, c.SnapshotMaxAgeHours);
         Assert.Equal(500, c.MaxWrites);
         Assert.Equal(0, c.PollMinutes);
         Assert.False(c.EnableR1EventTrigger);
@@ -121,14 +118,36 @@ public sealed class PlexReconcilerConfigTests
     public void OnlyANegativePollIntervalIsRejected(int minutes, bool valid) =>
         Assert.Equal(valid, !Errors(new PlexReconcilerConfig { PollMinutes = minutes }).ContainsKey(nameof(PlexReconcilerConfig.PollMinutes)));
 
+    // The setting was removed because it never had an effect. Shoko leaves a configuration document open and reads
+    // it with unknown members ignored (MissingMemberHandling.Ignore), so a file written by rc.10 still loads, and
+    // a file written without the key loads in rc.10 with the default it always had.
     [Theory]
-    [InlineData(-5, false)]
-    [InlineData(0, false)]
-    [InlineData(1, true)]
-    [InlineData(365 * 24 + 1, true)]
-    [InlineData(int.MaxValue, true)]
-    public void OnlyASnapshotMaxAgeBelowOneIsRejected(int hours, bool valid) =>
-        Assert.Equal(valid, !Errors(new PlexReconcilerConfig { SnapshotMaxAgeHours = hours }).ContainsKey(nameof(PlexReconcilerConfig.SnapshotMaxAgeHours)));
+    [InlineData(26)]
+    [InlineData(0)]
+    [InlineData(-5)]
+    [InlineData(int.MaxValue)]
+    public void AStoredConfigurationThatStillHasTheRemovedKeyLoads(int hours)
+    {
+        var json = $$"""{ "PlexUrl": "http://plex:32400", "SnapshotMaxAgeHours": {{hours}}, "MaxWrites": 7 }""";
+
+        var viaSystemText = System.Text.Json.JsonSerializer.Deserialize<PlexReconcilerConfig>(json)!;
+        var viaNewtonsoft = Newtonsoft.Json.JsonConvert.DeserializeObject<PlexReconcilerConfig>(
+            json, new Newtonsoft.Json.JsonSerializerSettings { MissingMemberHandling = Newtonsoft.Json.MissingMemberHandling.Ignore })!;
+
+        foreach (var loaded in new[] { viaSystemText, viaNewtonsoft })
+        {
+            Assert.Equal("http://plex:32400", loaded.PlexUrl);
+            Assert.Equal(7, loaded.MaxWrites);
+            Assert.Empty(Errors(loaded));
+        }
+    }
+
+    [Fact]
+    public void TheSavedConfigurationNoLongerHasTheRemovedKey()
+    {
+        Assert.Null(typeof(PlexReconcilerConfig).GetProperty("SnapshotMaxAgeHours"));
+        Assert.DoesNotContain("SnapshotMaxAgeHours", System.Text.Json.JsonSerializer.Serialize(new PlexReconcilerConfig()));
+    }
 
     [Fact]
     public void AConfigurationThatLoadedBeforeTheStricterChecksStillLoads()
@@ -136,7 +155,6 @@ public sealed class PlexReconcilerConfigTests
         var stored = new PlexReconcilerConfig
         {
             PollMinutes = int.MaxValue,
-            SnapshotMaxAgeHours = int.MaxValue,
             MaxWrites = int.MaxValue,
         };
         Assert.Empty(Errors(stored));
@@ -218,7 +236,7 @@ public sealed class PlexReconcilerConfigTests
     public void PluginExposesOneDistinctAdminPagePerView()
     {
         var pages = new Plugin().GetPages();
-        // Shoko de-duplicates pages by name and by address, so each must be unique to keep all four in the sidebar.
+        // Shoko de-duplicates pages by name and by address, so each must be unique to keep every entry in the sidebar.
         Assert.Equal(pages.Count, pages.Select(p => p.Name).Distinct().Count());
         Assert.Equal(pages.Count, pages.Select(p => p.Url).Distinct().Count());
         Assert.All(pages, p => Assert.StartsWith("/pxar/session?to=", p.Url, StringComparison.Ordinal));

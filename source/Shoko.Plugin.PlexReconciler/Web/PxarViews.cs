@@ -13,6 +13,7 @@ public enum NavPage
     Runs,
     Reported,
     Ledger,
+    Users,
 }
 
 /// <summary>Why the last attempt did not end well, in the terms the status page explains.</summary>

@@ -100,18 +100,4 @@ public sealed class MyListIndex
         }
         return max;
     }
-
-}
-
-/// <summary>Whether the MyList snapshot is recent enough to drive R2/R3 writes.</summary>
-public static class SnapshotFreshness
-{
-    /// <summary>Tolerated clock skew between the Shoko host and the reconciler's clock.</summary>
-    public static readonly TimeSpan FutureSkew = TimeSpan.FromMinutes(5);
-
-    /// <summary>
-    /// Fresh = not older than <paramref name="maxAge"/> and not (beyond skew) in the future: a bogus future
-    /// timestamp must not pass as fresh forever.
-    /// </summary>
-    public static bool IsFresh(TimeSpan age, TimeSpan maxAge) => -FutureSkew <= age && age < maxAge;
 }
