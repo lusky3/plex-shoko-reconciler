@@ -49,4 +49,9 @@
     <ItemGroup>
         <InternalsVisibleTo Include="Shoko.Plugin.PlexReconciler.Tests" />
     </ItemGroup>
+
+    <ItemGroup>
+        <!-- MIT asks that the license text goes with every copy, so it is part of the release zip. -->
+        <None Include="../../LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
 </Project>
