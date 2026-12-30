@@ -1,5 +1,5 @@
-# Dependabot opens update pull requests. Nothing merges on its own: a person or
 # Dependabot opens update pull requests. Nothing merges on its own.
+#
 # Not covered here: GitHub Actions, the shoko.buildtools tool and global.json.
 # Those updates change files that scripts/factory-guardrails.mjs refuses from a
 # bot, so every such pull request would fail CI.
