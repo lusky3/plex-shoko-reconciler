@@ -51,7 +51,7 @@ Runs when the CI workflow fails for a pull request whose branch name starts with
 
 - After two attempts, or if the PR already has `needs-human`, it stops. On reaching the limit it adds the `needs-human` label and a comment.
 - Otherwise it adds `needs-human-review`, turns off auto-merge on the PR, and comments that an attempt is starting. It then checks out the commit that failed and runs Claude Code with a prompt to reproduce the failure, update the call sites for the new dependency version, and push the fix. The prompt forbids downgrading the dependency, deleting or skipping tests, adding suppressions, and editing any path `AGENTS.md` lists as protected.
-- When the agent has finished, it checks that auto-merge is still off, because Renovate can turn it back on.
+- When the agent has finished, it checks that auto-merge is still off, in case something turned it back on.
 
 ### `ci.yml`
 
@@ -81,9 +81,17 @@ Locally, `pnpm run check` runs lint, typecheck, the vitest tests and then the sc
 
 One limit to know: the script checks diff lines, so it can't tell that a test body was gutted to a trivial assertion. A reviewer has to read changed tests.
 
-## Dependency updates (`renovate.json`)
+## Dependency updates (`.github/dependabot.yml`)
 
-Renovate pins exact versions and GitHub Action digests, and waits 3 days after a release before proposing it. Minor, patch, pin and digest updates merge on their own once CI passes, with three exceptions that wait for a review: packages still at version 0.x, GitHub Actions updates, and the Shoko build tools used in the release build. Major updates wait for a review too. When one of these branches fails CI, `factory-renovate-healer.yml` (above) gets up to two tries at fixing it.
+Dependabot looks for new npm and NuGet versions every Monday and waits 3 days after a release before proposing it. Minor and patch updates come as one pull request per ecosystem, major updates one by one. Nothing merges on its own.
+
+It leaves these alone:
+
+- `Shoko.Abstractions`, `Microsoft.EntityFrameworkCore.Sqlite` and `Microsoft.Data.Sqlite`, which must match what Shoko Server ships. Security updates for them are still proposed.
+- Major versions of `@types/node` and of the `Microsoft.AspNetCore` and `Microsoft.Extensions` packages, which follow Node 24 and .NET 10.
+- GitHub Actions, `shoko.buildtools` and the .NET SDK in `global.json`. The guardrail script refuses changes to those files from a bot, so update them by hand.
+
+When a Dependabot branch fails CI, `factory-renovate-healer.yml` (above) gets up to two tries at fixing it.
 
 ## Setup
 
