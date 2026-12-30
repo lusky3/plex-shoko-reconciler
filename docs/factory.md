@@ -75,7 +75,7 @@ The script reads the diff between the base branch and the pull request. `AGENTS.
 - more test cases were removed than added, unless test removal was allowed by a maintainer's label. It counts xUnit `[Fact]` and `[Theory]` attributes in the test project and vitest `it(` and `test(` cases.
 - an added line skips or focuses a test, or suppresses a warning or a lint rule. This covers C# (`Skip =`, `#pragma warning disable`, `SuppressMessage` and others), MSBuild files (`NoWarn`, `WarningLevel`, a `Nullable` other than `enable`, analyzers turned off, changes to `TreatWarningsAsErrors`) and TypeScript (`.skip(`, `.only(`, `@ts-ignore` and others).
 - a dependency version goes down, a `package.json` version stops being an exact pin, or a NuGet version floats or is a range.
-- a pull request written by an agent changes a protected path: the workflows, the guardrail script, `renovate.json`, and the gate configuration files listed in `AGENTS.md`. A pull request counts as written by an agent when any commit has a bot author, committer or co-author, or, in CI, when its branch name starts with `claude/`, `renovate/` or `dependabot/` or a bot account opened it. Renovate's own digest and tool version bumps are exempt.
+- a pull request written by an agent changes a protected path: the workflows, the guardrail script, `renovate.json`, and the gate configuration files listed in `AGENTS.md`. A pull request counts as written by an agent when any commit has a bot author, committer or co-author, or, in CI, when its branch name starts with `claude/`, `renovate/` or `dependabot/` or a bot account opened it. Dependabot's own action pin and tool version bumps are exempt: when `dependabot[bot]` opened the pull request and is the only author of every commit on that path (GitHub may be the committer; any co-author ends the exemption), the script lets through a `uses:` line that gets a new full commit SHA for the same action, and a version-number-only change to `global.json`, `.config/dotnet-tools.json` or `mise.toml`. Renovate gets no exemption.
 
 Locally, `pnpm run check` runs lint, typecheck, the vitest tests and then the script against `origin/main`. `pnpm run check:dotnet` runs the .NET build and tests, and `pnpm run check:all` runs both. Set `BASE_REF` to compare with another ref. The script fails if the ref can't be found, so fetch it first.
 
@@ -83,13 +83,15 @@ One limit to know: the script checks diff lines, so it can't tell that a test bo
 
 ## Dependency updates (`.github/dependabot.yml`)
 
-Dependabot looks for new npm and NuGet versions every Monday and waits 3 days after a release before proposing it. Minor and patch updates come as one pull request per ecosystem, major updates one by one. Nothing merges on its own.
+Dependabot looks for new npm, NuGet and GitHub Actions versions every Monday and waits 3 days after a release before proposing it. Minor and patch updates of npm and NuGet packages come as one pull request per ecosystem, and major updates and GitHub Actions updates one by one. Nothing merges on its own.
 
 It leaves these alone:
 
 - `Shoko.Abstractions`, `Microsoft.EntityFrameworkCore.Sqlite` and `Microsoft.Data.Sqlite`, which must match what Shoko Server ships. Security updates for them are still proposed.
 - Major versions of `@types/node` and of the `Microsoft.AspNetCore` and `Microsoft.Extensions` packages, which follow Node 24 and .NET 10.
-- GitHub Actions, `shoko.buildtools` and the .NET SDK in `global.json`. The guardrail script refuses changes to those files from a bot, so update them by hand.
+- The .NET SDK in `global.json`. Update it by hand.
+
+GitHub Actions and `shoko.buildtools` are covered. Their files are protected, so these pull requests pass the guardrail only through the Dependabot exemption described above. Dependabot finds `.config/dotnet-tools.json` by looking in each NuGet project directory and its parents.
 
 When a Dependabot branch fails CI, `factory-renovate-healer.yml` (above) gets up to two tries at fixing it.
 
