@@ -1,0 +1,78 @@
+# Dependabot opens update pull requests. Nothing merges on its own: a person or
+# Dependabot opens update pull requests. Nothing merges on its own.
+# Not covered here: GitHub Actions, the shoko.buildtools tool and global.json.
+# Those updates change files that scripts/factory-guardrails.mjs refuses from a
+# bot, so every such pull request would fail CI.
+#
+# The ignore rules name update types on purpose. That form stops version updates
+# only; security updates still come through.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    # Same as minimumReleaseAge in pnpm-workspace.yaml.
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore
+    groups:
+      npm-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # The project runs on Node 24.
+      - dependency-name: "@types/node"
+        update-types:
+          - version-update:semver-major
+
+  - package-ecosystem: nuget
+    directories:
+      - "/source/Shoko.Plugin.PlexReconciler"
+      - "/source/Shoko.Plugin.PlexReconciler.Tests"
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore
+    groups:
+      nuget-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # These must match what Shoko Server ships: the plugin loads the server's
+      # copy at run time, and a newer version here can stop it from loading.
+      - dependency-name: "Shoko.Abstractions"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      - dependency-name: "Microsoft.EntityFrameworkCore.Sqlite"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      - dependency-name: "Microsoft.Data.Sqlite"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      # Changes .config/dotnet-tools.json, a protected file.
+      - dependency-name: "shoko.buildtools"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      # Version 11 belongs to .NET 11; the plugin targets .NET 10.
+      - dependency-name: "Microsoft.AspNetCore.*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types:
+          - version-update:semver-major
