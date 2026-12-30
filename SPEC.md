@@ -98,10 +98,12 @@ Users. The owner is Plex account 1, the account that owns the server, with the S
     │   │   ├── ReconcileWorker.cs               # background loop, start-up wait, run recording
     │   │   ├── RunModels.cs                     # RunScope, RunResult, LeftOutUser, TriggerRequest
     │   │   ├── SeenShokoPositions.cs            # when positions in Shoko changed, as far as the plugin saw it
+    │   │   ├── ShokoWatchTrigger.cs             # remembers new watches saved in Shoko and queues a run once Shoko's MyList shows them
+    │   │   ├── ShokoWatchTriggerLoop.cs         # hosted service that runs the trigger's checks when they are due
     │   │   ├── TriggerQueue.cs                  # bounded queue of run requests, coalescing, closing, EnqueueOutcome
     │   │   └── WorkerStatus.cs                  # the worker's health snapshot
     │   ├── Shoko/
-    │   │   ├── IShokoPorts.cs                   # IShokoSnapshotReader, IShokoUserReader, IShokoWatchWriter, ShokoSnapshot, ShokoException
+    │   │   ├── IShokoPorts.cs                   # IShokoSnapshotReader, IMyListCache, IShokoUserReader, IShokoWatchWriter, ShokoSnapshot, ShokoException
     │   │   ├── OwnWrites.cs                     # marks the plugin's own saves in Shoko
     │   │   ├── ShokoPositions.cs                # IUserDataService adapter for resume positions
     │   │   ├── ShokoReadiness.cs                # ShokoNotReadyException and the "database not ready" check
@@ -190,6 +192,7 @@ Users. The owner is Plex account 1, the account that owns the server, with the S
         ├── ShokoPositionTests.cs                # ShokoPositions
         ├── ShokoReadinessTests.cs               # ShokoReadiness
         ├── ShokoTimeTests.cs                    # ShokoTime
+        ├── ShokoWatchTriggerTests.cs            # ShokoWatchTrigger and ShokoWatchTriggerLoop
         ├── SyncWithPlexActionsTests.cs          # the quick actions
         ├── TempDirectory.cs                     # a temporary directory removed on dispose
         ├── TokenGuardTests.cs                   # TokenGuard
@@ -218,7 +221,7 @@ Service registration (`RegisterServices(IServiceCollection, IApplicationPaths)`)
 - `IPlexOAuthClient` is a typed `HttpClient` for `https://plex.tv/` with a 30 second timeout.
 - Neither client follows redirects, so the `X-Plex-Token` header can't be carried to another host. A 3xx answer is a `PlexException` of kind `Redirect`. From the Plex server its message says that the Plex URL redirects and that the final address must be set; the `Location` value is never included.
 - `PlexException` carries a `PlexFailureKind` (`TokenRejected` for HTTP 401, `NoAnswer` for a timeout or a connection failure, `Redirect` for a 3xx, `ServerChanged` for a run that stopped because the Plex address or token changed while it was reading (section 5.4), `Other` for the rest) and the HTTP status when there was an answer. The worker keeps the kind of the failure that ended a run (`WorkerStatus.LastPlexFailure`), and the admin pages choose their explanation from it, not from message text.
-- Singletons: `LedgerStore` (`ledger.sqlite` in the data directory), `PxarLedgerDropIn` (the data directory, section 5.5), `ReportWriter` (`reports/` in the data directory, keeping 200 runs), `ReportReader`, `ShokoSnapshotReader` (also as `IShokoSnapshotReader`), `ShokoWatchWriter` (also as `IShokoWatchWriter`), `ShokoUserReader` (as `IShokoUserReader`), `ShokoPositions` (also as `IShokoPositions`), `PositionStore`, `SeenShokoPositions`, `PairedCopies`, `PairedPositions`, `PositionLookup`, `PositionSync`, `PositionQueue`, `ReconcileRunner`, `ReconcileWorker` and `PositionLoop` (both also registered as hosted services), `PlexLinkService`, `IPlexServerProbe` (`PlexServerProbe`, which asks a candidate address for its libraries with a 10 second timeout) and `PxarSessions`. `TimeProvider.System` is registered unless a `TimeProvider` already is.
+- Singletons: `LedgerStore` (`ledger.sqlite` in the data directory), `PxarLedgerDropIn` (the data directory, section 5.5), `ReportWriter` (`reports/` in the data directory, keeping 200 runs), `ReportReader`, `ShokoSnapshotReader` (also as `IShokoSnapshotReader` and `IMyListCache`), `ShokoWatchWriter` (also as `IShokoWatchWriter`), `ShokoUserReader` (as `IShokoUserReader`), `ShokoPositions` (also as `IShokoPositions`), `PositionStore`, `SeenShokoPositions`, `PairedCopies`, `PairedPositions`, `PositionLookup`, `PositionSync`, `PositionQueue`, `ReconcileRunner`, `ShokoWatchTrigger`, `ReconcileWorker` and `PositionLoop` (both also registered as hosted services, as is `ShokoWatchTriggerLoop`), `PlexLinkService`, `IPlexServerProbe` (`PlexServerProbe`, which asks a candidate address for its libraries with a 10 second timeout) and `PxarSessions`. `TimeProvider.System` is registered unless a `TimeProvider` already is.
 - `AddPxarAdminSessions` also adds the `PxarAdmin` authorization policy and the `PxarPage` authentication scheme (section 8). It adds a scheme of the plugin's own and sets no default scheme.
 
 Route registration (`RegisterServices(IApplicationBuilder, IApplicationPaths)`) maps the JSON routes (`MapPxarEndpoints`) and the admin pages (`MapPxarUiEndpoints`, which also maps the `/pxar/session` routes).

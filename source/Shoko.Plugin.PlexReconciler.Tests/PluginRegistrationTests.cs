@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Config.Services;
@@ -14,6 +15,7 @@ using Shoko.Abstractions.User.Services;
 using Shoko.Abstractions.Video;
 using Shoko.Abstractions.Video.Services;
 using Shoko.Plugin.PlexReconciler.Config;
+using Shoko.Plugin.PlexReconciler.Domain;
 using Shoko.Plugin.PlexReconciler.Plex;
 using Shoko.Plugin.PlexReconciler.Runtime;
 using Shoko.Plugin.PlexReconciler.Shoko;
@@ -32,6 +34,8 @@ public sealed class PluginRegistrationTests : IDisposable
     private readonly Mock<IUserService> _users = new();
     private readonly Mock<ISystemService> _system = new();
     private readonly ServiceProvider _provider;
+    private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
+    private readonly WatchedMyList _myList = new();
 
     public PluginRegistrationTests()
     {
@@ -55,6 +59,7 @@ public sealed class PluginRegistrationTests : IDisposable
         _system.Setup(x => x.WaitForStartupAsync()).Returns(new TaskCompletionSource().Task);
 
         var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(_time);
         services.AddLogging();
         services.AddSingleton(configuration.Object);
         services.AddSingleton(Mock.Of<IVideoService>());
@@ -63,6 +68,8 @@ public sealed class PluginRegistrationTests : IDisposable
         services.AddSingleton(_userData.Object);
         services.AddSingleton(_system.Object);
         Plugin.RegisterServices(services, paths.Object);
+        services.AddSingleton<IMyListCache>(_myList);
+        services.AddSingleton<IShokoSnapshotReader>(_myList);
         _provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }
 
@@ -199,6 +206,64 @@ public sealed class PluginRegistrationTests : IDisposable
         _userData.Raise(
             u => u.VideoUserDataSaved += null,
             new VideoUserDataSavedEventArgs(VideoUserDataSaveReason.PlaybackProgress, owner.Object, video.Object, data.Object, null!));
+    }
+
+    /// <summary>A MyList that shows file 501 (episode 11) as watched, and a Shoko that has video 7 as that file.</summary>
+    private sealed class WatchedMyList : IMyListCache, IShokoSnapshotReader
+    {
+        public Task<MyListIndex> ReadCachedAsync(CancellationToken ct) =>
+            Task.FromResult(new MyListIndex([new MyListSnapshotEntry(501, 11, 1, DateTimeOffset.UtcNow, "Normal", true)]));
+
+        public Task<ShokoSnapshot> ReadAsync(CancellationToken ct) => throw new InvalidOperationException("not read by the trigger");
+
+        public ShokoVideoEntry? GetVideo(int videoId) =>
+            videoId == 7 ? new ShokoVideoEntry(7, 501, new EquatableArray<int>([11]), false, new EquatableArray<string>([])) : null;
+    }
+
+    [Fact]
+    public async Task AWatchGoesFromTheEventThroughTheTriggerToOneApplyRunOnTheWorker()
+    {
+        SetUpWithPositions();
+        _config.EnableR1EventTrigger = true;
+        var trigger = _provider.GetRequiredService<ShokoWatchTrigger>();
+
+        Raise(watched: true);
+        Assert.Equal(1, trigger.Waiting);
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await trigger.CheckDueAsync(TestContext.Current.CancellationToken);
+
+        var worker = _provider.GetRequiredService<ReconcileWorker>();
+        Assert.True(worker.TryDequeue(out var request));
+        Assert.Equal(new TriggerRequest(null, true, Domain.RunSources.ShokoEvent), request);
+        Assert.False(worker.TryDequeue(out _));
+        Assert.Equal(0, trigger.Waiting);
+    }
+
+    [Fact]
+    public async Task TheEventOfTheWatchWritersOwnSaveLeavesNothingWaiting()
+    {
+        SetUpWithPositions();
+        _config.EnableR1EventTrigger = true;
+        var user = new Mock<IUser>();
+        user.SetupGet(u => u.LocalID).Returns(1);
+        _users.Setup(u => u.GetUserByID(1)).Returns(user.Object);
+        var video = new Mock<IVideo>();
+        video.SetupGet(v => v.LocalID).Returns(7);
+        Mock.Get(_provider.GetRequiredService<IVideoService>()).Setup(v => v.GetVideoByID(7)).Returns(video.Object);
+        _userData.Setup(u => u.SaveVideoUserData(
+                It.IsAny<IVideo>(), It.IsAny<IUser>(), It.IsAny<global::Shoko.Abstractions.User.Update.VideoUserDataUpdate>(), It.IsAny<VideoUserDataSaveReason>(), It.IsAny<bool>()))
+            .Returns(() =>
+            {
+                Raise(watched: true);
+                return Task.FromResult(Mock.Of<IVideoUserData>());
+            });
+
+        await _provider.GetRequiredService<IShokoWatchWriter>().WriteWatchedAsync(7, _time.GetUtcNow(), TestContext.Current.CancellationToken);
+
+        var trigger = _provider.GetRequiredService<ShokoWatchTrigger>();
+        Assert.Equal(0, trigger.Waiting);
+        Assert.Null(trigger.NextDueAt);
+        Assert.False(RunQueued);
     }
 
     private void SetUpWithPositions()

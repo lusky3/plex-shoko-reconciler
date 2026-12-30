@@ -40,10 +40,13 @@ public sealed class ShokoWatchTriggerTests
         public int Reads { get; private set; }
         public List<MyListSnapshotEntry> Entries { get; } = [];
         public Exception? Throw { get; set; }
+        public TaskCompletionSource? Gate { get; set; }
 
         public Task<MyListIndex> ReadCachedAsync(CancellationToken ct)
         {
             Reads++;
+            if (Gate is { } gate)
+                return gate.Task.ContinueWith(_ => new MyListIndex(Entries), TaskScheduler.Default);
             return Throw is { } failure ? throw failure : Task.FromResult(new MyListIndex(Entries));
         }
     }
@@ -438,6 +441,62 @@ public sealed class ShokoWatchTriggerTests
             Raise(Saved(VideoUserDataSaveReason.PlaybackProgress, old, 1, videoId: 100_000 + i, watched: false));
 
         Assert.Equal(ShokoWatchTrigger.MaxRemembered, _trigger.Remembered);
+    }
+
+    [Fact]
+    public void TwentyThousandSavesLeaveExactlyTheLimitAndTheLeastRecentlySavedPairGoesFirst()
+    {
+        var old = Now.AddDays(-30);
+        void Save(int videoId, bool watched = false) =>
+            Raise(Saved(VideoUserDataSaveReason.UserInteraction, old, 1, videoId: videoId, watched: watched));
+
+        Save(1);
+        for (var i = 1; i < ShokoWatchTrigger.MaxRemembered; i++)
+            Save(100_000 + i);
+        Assert.Equal(ShokoWatchTrigger.MaxRemembered, _trigger.Remembered);
+        Save(1); // saved again recently, so it is now the newest
+        Save(300_000); // one more pair: the oldest (100001) goes, not video 1
+
+        Save(1, watched: true);
+        Assert.Equal(0, _trigger.Waiting); // still remembered with the same date and count
+        Save(100_001, watched: true);
+        Assert.Equal(1, _trigger.Waiting); // forgotten: a first sight
+
+        for (var i = 0; i < 20_000; i++)
+            Save(400_000 + i);
+        Assert.Equal(ShokoWatchTrigger.MaxRemembered, _trigger.Remembered);
+    }
+
+    [Fact]
+    public async Task NoRunIsQueuedWhenTheSettingIsTurnedOffWhileTheMyListIsRead()
+    {
+        Raise(Saved(VideoUserDataSaveReason.PlaybackEnd, Now, 1));
+        _cache.Gate = new TaskCompletionSource();
+        _time.Advance(TimeSpan.FromSeconds(15));
+        var pass = Pass();
+
+        _config.EnableR1EventTrigger = false;
+        Raise(Saved(VideoUserDataSaveReason.PlaybackEnd, Now, 1, videoId: 2));
+        _cache.Entries.Add(Watched(501, 11));
+        _cache.Gate.SetResult();
+        await pass;
+
+        Assert.Equal(0, _runs);
+        Assert.Equal(0, _trigger.Waiting);
+    }
+
+    [Fact]
+    public void TheSameInstantInDifferentKindsIsTheSameWatch()
+    {
+        var zone = TimeZoneInfo.CreateCustomTimeZone("UTC-5", TimeSpan.FromHours(-5), "UTC-5", "UTC-5");
+        var trigger = new ShokoWatchTrigger(_settings, _videos, _cache, () => _runs++, _time, _log, zone);
+        var utc = new DateTime(2026, 3, 1, 12, 0, 0, DateTimeKind.Utc);
+        var local = new DateTime(2026, 3, 1, 7, 0, 0, DateTimeKind.Unspecified);
+
+        trigger.OnSaved(Saved(VideoUserDataSaveReason.PlaybackStart, utc, 1, watched: false), _ => false);
+        trigger.OnSaved(Saved(VideoUserDataSaveReason.PlaybackProgress, local, 1), _ => false);
+
+        Assert.Equal(0, trigger.Waiting);
     }
 
     [Fact]

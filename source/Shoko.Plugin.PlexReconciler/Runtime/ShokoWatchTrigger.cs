@@ -49,13 +49,13 @@ public sealed class ShokoWatchTrigger(
     private readonly TimeZoneInfo _zone = serverZone ?? TimeZoneInfo.Local;
     private readonly Lock _gate = new();
     private readonly Dictionary<(int UserId, int VideoId), Seen> _seen = [];
+    private readonly LinkedList<(int UserId, int VideoId)> _recent = new();
     private readonly Dictionary<int, Pending> _waiting = [];
-    private long _order;
     private DateTimeOffset? _importFirst;
     private DateTimeOffset? _importLast;
     private DateTimeOffset? _overflowDue;
 
-    private readonly record struct Seen(DateTime? LastPlayedAt, int PlaybackCount, long Order);
+    private readonly record struct Seen(DateTimeOffset? LastPlayedAt, int PlaybackCount, LinkedListNode<(int UserId, int VideoId)> Node);
 
     private sealed record Pending(DateTimeOffset SavedAt, int Attempt);
 
@@ -109,6 +109,7 @@ public sealed class ShokoWatchTrigger(
         lock (_gate)
         {
             _seen.Clear();
+            _recent.Clear();
             _waiting.Clear();
             _importFirst = _importLast = _overflowDue = null;
         }
@@ -167,17 +168,33 @@ public sealed class ShokoWatchTrigger(
     private bool Observe((int UserId, int VideoId) key, DateTime? playedAt, int count, VideoUserDataSaveReason reason, DateTimeOffset now)
     {
         var known = _seen.TryGetValue(key, out var kept);
+        // The same instant is the same watch whatever the kind of the DateTime Shoko handed out.
+        DateTimeOffset? instant = playedAt is { } stamp ? ShokoTime.FromServerLocal(stamp, _zone) : null;
         bool isNew;
         if (known)
-            isNew = kept.LastPlayedAt != playedAt || kept.PlaybackCount != count;
+            isNew = kept.LastPlayedAt != instant || kept.PlaybackCount != count;
         else if (reason is VideoUserDataSaveReason.PlaybackStart or VideoUserDataSaveReason.PlaybackPause
             or VideoUserDataSaveReason.PlaybackResume or VideoUserDataSaveReason.PlaybackProgress)
             isNew = playedAt is { } at && (ShokoTime.FromServerLocal(at, _zone) - now).Duration() <= AboutNow;
         else
             isNew = true;
-        if (!known && _seen.Count >= MaxRemembered)
-            _seen.Remove(_seen.MinBy(entry => entry.Value.Order).Key);
-        _seen[key] = new Seen(playedAt, count, ++_order);
+        LinkedListNode<(int UserId, int VideoId)> node;
+        if (known)
+        {
+            node = kept.Node;
+            _recent.Remove(node);
+        }
+        else
+        {
+            if (_seen.Count >= MaxRemembered && _recent.First is { } oldest)
+            {
+                _recent.RemoveFirst();
+                _seen.Remove(oldest.Value);
+            }
+            node = new LinkedListNode<(int UserId, int VideoId)>(key);
+        }
+        _recent.AddLast(node);
+        _seen[key] = new Seen(instant, count, node);
         return isNew;
     }
 
@@ -211,7 +228,7 @@ public sealed class ShokoWatchTrigger(
         }
         if (due.Count > 0)
             run |= await CheckAsync(due, now, ct).ConfigureAwait(false);
-        if (run)
+        if (run && Enabled())
             queueRun();
     }
 
@@ -231,8 +248,7 @@ public sealed class ShokoWatchTrigger(
         {
             if (IsWatchedOnMyList(videoId, index))
             {
-                Remove(videoId, entry);
-                resolved = true;
+                resolved |= Remove(videoId, entry);
             }
             else if (NextAttempt(entry, now) is not { } next)
             {
@@ -271,12 +287,11 @@ public sealed class ShokoWatchTrigger(
     private static bool IsFromAniDb(VideoUserDataSavedEventArgs e) =>
         e.IsImport && string.Equals(e.ImportSource, "AniDB", StringComparison.OrdinalIgnoreCase);
 
-    private void Remove(int videoId, Pending entry)
+    private bool Remove(int videoId, Pending entry)
     {
         lock (_gate)
         {
-            if (_waiting.TryGetValue(videoId, out var current) && current == entry)
-                _waiting.Remove(videoId);
+            return _waiting.TryGetValue(videoId, out var current) && current == entry && _waiting.Remove(videoId);
         }
     }
 
