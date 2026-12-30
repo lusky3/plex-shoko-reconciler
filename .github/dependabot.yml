@@ -1,8 +1,11 @@
 # Dependabot opens update pull requests. Nothing merges on its own.
 #
-# Not covered here: GitHub Actions, the shoko.buildtools tool and global.json.
-# Those updates change files that scripts/factory-guardrails.mjs refuses from a
-# bot, so every such pull request would fail CI.
+# This also covers GitHub Actions and the shoko.buildtools tool. Those updates
+# change files that scripts/factory-guardrails.mjs protects; the script lets
+# through only a Dependabot pull request that swaps a pinned action SHA or
+# changes version numbers in a tool file. The NuGet entry finds
+# .config/dotnet-tools.json by looking in each project directory and its parents.
+# Not covered: the .NET SDK in global.json.
 #
 # The ignore rules name update types on purpose. That form stops version updates
 # only; security updates still come through.
@@ -63,12 +66,6 @@ updates:
           - version-update:semver-major
           - version-update:semver-minor
           - version-update:semver-patch
-      # Changes .config/dotnet-tools.json, a protected file.
-      - dependency-name: "shoko.buildtools"
-        update-types:
-          - version-update:semver-major
-          - version-update:semver-minor
-          - version-update:semver-patch
       # Version 11 belongs to .NET 11; the plugin targets .NET 10.
       - dependency-name: "Microsoft.AspNetCore.*"
         update-types:
@@ -76,3 +73,13 @@ updates:
       - dependency-name: "Microsoft.Extensions.*"
         update-types:
           - version-update:semver-major
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore
