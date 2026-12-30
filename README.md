@@ -135,3 +135,7 @@ The release zip is produced by `dotnet shoko-build` (from `Shoko.BuildTools`, re
 - `specs/` holds the per-change specifications.
 - `docs/factory.md` describes the issue labels and GitHub workflows this repository uses for agent-written changes.
 - `AGENTS.md` has the rules for anyone, human or agent, changing this repository.
+
+## License
+
+[MIT](LICENSE)
