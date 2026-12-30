@@ -46,7 +46,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -150,7 +150,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: "pnpm"
@@ -203,6 +203,38 @@ jobs:
       - name: Test (Release)
         run: dotnet test --solution Shoko.Plugin.PlexReconciler.slnx -c Release --no-build
 
+  dotnet-shoko-601:
+    name: .NET (Build, Test against Shoko.Abstractions 6.0.1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # Overrides the 6.0.0 the project files declare. The shipped plugin stays on 6.0.0.
+      SHOKO_ABSTRACTIONS_VERSION: "6.0.1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # Not locked mode on purpose: the committed lock files record 6.0.0, so a locked restore of 6.0.1 can only
+      # fail. This job's checkout is thrown away, so the lock files it rewrites are never committed. The normal
+      # .NET job above still restores in locked mode.
+      - name: Restore against Shoko.Abstractions ${{ env.SHOKO_ABSTRACTIONS_VERSION }}
+        run: dotnet restore Shoko.Plugin.PlexReconciler.slnx -p:ShokoAbstractionsVersion="${SHOKO_ABSTRACTIONS_VERSION}"
+
+      - name: Build (Release, warnings as errors)
+        run: dotnet build Shoko.Plugin.PlexReconciler.slnx -c Release --no-restore -warnaserror -p:ShokoAbstractionsVersion="${SHOKO_ABSTRACTIONS_VERSION}"
+
+      - name: Test (Release)
+        run: dotnet test --solution Shoko.Plugin.PlexReconciler.slnx -c Release --no-build -p:ShokoAbstractionsVersion="${SHOKO_ABSTRACTIONS_VERSION}"
+
   # One job to require in branch protection. It fails when any job above failed
   # or was skipped when it should have run, so a failed guardrail fails the run
   # even though it sits in its own job.
@@ -213,6 +245,7 @@ jobs:
       - guardrails
       - verify
       - dotnet
+      - dotnet-shoko-601
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -223,10 +256,11 @@ jobs:
           GUARDRAILS: ${{ needs.guardrails.result }}
           VERIFY: ${{ needs.verify.result }}
           DOTNET: ${{ needs.dotnet.result }}
+          DOTNET_SHOKO_601: ${{ needs.dotnet-shoko-601.result }}
         run: |
           expected_guardrails=skipped
           if [[ "${EVENT_NAME}" == "pull_request" ]]; then
             expected_guardrails=success
           fi
-          echo "guardrails=${GUARDRAILS} (expected ${expected_guardrails}) verify=${VERIFY} dotnet=${DOTNET}"
-          [[ "${GUARDRAILS}" == "${expected_guardrails}" && "${VERIFY}" == "success" && "${DOTNET}" == "success" ]]
+          echo "guardrails=${GUARDRAILS} (expected ${expected_guardrails}) verify=${VERIFY} dotnet=${DOTNET} dotnet-shoko-601=${DOTNET_SHOKO_601}"
+          [[ "${GUARDRAILS}" == "${expected_guardrails}" && "${VERIFY}" == "success" && "${DOTNET}" == "success" && "${DOTNET_SHOKO_601}" == "success" ]]

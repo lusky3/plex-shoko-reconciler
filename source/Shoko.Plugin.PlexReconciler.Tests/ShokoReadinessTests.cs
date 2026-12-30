@@ -1,10 +1,12 @@
 using Shoko.Plugin.PlexReconciler.Shoko;
 
+#if !SHOKO_HAS_DATABASE_NOT_READY
 // A stand-in with the full name of the Shoko 6.0.1 type, which Shoko.Abstractions 6.0.0 does not have.
 namespace Shoko.Abstractions.Core.Exceptions
 {
     internal sealed class DatabaseNotReadyException(string message) : InvalidOperationException(message);
 }
+#endif
 
 namespace Shoko.Plugin.PlexReconciler.Tests
 {
