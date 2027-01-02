@@ -9,6 +9,10 @@
         <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
         <IsPackable>false</IsPackable>
         <IsTestProject>true</IsTestProject>
+        <!-- CI overrides this to also test against a newer Shoko.Abstractions; the committed lock file records 6.0.0. -->
+        <ShokoAbstractionsVersion Condition="'$(ShokoAbstractionsVersion)' == ''">6.0.0</ShokoAbstractionsVersion>
+        <!-- Shoko.Abstractions 6.0.1 and later define DatabaseNotReadyException themselves; 6.0.0 does not. -->
+        <DefineConstants Condition="'$(ShokoAbstractionsVersion)' != '6.0.0'">$(DefineConstants);SHOKO_HAS_DATABASE_NOT_READY</DefineConstants>
     </PropertyGroup>
 
     <ItemGroup>
@@ -18,7 +22,7 @@
         <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
         <PackageReference Include="Moq" Version="4.21.0" />
         <!-- The plugin excludes the runtime assets (Shoko supplies them); tests need the real assembly to load. -->
-        <PackageReference Include="Shoko.Abstractions" Version="6.0.0" />
+        <PackageReference Include="Shoko.Abstractions" Version="$(ShokoAbstractionsVersion)" />
         <PackageReference Include="xunit.v3" Version="4.0.4" />
     </ItemGroup>
 

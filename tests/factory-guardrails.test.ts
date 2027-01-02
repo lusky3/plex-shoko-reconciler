@@ -95,6 +95,9 @@ const commit = (authorName: string, authorEmail: string, committerName = authorN
 
 const HUMAN = commit("Dev Person", "dev@example.com");
 const RENOVATE = commit("renovate[bot]", "29139614+renovate[bot]@users.noreply.github.com");
+// What a real Dependabot commit looks like (checked on cli/cli): Dependabot is the
+// author and GitHub, signing on its behalf, is the committer.
+const DEPENDABOT = commit("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com", "GitHub", "noreply@github.com");
 const CLAUDE_BOT = commit("claude[bot]", "41898282+claude[bot]@users.noreply.github.com");
 
 const withScripts = (scripts: Record<string, string>) => JSON.stringify({ scripts });
@@ -627,8 +630,8 @@ describe("analyzeDiffForViolations", () => {
     expect(analyzeDiffForViolations(diff, { actorIsAgent: true }).violations).toEqual([]);
   });
 
-  it("lets Renovate swap pinned action refs and bump tool versions, and nothing else", () => {
-    const options = { actorIsAgent: true, isRenovateOnly: () => true };
+  it("lets Dependabot swap pinned action refs and bump tool versions, and nothing else", () => {
+    const options = { actorIsAgent: true, isDependabotOnly: () => true };
     const pinBump = fileDiff(".github/workflows/ci.yml", [
       `-        uses: actions/checkout@${SHA_A} # v7.0.1`,
       `+        uses: actions/checkout@${SHA_B} # v7.0.2`,
@@ -636,7 +639,7 @@ describe("analyzeDiffForViolations", () => {
       `+      - uses: "actions/setup-node@${SHA_B}"`
     ]);
     expect(analyzeDiffForViolations(pinBump, options).violations).toEqual([]);
-    expect(analyzeDiffForViolations(pinBump, { actorIsAgent: true, isRenovateOnly: () => false }).violations).toHaveLength(1);
+    expect(analyzeDiffForViolations(pinBump, { actorIsAgent: true, isDependabotOnly: () => false }).violations).toHaveLength(1);
     expect(analyzeDiffForViolations(pinBump, { actorIsAgent: true }).violations).toHaveLength(1);
 
     const rejected = [
@@ -801,26 +804,41 @@ describe("runCli", () => {
     expect(created.ok).toBe(true);
   });
 
-  it("applies the Renovate exemption only to pull requests Renovate opened and files only Renovate touched", () => {
+  it("applies the Dependabot exemption only to pull requests Dependabot opened and files only Dependabot touched", () => {
+    const diff = fileDiff(".github/workflows/ci.yml", [
+      `-        uses: actions/checkout@${SHA_A} # v7.0.1`,
+      `+        uses: actions/checkout@${SHA_B} # v7.0.2`
+    ]);
+    const path = ".github/workflows/ci.yml";
+    const env = { ACTOR_IS_AGENT: "true", PR_AUTHOR_LOGIN: "dependabot[bot]" };
+    const run = (log: string, pathLog: string, e: Record<string, string> = env) =>
+      runCli(e, fakeGit({ diff, log, pathLogs: { [path]: pathLog } }).git).ok;
+    const dependabotCommitter = commit("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com");
+
+    expect(run(DEPENDABOT, DEPENDABOT)).toBe(true);
+    expect(run(dependabotCommitter, dependabotCommitter)).toBe(true);
+    expect(run(DEPENDABOT, [DEPENDABOT, CLAUDE_BOT].join("\n"))).toBe(false);
+    expect(run(DEPENDABOT, "")).toBe(false);
+    // A person's commit that GitHub merely committed is not Dependabot's.
+    expect(run(DEPENDABOT, commit("Dev Person", "dev@example.com", "GitHub", "noreply@github.com"))).toBe(false);
+    expect(run(DEPENDABOT, commit("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com", "Dev Person", "dev@example.com"))).toBe(false);
+    // Dependabot adds a Signed-off-by trailer, which is fine; any co-author is not.
+    expect(
+      run(DEPENDABOT, commit("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com", "GitHub", "noreply@github.com", "Claude <noreply@anthropic.com>"))
+    ).toBe(false);
+    expect(run(DEPENDABOT, DEPENDABOT, { ACTOR_IS_AGENT: "true", PR_AUTHOR_LOGIN: "someone" })).toBe(false);
+    expect(run(DEPENDABOT, DEPENDABOT, { ACTOR_IS_AGENT: "true" })).toBe(false);
+  });
+
+  it("no longer gives Renovate the exemption", () => {
     const diff = fileDiff(".github/workflows/ci.yml", [
       `-        uses: actions/checkout@${SHA_A} # v7.0.1`,
       `+        uses: actions/checkout@${SHA_B} # v7.0.2`
     ]);
     const path = ".github/workflows/ci.yml";
     const env = { ACTOR_IS_AGENT: "true", PR_AUTHOR_LOGIN: "renovate[bot]" };
-
-    expect(runCli(env, fakeGit({ diff, log: RENOVATE, pathLogs: { [path]: RENOVATE } }).git).ok).toBe(true);
-    expect(runCli(env, fakeGit({ diff, log: RENOVATE, pathLogs: { [path]: [RENOVATE, CLAUDE_BOT].join("\n") } }).git).ok).toBe(false);
-    expect(runCli(env, fakeGit({ diff, log: RENOVATE, pathLogs: { [path]: "" } }).git).ok).toBe(false);
-    expect(
-      runCli(env, fakeGit({ diff, log: RENOVATE, pathLogs: { [path]: commit("renovate[bot]", "bot@renovateapp.com", "Dev Person", "dev@example.com") } }).git).ok
-    ).toBe(false);
-    expect(
-      runCli(env, fakeGit({ diff, log: RENOVATE, pathLogs: { [path]: commit("renovate[bot]", "bot@renovateapp.com", "renovate[bot]", "bot@renovateapp.com", "Claude <noreply@anthropic.com>") } }).git).ok
-    ).toBe(false);
-    expect(
-      runCli({ ACTOR_IS_AGENT: "true", PR_AUTHOR_LOGIN: "someone" }, fakeGit({ diff, log: RENOVATE, pathLogs: { [path]: RENOVATE } }).git).ok
-    ).toBe(false);
-    expect(runCli({ ACTOR_IS_AGENT: "true" }, fakeGit({ diff, log: RENOVATE, pathLogs: { [path]: RENOVATE } }).git).ok).toBe(false);
+    const res = runCli(env, fakeGit({ diff, log: RENOVATE, pathLogs: { [path]: RENOVATE } }).git);
+    expect(res.ok).toBe(false);
+    expect(res.violations).toEqual([`Agent branch modified protected path: ${path}`]);
   });
 });

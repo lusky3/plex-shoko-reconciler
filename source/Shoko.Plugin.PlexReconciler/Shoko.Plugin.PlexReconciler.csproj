@@ -14,6 +14,8 @@
         -->
         <AssemblyVersion>$(Version.Replace('-rc.', '.'))</AssemblyVersion>
         <RootNamespace>Shoko.Plugin.PlexReconciler</RootNamespace>
+        <!-- The shipped plugin stays on 6.0.0. CI overrides this to also build against a newer Shoko.Abstractions. -->
+        <ShokoAbstractionsVersion Condition="'$(ShokoAbstractionsVersion)' == ''">6.0.0</ShokoAbstractionsVersion>
     </PropertyGroup>
 
     <!--
@@ -30,7 +32,7 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Shoko.Abstractions" Version="6.0.0" ExcludeAssets="runtime" />
+        <PackageReference Include="Shoko.Abstractions" Version="$(ShokoAbstractionsVersion)" ExcludeAssets="runtime" />
         <PackageReference Include="Shoko.BuildTools.Targets" Version="0.9.0" PrivateAssets="All" ExcludeAssets="runtime" />
         <!--
             Shoko shares every assembly the server ships and never uses a copy a plugin ships, so Microsoft.Data.Sqlite

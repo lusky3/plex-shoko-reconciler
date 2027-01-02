@@ -33,9 +33,9 @@ const PROTECTED_BASENAMES = new Set([
   "nuget.config"
 ]);
 
-// Files Renovate updates by itself. A version-only change to one of them is
-// allowed when Renovate is the only author; see linesAreRenovateExempt.
-const RENOVATE_VERSION_FILES = new Set(["global.json", ".config/dotnet-tools.json", "mise.toml"]);
+// Files Dependabot updates by itself. A version-only change to one of them is
+// allowed when Dependabot is the only author; see linesAreDependabotExempt.
+const DEPENDABOT_VERSION_FILES = new Set(["global.json", ".config/dotnet-tools.json", "mise.toml"]);
 
 const JS_FILE = /\.[cm]?[jt]sx?$/;
 const CS_FILE = /\.cs$/;
@@ -116,8 +116,11 @@ const FULL_COMMIT_SHA = /^[0-9a-f]{40}$/;
 const VERSION_TOKEN = /\d+(?:\.\d+)*(?:-[0-9A-Za-z.]+)?/g;
 
 const AGENT_IDENTITY = /\[bot\]|@anthropic\.com\b|\bbot@renovateapp\.com\b|^github-actions\b|^claude(?:\s+code)?$/i;
-const RENOVATE_IDENTITY = /^renovate\[bot\]$|renovate\[bot\]@users\.noreply\.github\.com$|^bot@renovateapp\.com$/i;
-const RENOVATE_LOGIN = "renovate[bot]";
+// Dependabot commits are authored by dependabot[bot]. GitHub signs them on its
+// behalf, so the committer is usually "GitHub <noreply@github.com>".
+const DEPENDABOT_IDENTITY = /^dependabot\[bot\]$|^\d+\+dependabot\[bot\]@users\.noreply\.github\.com$/i;
+const GITHUB_COMMITTER = { name: /^GitHub$/, email: /^noreply@github\.com$/ };
+const DEPENDABOT_LOGIN = "dependabot[bot]";
 
 const FIELD_SEPARATOR = "\u001f";
 const TRAILER_SEPARATOR = "\u001e";
@@ -296,10 +299,10 @@ function packageFromLine(text) {
   return name && version ? { name: name[1], version: version[1] } : null;
 }
 
-// Renovate's own pull requests change protected files in two narrow ways: they
+// Dependabot's own pull requests change protected files in two narrow ways: they
 // swap the pinned ref of a `uses:` line, and they bump a version in a tool file.
 // Anything else in a protected file stays a violation.
-function linesAreRenovateExempt(filePath, removed, added) {
+function linesAreDependabotExempt(filePath, removed, added) {
   if (removed.length === 0 || removed.length !== added.length) {
     return false;
   }
@@ -310,7 +313,7 @@ function linesAreRenovateExempt(filePath, removed, added) {
       return Boolean(from && to && from[1] === to[1] && from[3] === to[3] && FULL_COMMIT_SHA.test(to[4]));
     });
   }
-  if (RENOVATE_VERSION_FILES.has(filePath)) {
+  if (DEPENDABOT_VERSION_FILES.has(filePath)) {
     return removed.every(
       (line, index) =>
         line !== added[index] && line.replace(VERSION_TOKEN, "<v>") === added[index].replace(VERSION_TOKEN, "<v>")
@@ -325,7 +328,7 @@ function linesAreRenovateExempt(filePath, removed, added) {
  * @property {boolean} [actorIsAgent] apply the protected-path rule
  * @property {(path: string) => { before: string | null, after: string | null }} [readFileVersions]
  *   reads a file at the merge base and at HEAD; package.json rules need it and are not evaluated without it
- * @property {(path: string) => boolean} [isRenovateOnly] true when Renovate opened the pull request and is the only author of changes to the path
+ * @property {(path: string) => boolean} [isDependabotOnly] true when Dependabot opened the pull request and is the only author of changes to the path
  */
 
 /**
@@ -359,8 +362,8 @@ export function analyzeDiffForViolations(diffText, options = {}) {
     }
     const exempt =
       isProtectedPath(path) &&
-      linesAreRenovateExempt(path, removed, added) &&
-      Boolean(options.isRenovateOnly?.(path));
+      linesAreDependabotExempt(path, removed, added) &&
+      Boolean(options.isDependabotOnly?.(path));
     if (!exempt) {
       reportProtected(path);
     }
@@ -520,14 +523,16 @@ export function findAgentIdentities(logText) {
   return [...found];
 }
 
-function isRenovateOnlyLog(logText) {
+function isDependabotOnlyLog(logText) {
   const commits = parseCommitLog(logText);
   return (
     commits.length > 0 &&
     commits.every(
       (entry) =>
-        (RENOVATE_IDENTITY.test(entry.authorName) || RENOVATE_IDENTITY.test(entry.authorEmail)) &&
-        (RENOVATE_IDENTITY.test(entry.committerName) || RENOVATE_IDENTITY.test(entry.committerEmail)) &&
+        (DEPENDABOT_IDENTITY.test(entry.authorName) || DEPENDABOT_IDENTITY.test(entry.authorEmail)) &&
+        (DEPENDABOT_IDENTITY.test(entry.committerName) ||
+          DEPENDABOT_IDENTITY.test(entry.committerEmail) ||
+          (GITHUB_COMMITTER.name.test(entry.committerName) && GITHUB_COMMITTER.email.test(entry.committerEmail))) &&
         entry.coAuthors.length === 0
     )
   );
@@ -599,9 +604,9 @@ export function runCli(env = process.env, git = defaultGit) {
       before: tryGit(git, ["show", `${mergeBase}:${path}`]),
       after: tryGit(git, ["show", `HEAD:${path}`])
     }),
-    isRenovateOnly: (path) =>
-      env.PR_AUTHOR_LOGIN === RENOVATE_LOGIN &&
-      isRenovateOnlyLog(git(["log", LOG_FORMAT, `${baseRef}..HEAD`, "--", path]))
+    isDependabotOnly: (path) =>
+      env.PR_AUTHOR_LOGIN === DEPENDABOT_LOGIN &&
+      isDependabotOnlyLog(git(["log", LOG_FORMAT, `${baseRef}..HEAD`, "--", path]))
   });
   result.agentReasons = agentReasons;
   return result;
